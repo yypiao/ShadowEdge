@@ -8,7 +8,7 @@ import { SettingsPage } from './SettingsPage.js';
 import { RpaPage } from './RpaPage.js';
 
 export function App() {
-  const { sidebar, setSidebar, setProfiles, setGroups, setProxies, setProxyHealth, toast } = useStore();
+  const { sidebar, setSidebar, setProfiles, setGroups, setProxies, setProxyHealth, setProxyRoute, toast } = useStore();
 
   useEffect(() => {
     void window.shadowedge.api['profile:list'](undefined).then(setProfiles);
@@ -24,10 +24,11 @@ export function App() {
         }));
       }),
       window.shadowedge.on['proxy:health'](setProxyHealth),
+      window.shadowedge.on['proxy:routeChanged'](setProxyRoute),
       window.shadowedge.on['app:toast']((payload) => toast(payload.level, payload.message)),
     ];
     return () => unsubscribers.forEach((unsubscribe) => unsubscribe());
-  }, [setProfiles, setGroups, setProxies, setProxyHealth, toast]);
+  }, [setProfiles, setGroups, setProxies, setProxyHealth, setProxyRoute, toast]);
 
   const tabs = [
     { key: 'profiles', label: '环境管理' },

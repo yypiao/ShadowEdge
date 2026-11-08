@@ -30,9 +30,16 @@ function makeSpec(): Parameters<KernelDriver['launch']>[0] {
 
 describe('chromium-cdp 驱动', () => {
   it('resolveKernelExecutable：路径不存在时返回 undefined 走回退', () => {
-    expect(resolveKernelExecutable('/nonexistent/Chromium')).toBeUndefined();
-    expect(resolveKernelExecutable()).toBeUndefined(); // 测试环境未设 env
-    expect(resolveKernelExecutable('/bin/sh')).toBe('/bin/sh');
+    const configured = process.env.SHADOWEDGE_KERNEL_EXECUTABLE;
+    delete process.env.SHADOWEDGE_KERNEL_EXECUTABLE;
+    try {
+      expect(resolveKernelExecutable('/nonexistent/Chromium')).toBeUndefined();
+      expect(resolveKernelExecutable()).toBeUndefined();
+      expect(resolveKernelExecutable('/bin/sh')).toBe('/bin/sh');
+    } finally {
+      if (configured === undefined) delete process.env.SHADOWEDGE_KERNEL_EXECUTABLE;
+      else process.env.SHADOWEDGE_KERNEL_EXECUTABLE = configured;
+    }
   });
 
   it('可执行路径解析器接收当前环境，支持按固定版本选择', () => {

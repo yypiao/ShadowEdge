@@ -18,6 +18,8 @@ export interface RelayProxy {
 
 export interface RelayOptions {
   upstream?: UpstreamHop;
+  /** 高级路由入口；环回/内网直连仍优先，调用方负责主备建连与安全重试。 */
+  tunnel?: (target: TunnelTarget) => Promise<Socket>;
   /** 隧道超时。浏览器并发建连多，给足余量避免慢出口误杀。 */
   timeoutMs?: number;
 }
@@ -43,6 +45,34 @@ interface ParsedHead {
   target: string;
   raw: string;
   rest: Buffer;
+}
+
+function parseConnectAuthority(authority: string): TunnelTarget {
+  let host: string;
+  let portText = '443';
+  if (authority.startsWith('[')) {
+    const closing = authority.indexOf(']');
+    if (closing < 0) throw new ShadowEdgeError('E_PROXY_UNREACHABLE', 'CONNECT IPv6 地址缺少右括号');
+    host = authority.slice(1, closing);
+    const suffix = authority.slice(closing + 1);
+    if (suffix) {
+      if (!suffix.startsWith(':')) throw new ShadowEdgeError('E_PROXY_UNREACHABLE', 'CONNECT 地址格式无效');
+      portText = suffix.slice(1);
+    }
+  } else {
+    const firstColon = authority.indexOf(':');
+    const lastColon = authority.lastIndexOf(':');
+    if (firstColon !== lastColon) {
+      throw new ShadowEdgeError('E_PROXY_UNREACHABLE', 'CONNECT IPv6 地址必须使用方括号');
+    }
+    host = firstColon < 0 ? authority : authority.slice(0, firstColon);
+    if (firstColon >= 0) portText = authority.slice(firstColon + 1);
+  }
+  const port = Number(portText);
+  if (!host || !/^\d+$/.test(portText) || !Number.isInteger(port) || port < 1 || port > 65535) {
+    throw new ShadowEdgeError('E_PROXY_UNREACHABLE', 'CONNECT 主机或端口无效');
+  }
+  return { host, port, scheme: 'https' };
 }
 
 function readHead(socket: Socket): Promise<ParsedHead> {
@@ -76,9 +106,24 @@ export async function startRelay(proxy: RelayProxy, options: RelayOptions = {}):
           s.once('connect', () => resolve(s));
           s.once('error', reject);
         })
-      : openTunnel({ ...proxy }, target, { timeoutMs, upstream: options.upstream });
+      : options.tunnel
+        ? options.tunnel(target)
+        : openTunnel({ ...proxy }, target, { timeoutMs, upstream: options.upstream });
 
   const clients = new Set<Socket>();
+  const upstreams = new Set<Socket>();
+  const attachUpstream = (client: Socket, upstream: Socket): boolean => {
+    if (client.destroyed) {
+      upstream.destroy();
+      return false;
+    }
+    upstreams.add(upstream);
+    upstream.once('close', () => upstreams.delete(upstream));
+    client.once('close', () => upstream.destroy());
+    upstream.once('error', () => client.destroy());
+    client.once('error', () => upstream.destroy());
+    return true;
+  };
   const server: Server = createServer((client: Socket) => {
     clients.add(client);
     client.once('close', () => clients.delete(client));
@@ -87,20 +132,21 @@ export async function startRelay(proxy: RelayProxy, options: RelayOptions = {}):
         const head = await readHead(client);
 
         if (head.method.toUpperCase() === 'CONNECT') {
-          const [host = '', portStr = '443'] = head.target.split(':');
-          const upstream = await openUpstream({ host, port: Number(portStr) });
+          const upstream = await openUpstream(parseConnectAuthority(head.target));
+          if (!attachUpstream(client, upstream)) return;
           client.write('HTTP/1.1 200 Connection established\r\n\r\n');
           if (head.rest.length > 0) upstream.write(head.rest);
           client.pipe(upstream).pipe(client);
-          upstream.once('error', () => client.destroy());
-          client.once('error', () => upstream.destroy());
           return;
         }
 
         // 普通 HTTP 请求：request-line 是绝对 URI，转 origin-form 后转发到 80 端口
         const url = new URL(head.target);
+        if (url.protocol !== 'http:') throw new ShadowEdgeError('E_PROXY_UNREACHABLE', '普通代理请求仅支持 HTTP');
         const port = Number(url.port || 80);
-        const upstream = await openUpstream({ host: url.hostname, port });
+        const host = url.hostname.replace(/^\[|\]$/g, '');
+        const upstream = await openUpstream({ host, port, scheme: 'http' });
+        if (!attachUpstream(client, upstream)) return;
         const originForm = url.pathname + url.search;
         const rewritten = head.raw
           .replace(`${head.method} ${head.target} `, `${head.method} ${originForm} `)
@@ -108,8 +154,6 @@ export async function startRelay(proxy: RelayProxy, options: RelayOptions = {}):
         upstream.write(rewritten);
         if (head.rest.length > 0) upstream.write(head.rest);
         client.pipe(upstream).pipe(client);
-        upstream.once('error', () => client.destroy());
-        client.once('error', () => upstream.destroy());
       } catch (error) {
         if (!client.destroyed) {
           client.write(`HTTP/1.1 502 Bad Gateway\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\nrelay: ${(error as Error).message}`);
@@ -137,6 +181,7 @@ export async function startRelay(proxy: RelayProxy, options: RelayOptions = {}):
       new Promise((resolve) => {
         // 主动断开存量连接，否则管道长连接会让 close 回调悬挂
         for (const client of clients) client.destroy();
+        for (const upstream of upstreams) upstream.destroy();
         server.close(() => resolve());
       }),
   };

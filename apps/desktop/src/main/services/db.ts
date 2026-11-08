@@ -283,6 +283,14 @@ const MIGRATIONS: Migration[] = [
     name: 'rpa_run_failure_diagnostic',
     sql: 'ALTER TABLE rpa_runs ADD COLUMN failure TEXT',
   },
+  {
+    id: 13,
+    name: 'profile_proxy_failover',
+    sql: `
+      ALTER TABLE profiles ADD COLUMN backup_proxy_id TEXT;
+      ALTER TABLE profiles ADD COLUMN proxy_failover_enabled INTEGER NOT NULL DEFAULT 1;
+    `,
+  },
 ];
 
 function tx(db: DatabaseSync, fn: () => void): void {

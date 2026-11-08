@@ -42,7 +42,9 @@ export function normalizeUpdateInput(patch: ProfileUpdateInput): ProfileUpdateIn
     ...(patch.name === undefined ? {} : { name: normalizeProfileName(patch.name) }),
     ...(patch.platformTag === undefined ? {} : { platformTag: normalizePlatformTag(patch.platformTag) }),
     ...(patch.groupId === undefined ? {} : { groupId: patch.groupId }),
-    ...(patch.proxyId === undefined ? {} : { proxyId: patch.proxyId }),
+    ...(Object.prototype.hasOwnProperty.call(patch, 'proxyId') ? { proxyId: patch.proxyId } : {}),
+    ...(Object.prototype.hasOwnProperty.call(patch, 'backupProxyId') ? { backupProxyId: patch.backupProxyId } : {}),
+    ...(Object.prototype.hasOwnProperty.call(patch, 'proxyFailover') ? { proxyFailover: patch.proxyFailover } : {}),
     ...(patch.startupUrls === undefined ? {} : { startupUrls: normalizeStartupUrls(patch.startupUrls) }),
     ...(patch.notes === undefined ? {} : { notes: normalizeNotes(patch.notes) }),
   };

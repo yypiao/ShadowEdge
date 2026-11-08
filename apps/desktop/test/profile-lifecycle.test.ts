@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   createConsoleLogger,
+  ShadowEdgeError,
   type BrowserProfile,
   type IpcEventName,
   type IpcEvents,
@@ -39,6 +40,12 @@ describe('桌面环境启动生命周期', () => {
     const profiles = new ProfileRepository(handle);
     const runtime = new KernelRuntimeService(join(dir, 'config'), {});
     runtime.configure({ fallbackPolicy: 'require-chromium-cdp' });
+    const kernel = new BrowserKernel({ drivers: [{
+      name: 'deterministic-launch-failure',
+      launch: async () => {
+        throw new ShadowEdgeError('E_KERNEL_LAUNCH_FAILED', '注入的启动失败');
+      },
+    }] });
     const statuses: Array<{ event: IpcEventName; payload: IpcEvents[IpcEventName] }> = [];
     const handlers = createHandlers({
       logger: createConsoleLogger({ test: 'launch-failure' }),
@@ -51,7 +58,7 @@ describe('桌面环境启动生命周期', () => {
       storageStateRepo: new StorageStateRepository(handle, new EnvelopeCrypto('00'.repeat(32))),
       audit: new AuditLog(handle),
       sessions: new SessionRepository(handle),
-      kernelRuntime: runtime,
+      kernelRuntime: runtime, kernel,
     });
     const profile = await handlers['profile:create']({
       name: 'launch-failure',

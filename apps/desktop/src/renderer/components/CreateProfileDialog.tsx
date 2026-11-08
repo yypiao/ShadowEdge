@@ -25,6 +25,8 @@ export function CreateProfileDialog({ onClose, onCreated }: Props) {
   const [siteId, setSiteId] = useState('');
   const [fpPlatform, setFpPlatform] = useState<FpPlatform>('host');
   const [proxyId, setProxyId] = useState('');
+  const [backupProxyId, setBackupProxyId] = useState('');
+  const [autoFailover, setAutoFailover] = useState(true);
   const [groupId, setGroupId] = useState('');
   const [startupUrls, setStartupUrls] = useState('');
   const [notes, setNotes] = useState('');
@@ -72,6 +74,8 @@ export function CreateProfileDialog({ onClose, onCreated }: Props) {
         platformTag: platformTag === '通用' ? undefined : platformTag,
         platformSiteId: selectedSite?.id,
         proxyId: proxyId || undefined,
+        backupProxyId: backupProxyId || undefined,
+        proxyFailover: { enabled: autoFailover },
         groupId: groupId || undefined,
         startupUrls: startupUrls.split('\n').map((url) => url.trim()).filter(Boolean),
         notes: notes.trim() || undefined,
@@ -117,7 +121,7 @@ export function CreateProfileDialog({ onClose, onCreated }: Props) {
       toastError(error);
       setSubmitting(false);
     }
-  }, [name, count, platformTag, fpPlatform, proxyId, groupId, startupUrls, notes, seed, selectedSite, onCreated]);
+  }, [name, count, platformTag, fpPlatform, proxyId, backupProxyId, autoFailover, groupId, startupUrls, notes, seed, selectedSite, onCreated]);
 
   const input: React.CSSProperties = {
     width: '100%', padding: '8px 10px', borderRadius: 6, border: '1px solid #d1d5db', fontSize: 13, boxSizing: 'border-box',
@@ -203,8 +207,11 @@ export function CreateProfileDialog({ onClose, onCreated }: Props) {
           {FP_PLATFORMS.map((p) => <option key={p.value} value={p.value}>{p.label}</option>)}
         </select>
 
-        <span style={label}>代理（可选）</span>
-        <select style={input} value={proxyId} onChange={(e) => setProxyId(e.target.value)}>
+        <span style={label}>主代理（可选）</span>
+        <select aria-label="主代理" style={input} value={proxyId} onChange={(e) => {
+          setProxyId(e.target.value);
+          if (!e.target.value) setBackupProxyId('');
+        }}>
           <option value="">不使用代理（直连）</option>
           {proxies.map((proxy) => (
             <option key={proxy.id} value={proxy.id}>
@@ -216,6 +223,20 @@ export function CreateProfileDialog({ onClose, onCreated }: Props) {
           <div style={{ fontSize: 11, color: '#1976d2', marginTop: 4 }}>
             已选择代理：指纹的时区 / 语言 / 地理坐标将自动跟随出口（预览加载约需数秒）
           </div>
+        )}
+
+        <span style={label}>备用代理（主代理无法连接时自动使用）</span>
+        <select aria-label="备用代理" style={input} value={backupProxyId} onChange={(e) => setBackupProxyId(e.target.value)}>
+          <option value="">不配置备用代理</option>
+          {proxies.filter((proxy) => proxy.id !== proxyId).map((proxy) => (
+            <option key={proxy.id} value={proxy.id}>{proxy.label} · {proxy.host}:{proxy.port}</option>
+          ))}
+        </select>
+        {backupProxyId && (
+          <label style={{ display: 'block', marginTop: 8, fontSize: 12, color: '#475569' }}>
+            <input type="checkbox" checked={autoFailover} onChange={(e) => setAutoFailover(e.target.checked)} /> 自动故障切换
+            <div style={{ marginTop: 5, color: '#1976d2' }}>系统本地中转自动生效，无需配置定向分流或中转代理。</div>
+          </label>
         )}
 
         <span style={label}>指纹种子</span>

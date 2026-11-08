@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import type { BrowserProfile, ProfileGroup, ProxyCredential, ProxyHealth, RpaRun } from '@shadowedge/core';
+import type { BrowserProfile, ProfileGroup, ProfileProxyStatus, ProxyCredential, ProxyHealth, RpaRun } from '@shadowedge/core';
 
 export interface Toast {
   id: number;
@@ -13,6 +13,7 @@ interface AppState {
   groups: ProfileGroup[];
   proxies: ProxyCredential[];
   proxyHealth: Record<string, ProxyHealth>;
+  proxyRoutes: Record<string, ProfileProxyStatus>;
   rpaRuns: RpaRun[];
   sidebar: 'profiles' | 'proxies' | 'accounts' | 'rpa' | 'settings';
   toasts: Toast[];
@@ -21,6 +22,7 @@ interface AppState {
   setGroups: (groups: ProfileGroup[]) => void;
   setProxies: (proxies: ProxyCredential[]) => void;
   setProxyHealth: (health: ProxyHealth) => void;
+  setProxyRoute: (status: ProfileProxyStatus) => void;
   toast: (level: Toast['level'], message: string) => void;
   dismissToast: (id: number) => void;
   clearRpaRun: (id: string) => void;
@@ -34,6 +36,7 @@ export const useStore = create<AppState>((set) => ({
   groups: [],
   proxies: [],
   proxyHealth: {},
+  proxyRoutes: {},
   rpaRuns: [],
   sidebar: 'profiles',
   toasts: [],
@@ -43,6 +46,8 @@ export const useStore = create<AppState>((set) => ({
   setProxies: (proxies) => set({ proxies }),
   setProxyHealth: (health) =>
     set((state) => ({ proxyHealth: { ...state.proxyHealth, [health.proxyId]: health } })),
+  setProxyRoute: (status) =>
+    set((state) => ({ proxyRoutes: { ...state.proxyRoutes, [status.profileId]: status } })),
   toast: (level, message) => {
     toastSeq += 1;
     const id = toastSeq;

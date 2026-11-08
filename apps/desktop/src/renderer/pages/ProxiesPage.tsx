@@ -1,5 +1,6 @@
 import { useState } from 'react';
-import type { ProxyHealth } from '@shadowedge/core';
+import type { ProxyCredential, ProxyHealth } from '@shadowedge/core';
+import { ProxyEditorDialog } from '../components/ProxyEditorDialog.js';
 import { toastError, useStore } from '../store.js';
 
 const SOURCE_LABELS = { 'spamhaus-zen': 'Spamhaus ZEN', spamcop: 'SpamCop' } as const;
@@ -34,6 +35,8 @@ export function ProxiesPage() {
   const [importText, setImportText] = useState('');
   const [importing, setImporting] = useState(false);
   const [checking, setChecking] = useState<Record<string, boolean>>({});
+  const [copying, setCopying] = useState<Record<string, boolean>>({});
+  const [editor, setEditor] = useState<ProxyCredential | 'new' | null>(null);
 
   const refresh = async () => {
     setProxies(await window.shadowedge.api['proxy:list'](undefined));
@@ -68,9 +71,39 @@ export function ProxiesPage() {
     }
   };
 
+  const remove = async (proxy: ProxyCredential) => {
+    if (!window.confirm(`确定删除代理「${proxy.label}」吗？`)) return;
+    try {
+      await window.shadowedge.api['proxy:delete'](proxy.id);
+      await refresh();
+    } catch (error) { toastError(error); }
+  };
+
+  const duplicate = async (proxy: ProxyCredential) => {
+    setCopying((prev) => ({ ...prev, [proxy.id]: true }));
+    try {
+      const password = await window.shadowedge.api['proxy:revealSecret'](proxy.id);
+      await window.shadowedge.api['proxy:upsert']({
+        ...proxy,
+        id: crypto.randomUUID(),
+        label: `${proxy.label} 副本`,
+        password,
+      });
+      await refresh();
+    } catch (error) {
+      toastError(error);
+    } finally {
+      setCopying((prev) => ({ ...prev, [proxy.id]: false }));
+    }
+  };
+
   return (
     <div>
-      <h2 style={{ marginTop: 0 }}>代理管理</h2>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+        <h2 style={{ marginTop: 0 }}>代理管理</h2>
+        <button type="button" onClick={() => setEditor('new')}>新建代理</button>
+      </div>
+      <p style={{ color: '#64748b', fontSize: 12 }}>只需填写出口地址和凭据，系统自动使用本地中转，无需配置链式关系。</p>
 
       <div
         style={{
@@ -147,6 +180,7 @@ export function ProxiesPage() {
                       {proxy.username ? '（有认证）' : ''}
                     </span>
                   </div>
+                  <div style={{ display: 'flex', gap: 6 }}>
                   <button
                     type="button"
                     onClick={() => void check(proxy.id)}
@@ -164,6 +198,12 @@ export function ProxiesPage() {
                   >
                     {checking[proxy.id] ? '检测中…' : '健康检查'}
                   </button>
+                  <button type="button" disabled={copying[proxy.id]} onClick={() => void duplicate(proxy)}>
+                    {copying[proxy.id] ? '复制中…' : '复制'}
+                  </button>
+                  <button type="button" onClick={() => setEditor(proxy)}>编辑</button>
+                  <button type="button" onClick={() => void remove(proxy)}>删除</button>
+                  </div>
                 </div>
                 {health && (
                   <div
@@ -225,6 +265,13 @@ export function ProxiesPage() {
             );
           })}
         </div>
+      )}
+      {editor && (
+        <ProxyEditorDialog
+          proxy={editor === 'new' ? undefined : editor}
+          onClose={() => setEditor(null)}
+          onSaved={refresh}
+        />
       )}
     </div>
   );

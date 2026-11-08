@@ -6,9 +6,13 @@ export type { HealthCheckOptions } from './health.js';
 export { inspectIpBlacklist } from './risk.js';
 export type { BlacklistCheckOptions } from './risk.js';
 export { ProxyHealthCache } from './health-cache.js';
+export { resolveLocalUpstream } from './local-upstream.js';
+export type { LocalUpstreamOptions } from './local-upstream.js';
 export { connectViaSocks5, connectViaHttp, connectViaUpstream, httpGetOverSocket, openTunnel } from './tunnel.js';
 export type { UpstreamHop } from './tunnel.js';
 export { startRelay } from './relay.js';
+export { startFailoverRelay } from './failover-relay.js';
+export type { FailoverRelayHandle, FailoverRelayOptions } from './failover-relay.js';
 export type { RelayHandle, RelayProxy, RelayOptions } from './relay.js';
 
 /** 代理池管理器：组合、健康检查、出口一致性与偏好路由。 */

@@ -41,6 +41,39 @@ describe('启动前闸门（T4）', () => {
     ).rejects.toMatchObject({ code: 'E_PROXY_UNREACHABLE' });
   });
 
+  it('主代理故障时验证备用后允许灾备启动，不因备用国家不同改写主画像', async () => {
+    const checked: string[] = [];
+    const profile = {
+      ...makeProfile('Asia/Shanghai'), backupProxyId: 'backup', proxyFailover: { enabled: true },
+    };
+    await expect(runLaunchGate({ profile }, {
+      checkProxy: async (proxyId) => {
+        checked.push(proxyId);
+        if (proxyId === 'px1') throw new Error('primary unavailable');
+        return {
+          ...healthyCn, proxyId, exitIp: '203.0.113.8',
+          geo: { country: 'US', timezone: 'America/Los_Angeles' },
+        };
+      },
+    })).resolves.toBeUndefined();
+    expect(checked).toEqual(['px1', 'backup']);
+    expect(profile.fingerprint.timezone).toBe('Asia/Shanghai');
+  });
+
+  it('主备均失败或灾备停用时仍拒绝启动', async () => {
+    const profile = {
+      ...makeProfile(), backupProxyId: 'backup', proxyFailover: { enabled: true },
+    };
+    await expect(runLaunchGate({ profile }, {
+      checkProxy: async () => { throw new Error('unavailable'); },
+    })).rejects.toMatchObject({ code: 'E_PROXY_UNREACHABLE' });
+    await expect(runLaunchGate({
+      profile: { ...profile, proxyFailover: { enabled: false } },
+    }, {
+      checkProxy: async () => { throw new Error('primary unavailable'); },
+    })).rejects.toMatchObject({ code: 'E_PROXY_UNREACHABLE' });
+  });
+
   it('出口时区与指纹时区矛盾 → E_PROXY_GEO_MISMATCH（含修正建议）', async () => {
     const profile = makeProfile('America/Los_Angeles');
     await expect(

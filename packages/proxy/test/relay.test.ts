@@ -124,4 +124,32 @@ describe('本地代理中继网关', () => {
     });
     expect(resp).toContain('502');
   });
+
+  it('关闭中继会同时回收浏览器连接和仍在传输的上游隧道', async () => {
+    let upstream: Socket | undefined;
+    const tunnel = createServer((socket) => { upstream = socket; });
+    cleanup.push(tunnel);
+    await listen(tunnel);
+    const relay = await startRelay(
+      { protocol: 'http', host: '127.0.0.1', port: 1 },
+      {
+        tunnel: () => new Promise<Socket>((resolve, reject) => {
+          const socket = netConnect(portOf(tunnel), '127.0.0.1', () => resolve(socket));
+          socket.once('error', reject);
+        }),
+      },
+    );
+    cleanup.push(relay);
+    const client = netConnect(relay.port, '127.0.0.1', () => {
+      client.write('CONNECT example.com:443 HTTP/1.1\r\nHost: example.com\r\n\r\n');
+    });
+    await new Promise<void>((resolve, reject) => {
+      client.once('data', () => resolve());
+      client.once('error', reject);
+    });
+    expect(upstream).toBeDefined();
+    await relay.close();
+    await expect.poll(() => upstream?.destroyed, { timeout: 1000 }).toBe(true);
+    client.destroy();
+  });
 });

@@ -39,7 +39,7 @@ function rowToCredential(row: ProxyRow): ProxyCredential {
 
 /**
  * 代理凭据仓储。密码一律经 EnvelopeCrypto（purpose=proxy-secret）加密落库，
- * 明文只存在于调用方内存中；reveal() 仅供内核启动代理链路时使用。
+ * 明文只存在于调用方内存中；reveal() 供内核链路与用户主动打开的单条编辑页使用。
  */
 export class ProxyRepository {
   constructor(
@@ -59,8 +59,9 @@ export class ProxyRepository {
 
   upsert(credential: ProxyCredential & { password?: string }): ProxyCredential {
     let sealed: { ciphertext: string; wrappedKey: string; iv: string } | null = null;
-    if (credential.password !== undefined && credential.password !== '') {
-      sealed = this.crypto.seal(credential.password, 'proxy-secret');
+    if (credential.password !== undefined) {
+      // 编辑器会显式回显密码；此时空字符串代表用户主动清除，而不是“未提供”。
+      if (credential.password !== '') sealed = this.crypto.seal(credential.password, 'proxy-secret');
     } else if (credential.secretRef?.startsWith('enc:')) {
       // 兼容旧的 base64 假加密输入：还原明文后立即用真信封加密重存。
       const plaintext = Buffer.from(credential.secretRef.slice(4), 'base64').toString('utf-8');
@@ -113,7 +114,7 @@ export class ProxyRepository {
     return { ...rest, secretRef: sealed ? VAULT_SECRET_REF : undefined };
   }
 
-  /** 解封代理密码。仅限内核启动链路调用，不得经 IPC 暴露给渲染层。 */
+  /** 解封代理密码；不得进入列表、日志或事件，单条编辑 IPC 可按需读取。 */
   reveal(id: Uuid): string | undefined {
     const row = getRow<Pick<ProxyRow, 'secret_ciphertext' | 'secret_wrapped_key' | 'secret_iv'>>(
       this.handle.db,

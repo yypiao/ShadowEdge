@@ -14,7 +14,7 @@ const STATUS_COLOR: Record<string, string> = {
 };
 
 export function ProfilesPage() {
-  const { profiles, groups, proxies, setProfiles, setGroups } = useStore();
+  const { profiles, groups, proxies, proxyRoutes, setProfiles, setGroups } = useStore();
   const [creating, setCreating] = useState(false);
   const [kernels, setKernels] = useState<Record<string, string | undefined>>({});
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
@@ -278,6 +278,10 @@ export function ProfilesPage() {
                     <span> · 固定内核：{profile.kernelVersion ?? '开发路径'}</span>
                     {profile.kernelUpgradeSourceId && <span> · 灰度克隆</span>}
                     {kernels[profile.id] && <span> · 实际驱动：{kernels[profile.id]}</span>}
+                    {profile.backupProxyId && <span> · 备用：{proxyLabel(profile.backupProxyId)}</span>}
+                    {proxyRoutes[profile.id] && proxyRoutes[profile.id].active !== 'primary' && (
+                      <div style={{ color: '#9a3412', marginTop: 4 }}>⚠ {proxyRoutes[profile.id].active === 'partial-backup' ? '部分资源使用备用代理' : proxyRoutes[profile.id].active === 'backup' ? '已启用备用代理' : '主备代理均不可用'}</div>
+                    )}
                   </div>
                   <div style={{ fontSize: 11, color: '#999', marginTop: 6, wordBreak: 'break-all' }}>
                     {profile.fingerprint.userAgent}

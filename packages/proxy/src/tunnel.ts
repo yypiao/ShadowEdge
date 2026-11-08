@@ -1,4 +1,4 @@
-import { connect as netConnect, type Socket } from 'node:net';
+import { connect as netConnect, isIPv4, isIPv6, type Socket } from 'node:net';
 import { connect as tlsConnect, type TLSSocket } from 'node:tls';
 import { ShadowEdgeError } from '@shadowedge/core';
 
@@ -10,6 +10,8 @@ import { ShadowEdgeError } from '@shadowedge/core';
 export interface TunnelTarget {
   host: string;
   port: number;
+  /** 仅用于路由隔离；隧道协议本身不感知目标 URL scheme。 */
+  scheme?: 'http' | 'https';
 }
 
 export interface TunnelOptions {
@@ -17,24 +19,31 @@ export interface TunnelOptions {
 }
 
 function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
-  return Promise.race([
-    promise,
-    new Promise<never>((_, reject) =>
-      setTimeout(() => reject(new ShadowEdgeError('E_PROXY_UNREACHABLE', `${label} 超时（${ms}ms）`, { retryable: true })), ms),
-    ),
-  ]);
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(
+      new ShadowEdgeError('E_PROXY_UNREACHABLE', `${label} 超时（${ms}ms）`, { retryable: true }),
+    ), ms);
+    void promise.then(
+      (value) => { clearTimeout(timer); resolve(value); },
+      (error: unknown) => { clearTimeout(timer); reject(error instanceof Error ? error : new Error(String(error))); },
+    );
+  });
 }
 
-function connectTcp(target: TunnelTarget, timeoutMs: number, label: string): Promise<Socket> {
-  return withTimeout(
-    new Promise<Socket>((resolve, reject) => {
-      const s = netConnect(target.port, target.host);
-      s.once('connect', () => resolve(s));
-      s.once('error', reject);
-    }),
-    timeoutMs,
-    label,
-  );
+async function connectTcp(target: TunnelTarget, timeoutMs: number, label: string): Promise<Socket> {
+  let socket: Socket | undefined;
+  const pending = new Promise<Socket>((resolve, reject) => {
+    const created = netConnect(target.port, target.host);
+    socket = created;
+    created.once('connect', () => resolve(created));
+    created.once('error', reject);
+  });
+  try {
+    return await withTimeout(pending, timeoutMs, label);
+  } catch (error) {
+    socket?.destroy();
+    throw error;
+  }
 }
 
 /** 在已建立的 socket 上完成 SOCKS5 握手 → 认证 → CONNECT。 */
@@ -91,15 +100,47 @@ async function socks5HandshakeOver(
     fail(`SOCKS5 无可用认证方式（server=0x${hello[1]?.toString(16)}）`);
   }
 
-  const hostBuf = Buffer.from(target.host, 'utf-8');
+  const address = socksAddress(target.host);
   const req = Buffer.concat([
-    Buffer.from([0x05, 0x01, 0x00, 0x03, hostBuf.length]),
-    hostBuf,
+    Buffer.from([0x05, 0x01, 0x00]),
+    address,
     Buffer.from([target.port >> 8, target.port & 0xff]),
   ]);
   const resp = await exchange(req, 10, 'SOCKS5 连接目标');
   if (resp[1] !== 0x00) fail(`SOCKS5 连接目标失败（code=0x${resp[1]?.toString(16)}）`);
   return socket;
+}
+
+function socksAddress(host: string): Buffer {
+  if (isIPv4(host)) {
+    return Buffer.from([0x01, ...host.split('.').map(Number)]);
+  }
+  if (isIPv6(host)) {
+    return Buffer.concat([Buffer.from([0x04]), ipv6Bytes(host)]);
+  }
+  const encoded = Buffer.from(host, 'utf-8');
+  if (encoded.length > 255) throw new ShadowEdgeError('E_PROXY_UNREACHABLE', 'SOCKS5 目标主机名过长');
+  return Buffer.concat([Buffer.from([0x03, encoded.length]), encoded]);
+}
+
+function ipv6Bytes(host: string): Buffer {
+  const lastPart = host.split(':').at(-1) ?? '';
+  let expanded = host;
+  if (lastPart.includes('.')) {
+    const octets = lastPart.split('.').map(Number);
+    const high = (octets[0]! << 8) | octets[1]!;
+    const low = (octets[2]! << 8) | octets[3]!;
+    expanded = `${host.slice(0, -lastPart.length)}${high.toString(16)}:${low.toString(16)}`;
+  }
+  const [head = '', tail = ''] = expanded.split('::');
+  const left = head ? head.split(':') : [];
+  const right = tail ? tail.split(':') : [];
+  const missing = 8 - left.length - right.length;
+  const groups = [...left, ...Array.from({ length: Math.max(0, missing) }, () => '0'), ...right];
+  return Buffer.concat(groups.map((group) => {
+    const value = Number.parseInt(group || '0', 16);
+    return Buffer.from([value >> 8, value & 0xff]);
+  }));
 }
 
 /** SOCKS5 CONNECT：握手 → 用户名密码认证 → 连接目标。 */
@@ -110,7 +151,12 @@ export async function connectViaSocks5(
 ): Promise<Socket> {
   const timeoutMs = options.timeoutMs ?? 10000;
   const socket = await connectTcp(proxy, timeoutMs, 'SOCKS5 代理连接');
-  return socks5HandshakeOver(socket, proxy, target, timeoutMs);
+  try {
+    return await socks5HandshakeOver(socket, proxy, target, timeoutMs);
+  } catch (error) {
+    socket.destroy();
+    throw error;
+  }
 }
 
 /** 在已建立的 socket 上发出 HTTP CONNECT 并校验 2xx。 */
@@ -123,7 +169,8 @@ async function httpConnectOver(
   const authHeader = auth.username
     ? `Proxy-Authorization: Basic ${Buffer.from(`${auth.username}:${auth.password ?? ''}`).toString('base64')}\r\n`
     : '';
-  const request = `CONNECT ${target.host}:${target.port} HTTP/1.1\r\nHost: ${target.host}:${target.port}\r\n${authHeader}\r\n`;
+  const authority = `${isIPv6(target.host) ? `[${target.host}]` : target.host}:${target.port}`;
+  const request = `CONNECT ${authority} HTTP/1.1\r\nHost: ${authority}\r\n${authHeader}\r\n`;
 
   const response = await withTimeout(
     new Promise<string>((resolve, reject) => {
@@ -159,7 +206,12 @@ export async function connectViaHttp(
 ): Promise<Socket> {
   const timeoutMs = options.timeoutMs ?? 10000;
   const socket = await connectTcp(proxy, timeoutMs, 'HTTP 代理连接');
-  return httpConnectOver(socket, proxy, target, timeoutMs);
+  try {
+    return await httpConnectOver(socket, proxy, target, timeoutMs);
+  } catch (error) {
+    socket.destroy();
+    throw error;
+  }
 }
 
 /** 上游代理描述：用于「本地代理 → 海外静态」这类双跳链路的第一跳。 */

@@ -10,6 +10,8 @@ import type {
   IpcEvents,
   Logger,
   Result,
+  ProxyCredential,
+  ProxyHealth,
   Uuid,
 } from '@shadowedge/core';
 import {
@@ -26,7 +28,7 @@ import {
   generateFingerprint,
 } from '@shadowedge/fingerprint';
 import { BrowserKernel, ChromiumCdpDriver } from '@shadowedge/kernel';
-import { ProxyHealthCache, ProxyManager } from '@shadowedge/proxy';
+import { ProxyHealthCache, ProxyManager, resolveLocalUpstream } from '@shadowedge/proxy';
 import { RpaEngine, validateGraph } from '@shadowedge/rpa';
 import type { ProfileRepository } from './services/profile-repository.js';
 import type { ProxyRepository } from './services/proxy-repository.js';
@@ -97,8 +99,13 @@ async function settleSequential<Input, Output>(
   return results;
 }
 
-export function createDesktopKernel(deps: HandlerDeps): BrowserKernel {
+export function createDesktopKernel(
+  deps: HandlerDeps,
+  resolveProxyExit?: (proxyId: Uuid, forceRefresh?: boolean) => Promise<ProxyHealth>,
+): BrowserKernel {
   return new BrowserKernel({
+    resolveProxyExit,
+    onProxyStatus: (status) => deps.emit('proxy:routeChanged', status),
     drivers: [new ChromiumCdpDriver(deps.kernelRuntime.driverOptions())],
     onExit: (profileId) => {
       const profile = deps.profileRepo.get(profileId);
@@ -136,6 +143,7 @@ export function createDesktopKernel(deps: HandlerDeps): BrowserKernel {
           password: deps.proxyRepo.reveal(upstreamCred.id),
         };
       }
+      upstream ??= resolveLocalUpstream();
       return {
         protocol: credential.protocol === 'socks5' ? ('socks5' as const) : ('http' as const),
         host: credential.host,
@@ -149,7 +157,7 @@ export function createDesktopKernel(deps: HandlerDeps): BrowserKernel {
 }
 
 export function createHandlers(deps: HandlerDeps): Handlers {
-  const kernel = deps.kernel ?? createDesktopKernel(deps);
+  const kernel = deps.kernel ?? createDesktopKernel(deps, (proxyId, forceRefresh) => getProxyHealth(proxyId, forceRefresh));
   const proxyManager = new ProxyManager();
   const profilesDir = resolve(deps.profilesDir ?? join(process.cwd(), 'data', 'profiles'));
   const artifactsRoot = resolve(deps.rpaArtifactsDir ?? join(process.cwd(), 'data', 'rpa'));
@@ -201,7 +209,7 @@ export function createHandlers(deps: HandlerDeps): Handlers {
   const healthCache = new ProxyHealthCache(HEALTH_CACHE_TTL_MS);
 
   const resolveUpstream = (upstreamId: Uuid | undefined) => {
-    if (!upstreamId) return undefined;
+    if (!upstreamId) return resolveLocalUpstream();
     const upstreamCred = deps.proxyRepo.get(upstreamId);
     if (!upstreamCred)
       throw new ShadowEdgeError('E_PROXY_NOT_FOUND', `上游代理 ${upstreamId} 不存在`);
@@ -243,6 +251,26 @@ export function createHandlers(deps: HandlerDeps): Handlers {
 
   const requireProfileProxy = (id: Uuid): void => {
     if (!deps.proxyRepo.get(id)) throw new ShadowEdgeError('E_PROXY_NOT_FOUND', `代理 ${id} 不存在`);
+  };
+
+  const validateProxy = (input: ProxyCredential): void => {
+    if (!input.id || !input.label.trim() || input.label.length > 120 ||
+      !input.host.trim() || /\s/.test(input.host) || !Number.isInteger(input.port) ||
+      input.port < 1 || input.port > 65535 || (input.protocol !== 'http' && input.protocol !== 'socks5')) {
+      throw new ShadowEdgeError('E_PROXY_INVALID', '代理名称、协议、主机或端口无效');
+    }
+    const visited = new Set<Uuid>();
+    let upstreamId = input.upstreamId;
+    while (upstreamId) {
+      if (upstreamId === input.id || visited.has(upstreamId)) {
+        throw new ShadowEdgeError('E_PROXY_INVALID', '代理链不能自引用或循环');
+      }
+      visited.add(upstreamId);
+      const upstream = deps.proxyRepo.get(upstreamId);
+      if (!upstream) throw new ShadowEdgeError('E_PROXY_NOT_FOUND', `上游代理 ${upstreamId} 不存在`);
+      upstreamId = upstream.upstreamId;
+    }
+    if (visited.size >= 8) throw new ShadowEdgeError('E_PROXY_INVALID', '代理链最多支持 8 跳');
   };
 
   const requireGroup = (id: Uuid | undefined): void => {
@@ -308,6 +336,14 @@ export function createHandlers(deps: HandlerDeps): Handlers {
     'profile:create': async (rawInput) => {
       const input = normalizeCreateInput(rawInput);
       requireGroup(input.groupId);
+      if (input.proxyId) requireProfileProxy(input.proxyId);
+      if (input.backupProxyId) requireProfileProxy(input.backupProxyId);
+      if (input.backupProxyId && !input.proxyId) {
+        throw new ShadowEdgeError('E_PROFILE_INVALID', '配置备用代理前必须先选择主代理');
+      }
+      if (input.backupProxyId && input.backupProxyId === input.proxyId) {
+        throw new ShadowEdgeError('E_PROFILE_INVALID', '主代理与备用代理不能相同');
+      }
       const selectedSite = input.platformSiteId ? findPlatformSite(input.platformSiteId) : undefined;
       if (selectedSite && selectedSite.platformTag !== input.platformTag) {
         throw new ShadowEdgeError('E_PROFILE_INVALID', '业务平台与所选站点不一致');
@@ -338,6 +374,8 @@ export function createHandlers(deps: HandlerDeps): Handlers {
           catalogVersion: CURRENT_CATALOG_VERSION,
         }),
         proxyId: input.proxyId,
+        backupProxyId: input.backupProxyId,
+        proxyFailover: input.backupProxyId ? { enabled: input.proxyFailover?.enabled ?? true } : undefined,
         ownerId: 'local-user',
         sharedWith: [],
         storage: { userDataDir: managedProfilePath(profilesDir, id), remoteRevision: 0, syncMode: 'auto' },
@@ -363,6 +401,7 @@ export function createHandlers(deps: HandlerDeps): Handlers {
       const normalized = normalizeUpdateInput(patch);
       requireGroup(normalized.groupId);
       if (normalized.proxyId) requireProfileProxy(normalized.proxyId);
+      if (normalized.backupProxyId) requireProfileProxy(normalized.backupProxyId);
       const updated: BrowserProfile = {
         ...profile,
         ...normalized,
@@ -373,9 +412,19 @@ export function createHandlers(deps: HandlerDeps): Handlers {
         platformPolicyVersion: normalized.platformTag !== undefined || normalized.startupUrls !== undefined
           ? undefined
           : profile.platformPolicyVersion,
+        proxyFailover: (Object.prototype.hasOwnProperty.call(normalized, 'backupProxyId')
+          ? normalized.backupProxyId : profile.backupProxyId)
+          ? { enabled: normalized.proxyFailover?.enabled ?? profile.proxyFailover?.enabled ?? true }
+          : undefined,
         id,
         updatedAt: new Date().toISOString(),
       };
+      if (updated.backupProxyId && !updated.proxyId) {
+        throw new ShadowEdgeError('E_PROFILE_INVALID', '配置备用代理前必须先选择主代理');
+      }
+      if (updated.backupProxyId && updated.backupProxyId === updated.proxyId) {
+        throw new ShadowEdgeError('E_PROFILE_INVALID', '主代理与备用代理不能相同');
+      }
       deps.profileRepo.save(updated);
       deps.audit.record('profile:update', 'profile', id, { fields: Object.keys(normalized) });
       return updated;
@@ -454,6 +503,18 @@ export function createHandlers(deps: HandlerDeps): Handlers {
       }
       deleteProfileWithDirectory(deps.profileRepo, profilesDir, profile);
       deps.audit.record('profile:delete', 'profile', id);
+    },
+
+    'profile:getProxyStatus': async (profileId) => {
+      const profile = requireProfile(profileId);
+      return kernel.getProxyStatus(profileId) ?? {
+        profileId,
+        active: 'primary',
+        primaryProxyId: profile.proxyId,
+        backupProxyId: profile.backupProxyId,
+        switchedHostCount: 0,
+        routes: [],
+      };
     },
 
     'profile:launch': async (options) => {
@@ -657,10 +718,26 @@ export function createHandlers(deps: HandlerDeps): Handlers {
 
     'proxy:list': async () => deps.proxyRepo.list(),
     'proxy:upsert': async (input) => {
-      const saved = await deps.proxyRepo.upsert(input);
+      validateProxy(input);
+      const saved = await deps.proxyRepo.upsert({ ...input, label: input.label.trim(), host: input.host.trim() });
       healthCache.invalidate(saved.id);
       deps.audit.record('proxy:upsert', 'proxy', input.id, { label: input.label });
       return saved;
+    },
+    'proxy:revealSecret': async (id) => {
+      if (!deps.proxyRepo.get(id)) throw new ShadowEdgeError('E_PROXY_NOT_FOUND', `代理 ${id} 不存在`);
+      return deps.proxyRepo.reveal(id);
+    },
+    'proxy:delete': async (id) => {
+      const inUse = deps.profileRepo.list().find((profile) =>
+        profile.proxyId === id || profile.backupProxyId === id);
+      const upstreamInUse = deps.proxyRepo.list().some((proxy) => proxy.upstreamId === id);
+      if (inUse || upstreamInUse) {
+        throw new ShadowEdgeError('E_PROXY_IN_USE', '代理仍被环境或链路使用，不能删除');
+      }
+      healthCache.invalidate(id);
+      deps.proxyRepo.delete(id);
+      deps.audit.record('proxy:delete', 'proxy', id);
     },
     'proxy:check': async (id) => {
       // 手动点检查强制重探；同代理的并发调用仍共享一个在途请求。
@@ -671,7 +748,7 @@ export function createHandlers(deps: HandlerDeps): Handlers {
     'proxy:importBulk': async ({ text, format }) => {
       const parsed = proxyManager.importBulk(text, format);
       const saved: typeof parsed = [];
-      for (const item of parsed) saved.push(await deps.proxyRepo.upsert(item));
+      for (const item of parsed) saved.push(await handlers['proxy:upsert'](item));
       deps.audit.record('proxy:importBulk', 'proxy', undefined, { count: saved.length });
       return saved;
     },

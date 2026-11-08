@@ -15,6 +15,8 @@ interface ProfileRow {
   fingerprint: string;
   catalog_version: string | null;
   proxy_id: string | null;
+  backup_proxy_id: string | null;
+  proxy_failover_enabled: number;
   owner_id: string;
   shared_with: string;
   storage: string;
@@ -40,6 +42,8 @@ function rowToProfile(row: ProfileRow): BrowserProfile {
     kernel: row.kernel as BrowserProfile['kernel'],
     fingerprint: rowToFingerprint(row),
     proxyId: row.proxy_id ?? undefined,
+    backupProxyId: row.backup_proxy_id ?? undefined,
+    proxyFailover: row.backup_proxy_id ? { enabled: row.proxy_failover_enabled !== 0 } : undefined,
     ownerId: row.owner_id,
     sharedWith: JSON.parse(row.shared_with) as BrowserProfile['sharedWith'],
     storage: JSON.parse(row.storage) as BrowserProfile['storage'],
@@ -86,16 +90,18 @@ export class ProfileRepository {
   save(profile: BrowserProfile): void {
     this.handle.db
       .prepare(
-        `INSERT INTO profiles (id, org_id, name, platform_tag, platform_site_id, platform_policy_version, kernel_version, kernel_upgrade_source_id, group_id, kernel, fingerprint, catalog_version, proxy_id,
+        `INSERT INTO profiles (id, org_id, name, platform_tag, platform_site_id, platform_policy_version, kernel_version, kernel_upgrade_source_id, group_id, kernel, fingerprint, catalog_version, proxy_id, backup_proxy_id, proxy_failover_enabled,
            owner_id, shared_with, storage, startup_urls, notes, status, last_used_at, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(id) DO UPDATE SET
            org_id=excluded.org_id, name=excluded.name, platform_tag=excluded.platform_tag,
            platform_site_id=excluded.platform_site_id, platform_policy_version=excluded.platform_policy_version,
            kernel_version=excluded.kernel_version,
            kernel_upgrade_source_id=excluded.kernel_upgrade_source_id,
            group_id=excluded.group_id, kernel=excluded.kernel, fingerprint=excluded.fingerprint,
-           catalog_version=excluded.catalog_version, proxy_id=excluded.proxy_id, owner_id=excluded.owner_id, shared_with=excluded.shared_with,
+           catalog_version=excluded.catalog_version, proxy_id=excluded.proxy_id,
+           backup_proxy_id=excluded.backup_proxy_id, proxy_failover_enabled=excluded.proxy_failover_enabled,
+           owner_id=excluded.owner_id, shared_with=excluded.shared_with,
            storage=excluded.storage, startup_urls=excluded.startup_urls, notes=excluded.notes,
            status=excluded.status, last_used_at=excluded.last_used_at, updated_at=excluded.updated_at`,
       )
@@ -113,6 +119,8 @@ export class ProfileRepository {
         JSON.stringify(profile.fingerprint),
         profile.fingerprint.catalogVersion,
         profile.proxyId ?? null,
+        profile.backupProxyId ?? null,
+        profile.proxyFailover?.enabled === false ? 0 : 1,
         profile.ownerId,
         JSON.stringify(profile.sharedWith),
         JSON.stringify(profile.storage),

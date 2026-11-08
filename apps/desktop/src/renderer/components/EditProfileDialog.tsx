@@ -13,6 +13,8 @@ export function EditProfileDialog({ profile, onClose, onSaved }: Props) {
   const [name, setName] = useState(profile.name);
   const [platformTag, setPlatformTag] = useState(profile.platformTag ?? '');
   const [proxyId, setProxyId] = useState(profile.proxyId ?? '');
+  const [backupProxyId, setBackupProxyId] = useState(profile.backupProxyId ?? '');
+  const [autoFailover, setAutoFailover] = useState(profile.proxyFailover?.enabled ?? true);
   const [groupId, setGroupId] = useState(profile.groupId ?? '');
   const [startupUrls, setStartupUrls] = useState(profile.startupUrls.join('\n'));
   const [notes, setNotes] = useState(profile.notes ?? '');
@@ -27,6 +29,8 @@ export function EditProfileDialog({ profile, onClose, onSaved }: Props) {
           name: name.trim(),
           platformTag: platformTag.trim() || undefined,
           proxyId: proxyId || undefined,
+          backupProxyId: backupProxyId || undefined,
+          proxyFailover: { enabled: autoFailover },
           groupId: groupId || undefined,
           startupUrls: startupUrls.split('\n').map((url) => url.trim()).filter(Boolean),
           notes: notes.trim() || undefined,
@@ -63,12 +67,25 @@ export function EditProfileDialog({ profile, onClose, onSaved }: Props) {
             {groups.map((group) => <option key={group.id} value={group.id}>{group.name}</option>)}
           </select>
         </label>
-        <label style={label}>代理（下次启动生效）
-          <select aria-label="编辑环境代理" style={input} value={proxyId} onChange={(event) => setProxyId(event.target.value)}>
+        <label style={label}>主代理（下次启动生效）
+          <select aria-label="编辑环境代理" style={input} value={proxyId} onChange={(event) => {
+          setProxyId(event.target.value);
+          if (!event.target.value) setBackupProxyId('');
+        }}>
             <option value="">不使用代理（直连）</option>
             {proxies.map((proxy) => <option key={proxy.id} value={proxy.id}>{proxy.label} · {proxy.host}:{proxy.port}</option>)}
           </select>
         </label>
+        <label style={label}>备用代理（下次启动生效）
+          <select aria-label="编辑备用代理" style={input} value={backupProxyId} onChange={(event) => setBackupProxyId(event.target.value)}>
+            <option value="">不配置备用代理</option>
+            {proxies.filter((proxy) => proxy.id !== proxyId).map((proxy) => <option key={proxy.id} value={proxy.id}>{proxy.label} · {proxy.host}:{proxy.port}</option>)}
+          </select>
+        </label>
+        {backupProxyId && <label style={{ display: 'block', marginTop: 10, fontSize: 12, color: '#475569' }}>
+          <input type="checkbox" checked={autoFailover} onChange={(event) => setAutoFailover(event.target.checked)} /> 主代理无法连接时自动切换
+          <div style={{ marginTop: 5, color: '#1976d2' }}>系统本地中转自动生效，备用时浏览器顶部会显示出口 IP。</div>
+        </label>}
         <label style={label}>启动页面（每行一个）
           <textarea aria-label="编辑启动页面" style={{ ...input, minHeight: 84, resize: 'vertical' }} value={startupUrls} onChange={(event) => setStartupUrls(event.target.value)} />
         </label>

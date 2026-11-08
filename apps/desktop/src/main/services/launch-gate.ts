@@ -51,16 +51,34 @@ export async function runLaunchGate(ctx: GateContext, deps: GateDeps): Promise<v
 
   if (!ctx.profile.proxyId || ctx.ignoreProxyCheck) return;
 
-  // 第二检：代理可达性（真实出口探测）。
+  // 第二检：代理可达性（真实出口探测）。主代理故障时先验证备用，不能在中继启动前阻断灾备。
   let health: ProxyHealth;
   try {
     health = await deps.checkProxy(ctx.profile.proxyId);
   } catch (error) {
-    if (error instanceof ShadowEdgeError) throw error;
-    throw new ShadowEdgeError('E_PROXY_UNREACHABLE', `代理不可达: ${(error as Error).message}`, {
-      retryable: true,
-      cause: error,
-    });
+    const failover = ctx.profile.backupProxyId && ctx.profile.proxyFailover?.enabled !== false
+      ? ctx.profile.backupProxyId : undefined;
+    if (!failover) {
+      if (error instanceof ShadowEdgeError) throw error;
+      throw new ShadowEdgeError('E_PROXY_UNREACHABLE', `代理不可达: ${(error as Error).message}`, {
+        retryable: true,
+        cause: error,
+      });
+    }
+    try {
+      await deps.checkProxy(failover);
+    } catch (backupError) {
+      throw new ShadowEdgeError('E_PROXY_UNREACHABLE', '主备代理均不可达，请检查两条代理链路', {
+        retryable: true,
+        details: {
+          primary: (error as Error).message,
+          backup: (backupError as Error).message,
+        },
+        cause: backupError,
+      });
+    }
+    // 灾备允许主备位于不同国家；保持主画像不变，由浏览器顶部条持续披露备用出口。
+    return;
   }
 
   // 第三检：地理对齐，并校验平台站点要求的出口国家/地区。

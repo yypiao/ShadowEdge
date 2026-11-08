@@ -113,9 +113,14 @@ export async function exportProfileBackup(
       schedule: { ...schedule, profileIds: [profileId] },
       inputs: deps.rpaRepo!.getScheduleInputs(schedule.workflowId),
     })) ?? [];
+  const proxies = new Map<Uuid, BackupProxy>();
+  for (const proxy of [
+    ...proxyChain(deps.proxyRepo, profile.proxyId),
+    ...proxyChain(deps.proxyRepo, profile.backupProxyId),
+  ]) proxies.set(proxy.id, proxy);
   const payload: BackupPayload = {
     profile,
-    proxies: proxyChain(deps.proxyRepo, profile.proxyId),
+    proxies: [...proxies.values()],
     storageState,
     accounts,
     workflows,
@@ -176,6 +181,7 @@ export function importProfileBackup(
     orgId: 'local',
     name: normalizeProfileName(input.name ?? `${payload.profile.name}（导入）`),
     proxyId: payload.profile.proxyId ? proxyIds.get(payload.profile.proxyId) : undefined,
+    backupProxyId: payload.profile.backupProxyId ? proxyIds.get(payload.profile.backupProxyId) : undefined,
     kernelVersion: payload.profile.kernelVersion ?? deps.defaultKernelVersion,
     platformPolicyVersion: payload.profile.platformPolicyVersion ??
       (payload.profile.platformTag || payload.profile.platformSiteId
@@ -316,6 +322,9 @@ function isBrowserProfile(value: unknown): value is BrowserProfile {
       (typeof value.platformPolicyVersion !== 'string' || !/^[\w.-]{1,80}$/.test(value.platformPolicyVersion))) ||
     (value.kernelVersion !== undefined && (typeof value.kernelVersion !== 'string' || !/^[\w.-]{1,80}$/.test(value.kernelVersion))) ||
     (value.kernelUpgradeSourceId !== undefined && typeof value.kernelUpgradeSourceId !== 'string') ||
+    (value.proxyId !== undefined && typeof value.proxyId !== 'string') ||
+    (value.backupProxyId !== undefined && typeof value.backupProxyId !== 'string') ||
+    (value.proxyFailover !== undefined && (!isRecord(value.proxyFailover) || typeof value.proxyFailover.enabled !== 'boolean')) ||
     !isRecord(value.storage) || typeof value.storage.userDataDir !== 'string' ||
     !['auto', 'manual', 'local-only'].includes(String(value.storage.syncMode)) ||
     !['chromium-patched', 'chromium-cdp', 'firefox-gecko'].includes(String(value.kernel)) ||
@@ -409,7 +418,13 @@ function validateProxyGraph(payload: BackupPayload): void {
     ids.add(proxy.id);
   }
   if (payload.profile.proxyId && !ids.has(payload.profile.proxyId)) {
-    throw new ShadowEdgeError('E_BACKUP_INVALID', '环境绑定的代理未包含在备份中');
+    throw new ShadowEdgeError('E_BACKUP_INVALID', '环境绑定的主代理未包含在备份中');
+  }
+  if (payload.profile.backupProxyId && !ids.has(payload.profile.backupProxyId)) {
+    throw new ShadowEdgeError('E_BACKUP_INVALID', '环境绑定的备用代理未包含在备份中');
+  }
+  if (payload.profile.backupProxyId && payload.profile.backupProxyId === payload.profile.proxyId) {
+    throw new ShadowEdgeError('E_BACKUP_INVALID', '主代理与备用代理不能相同');
   }
   const byId = new Map(payload.proxies.map((proxy) => [proxy.id, proxy]));
   for (const proxy of payload.proxies) {

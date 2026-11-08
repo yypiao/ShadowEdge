@@ -191,6 +191,9 @@ export interface BrowserProfile {
   kernelUpgradeSourceId?: Uuid;
   fingerprint: FingerprintProfile;
   proxyId?: Uuid;
+  /** 主代理无法建连时的自动备用出口；路由决策不持久化。 */
+  backupProxyId?: Uuid;
+  proxyFailover?: ProxyFailoverPolicy;
   /** 环境归属人；转让需走审计流程。 */
   ownerId: Uuid;
   /** 被授权协作的成员，实现同环境多人接力而不共享密码。 */
@@ -208,6 +211,39 @@ export interface BrowserProfile {
   lastUsedAt?: IsoDateTime;
   createdAt: IsoDateTime;
   updatedAt: IsoDateTime;
+}
+
+export interface ProxyFailoverPolicy {
+  enabled: boolean;
+}
+
+export type ProxyRouteReason =
+  | 'PRIMARY_PROXY_CONNECT_FAILED'
+  | 'PRIMARY_PROXY_AUTH_FAILED'
+  | 'PRIMARY_TARGET_CONNECT_FAILED'
+  | 'PRIMARY_TARGET_TIMEOUT'
+  | 'BACKUP_PROXY_FAILED';
+
+export interface ProxyRouteState {
+  profileId: Uuid;
+  scope: 'host' | 'profile';
+  host?: string;
+  active: 'primary' | 'backup' | 'unavailable';
+  backupProxyId?: Uuid;
+  reason?: ProxyRouteReason;
+  changedAt: IsoDateTime;
+  pinnedForSession: boolean;
+  backupExitIp?: string;
+  backupExitIpCheckedAt?: IsoDateTime;
+}
+
+export interface ProfileProxyStatus {
+  profileId: Uuid;
+  active: 'primary' | 'partial-backup' | 'backup' | 'unavailable';
+  primaryProxyId?: Uuid;
+  backupProxyId?: Uuid;
+  switchedHostCount: number;
+  routes: ProxyRouteState[];
 }
 
 export interface IndexedDbDatabaseSnapshot {
@@ -297,6 +333,8 @@ export interface ProfileCreateInput {
   platformSiteId?: string;
   groupId?: Uuid;
   proxyId?: Uuid;
+  backupProxyId?: Uuid;
+  proxyFailover?: ProxyFailoverPolicy;
   startupUrls?: string[];
   notes?: string;
   /** 画像平台；'host' 跟随宿主机（推荐），缺省由主进程按 'host' 处理。 */
@@ -326,6 +364,8 @@ export interface ProfileUpdateInput {
   platformTag?: string;
   groupId?: Uuid;
   proxyId?: Uuid;
+  backupProxyId?: Uuid;
+  proxyFailover?: ProxyFailoverPolicy;
   startupUrls?: string[];
   notes?: string;
 }

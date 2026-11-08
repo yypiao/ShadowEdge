@@ -131,7 +131,14 @@ describe.skipIf(!SMOKE)('真实 Chromium 环境加密迁移', () => {
         id: 'backup-proxy', orgId: 'local', label: 'backup-proxy', protocol: 'http',
         host: '127.0.0.1', port: 8899, username: 'proxy-user', password: 'proxy-secret', tags: [],
       });
-      profiles.save({ ...source, proxyId: proxy.id, startupUrls: [origin, origin] });
+      const backupProxy = await handlers['proxy:upsert']({
+        id: 'failover-backup', orgId: 'local', label: 'failover-backup', protocol: 'socks5',
+        host: '127.0.0.1', port: 11080, username: 'backup-user', password: 'backup-proxy-secret', tags: [],
+      });
+      profiles.save({
+        ...source, proxyId: proxy.id, backupProxyId: backupProxy.id,
+        proxyFailover: { enabled: true }, startupUrls: [origin, origin],
+      });
       await handlers['account:upsert']({
         profileId: source.id, label: 'shop', origin, username: 'Ada',
         usernameSelector: '#email', passwordSelector: '#password', password: 'account-secret',
@@ -162,6 +169,7 @@ describe.skipIf(!SMOKE)('真实 Chromium 环境加密迁移', () => {
       expect(contents).not.toContain('indexed-db-secret');
       expect(contents).not.toContain('opfs-secret');
       expect(contents).not.toContain('proxy-secret');
+      expect(contents).not.toContain('backup-proxy-secret');
       expect(contents).not.toContain('session-storage-secret');
       expect(contents).not.toContain('second-tab-secret');
       expect(contents).not.toContain('account-secret');
@@ -186,6 +194,9 @@ describe.skipIf(!SMOKE)('真实 Chromium 环境加密迁移', () => {
       expect(importedProfile.fingerprint).toEqual(source.fingerprint);
       expect(importedProfile.proxyId).not.toBe(proxy.id);
       expect(proxies.reveal(importedProfile.proxyId!)).toBe('proxy-secret');
+      expect(importedProfile.backupProxyId).not.toBe(backupProxy.id);
+      expect(importedProfile.proxyFailover).toEqual({ enabled: true });
+      expect(proxies.reveal(importedProfile.backupProxyId!)).toBe('backup-proxy-secret');
       expect(storageStates.reveal(importedProfile.id)?.cookies[0]?.value).toBe('cookie-secret');
       const importedAccounts = accounts.list(importedProfile.id);
       expect(importedAccounts).toHaveLength(1);
@@ -197,7 +208,7 @@ describe.skipIf(!SMOKE)('真实 Chromium 环境加密迁移', () => {
       expect(rpa.getScheduleInputs(importedSchedule!.workflowId)).toEqual({ token: 'schedule-secret' });
 
       // 本测试不经过代理联网，单独验证代理凭据迁移后改回直连以验证站点状态。
-      profiles.save({ ...importedProfile, proxyId: undefined });
+      profiles.save({ ...importedProfile, proxyId: undefined, backupProxyId: undefined, proxyFailover: undefined });
       await handlers['profile:launch']({ profileId: importedProfile.id });
       expect(storageStates.reveal(importedProfile.id)?.cookies[0]?.value).toBe('cookie-secret');
       const importedContext = kernel.getAutomationContext(importedProfile.id);

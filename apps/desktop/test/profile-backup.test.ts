@@ -45,7 +45,7 @@ describe('环境备份加密与导入', () => {
       fingerprint: generateFingerprint({
         seed: 'backup-unit', catalogVersion: CURRENT_CATALOG_VERSION,
       }),
-      proxyId: 'source-proxy', ownerId: 'local-user', sharedWith: [],
+      proxyId: 'source-proxy', backupProxyId: 'backup-proxy', proxyFailover: { enabled: true }, ownerId: 'local-user', sharedWith: [],
       storage: { userDataDir: 'profiles/source-profile', remoteRevision: 3, syncMode: 'auto' },
       startupUrls: [], status: 'running', createdAt: now, updatedAt: now,
     };
@@ -54,6 +54,9 @@ describe('环境备份加密与导入', () => {
       proxies: [{
         id: 'source-proxy', orgId: 'local', label: 'proxy', protocol: 'http',
         host: '127.0.0.1', port: 8080, username: 'user', password: 'proxy-secret', tags: [],
+      }, {
+        id: 'backup-proxy', orgId: 'local', label: 'backup', protocol: 'socks5',
+        host: '127.0.0.1', port: 1080, username: 'backup-user', password: 'backup-secret', tags: [],
       }],
       storageState: {
         cookies: [{
@@ -156,6 +159,7 @@ describe('环境备份加密与导入', () => {
 
   it('密文不含敏感值，导入生成新 ID 并重映射代理', () => {
     expect(contents).not.toContain('proxy-secret');
+    expect(contents).not.toContain('backup-secret');
     expect(contents).not.toContain('cookie-secret');
     expect(contents).not.toContain('local-secret');
     expect(contents).not.toContain('indexed-secret');
@@ -174,7 +178,21 @@ describe('环境备份加密与导入', () => {
     expect(result.profile.storage.remoteRevision).toBe(0);
     expect(result.profile.proxyId).not.toBe('source-proxy');
     expect(proxies.reveal(result.profile.proxyId!)).toBe('proxy-secret');
+    expect(result.profile.backupProxyId).not.toBe('backup-proxy');
+    expect(result.profile.proxyFailover).toEqual({ enabled: true });
+    expect(proxies.reveal(result.profile.backupProxyId!)).toBe('backup-secret');
     expect(states.reveal(result.profile.id)?.origins[0]?.localStorage[0]?.value).toBe('local-secret');
+  });
+
+  it('拒绝主备相同或引用缺失备用代理的备份', () => {
+    const same = backupWithProfile({ backupProxyId: 'source-proxy' });
+    expect(() => importProfileBackup(deps(), { contents: same, passphrase: PASSPHRASE }))
+      .toThrowError(expect.objectContaining({ code: 'E_BACKUP_INVALID' }));
+    const missing = backupWithProfile({ backupProxyId: 'missing-backup' });
+    expect(() => importProfileBackup(deps(), { contents: missing, passphrase: PASSPHRASE }))
+      .toThrowError(expect.objectContaining({ code: 'E_BACKUP_INVALID' }));
+    expect(profiles.list()).toEqual([]);
+    expect(proxies.list()).toEqual([]);
   });
 
   it('旧备份缺少策略版本时固定到导入时目录，已有历史版本原样保留', () => {

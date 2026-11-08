@@ -19,6 +19,7 @@ import type {
   Platform,
   PlatformPolicyCatalog,
   ProfileSiteSwitchResult,
+  ProfileProxyStatus,
   ProxyCredential,
   ProxyHealth,
   RpaRun,
@@ -55,6 +56,7 @@ export interface IpcApi {
   'platformPolicy:list': () => PlatformPolicyCatalog;
   'profile:switchSite': (input: { profileId: Uuid; siteId: string }) => ProfileSiteSwitchResult;
   'profile:launch': (options: LaunchOptions) => LaunchResult;
+  'profile:getProxyStatus': (profileId: Uuid) => ProfileProxyStatus;
   'profile:launchMany': (input: {
     items: LaunchOptions[];
   }) => Array<Result<LaunchResult, ErrorPayload>>;
@@ -90,6 +92,9 @@ export interface IpcApi {
 
   'proxy:list': () => ProxyCredential[];
   'proxy:upsert': (input: ProxyCredential & { password?: string }) => ProxyCredential;
+  /** 仅用户编辑单条代理时按需返回明文；列表和事件不包含密码。 */
+  'proxy:revealSecret': (id: Uuid) => string | undefined;
+  'proxy:delete': (id: Uuid) => void;
   'proxy:check': (id: Uuid) => ProxyHealth;
   'proxy:importBulk': (input: { text: string; format: 'line' | 'csv' }) => ProxyCredential[];
 
@@ -126,6 +131,7 @@ export type IpcResponse<C extends IpcChannel> = ReturnType<IpcApi[C]>;
 export interface IpcEvents {
   'profile:status': { profileId: Uuid; status: BrowserProfile['status']; detail?: string };
   'proxy:health': ProxyHealth;
+  'proxy:routeChanged': ProfileProxyStatus;
   'rpa:progress': { runId: Uuid; step: string; percent: number };
   'sync:progress': { profileId: Uuid; percent: number };
   'app:toast': { level: 'info' | 'warn' | 'error'; message: string };
@@ -148,6 +154,7 @@ export const IPC_CHANNELS: IpcChannel[] = [
   'platformPolicy:list',
   'profile:switchSite',
   'profile:launch',
+  'profile:getProxyStatus',
   'profile:launchMany',
   'profile:close',
   'profile:closeMany',
@@ -162,6 +169,8 @@ export const IPC_CHANNELS: IpcChannel[] = [
   'kernelDistribution:activate',
   'proxy:list',
   'proxy:upsert',
+  'proxy:revealSecret',
+  'proxy:delete',
   'proxy:check',
   'proxy:importBulk',
   'account:list',
@@ -188,6 +197,7 @@ export const IPC_CHANNELS: IpcChannel[] = [
 export const IPC_EVENTS: IpcEventName[] = [
   'profile:status',
   'proxy:health',
+  'proxy:routeChanged',
   'rpa:progress',
   'sync:progress',
   'app:toast',

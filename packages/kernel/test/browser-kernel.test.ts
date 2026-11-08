@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { BrowserProfile } from '@shadowedge/core';
+import type { BrowserProfile, ProfileProxyStatus } from '@shadowedge/core';
 import { generateFingerprint } from '@shadowedge/fingerprint';
 import { BrowserKernel } from '../src/index.js';
 import type { KernelDriver, RunningInstance } from '../src/driver.js';
@@ -47,6 +47,23 @@ function makeDriver(profileId = 'lifecycle') {
 }
 
 describe('BrowserKernel 生命周期', () => {
+  it('主备会话启动即同步 primary 初始状态，避免沿用上次会话的备用提示', async () => {
+    const driver = makeDriver('proxy-initial').driver;
+    const events: ProfileProxyStatus[] = [];
+    const kernel = new BrowserKernel({
+      drivers: [driver],
+      resolveProxy: async () => ({ protocol: 'http', host: '127.0.0.1', port: 1 }),
+      onProxyStatus: (status) => events.push(status),
+    });
+    const profile: BrowserProfile = {
+      ...makeProfile('proxy-initial'), proxyId: 'primary', backupProxyId: 'backup',
+      proxyFailover: { enabled: true },
+    };
+    await kernel.launch(profile, { profileId: profile.id });
+    expect(events).toContainEqual(expect.objectContaining({ profileId: profile.id, active: 'primary' }));
+    await kernel.close(profile.id);
+  });
+
   it('浏览器自行退出会清理运行记录并通知上层', async () => {
     const { driver, emitExit } = makeDriver();
     const exited: string[] = [];
@@ -94,6 +111,24 @@ describe('BrowserKernel 生命周期', () => {
       profileId: profile.id,
     });
     await kernel.close(profile.id);
+  });
+
+  it('已配置代理但无法解析时阻止直连启动', async () => {
+    let launchCalls = 0;
+    const driver: KernelDriver = {
+      name: 'must-not-launch', launch: async ({ profile }) => {
+        launchCalls += 1;
+        return makeDriver(profile.id).driver.launch({ profile, options: { profileId: profile.id } });
+      },
+    };
+    const profile = { ...makeProfile('proxy-required'), proxyId: 'missing' };
+    const withoutResolver = new BrowserKernel({ drivers: [driver] });
+    await expect(withoutResolver.launch(profile, { profileId: profile.id }))
+      .rejects.toMatchObject({ code: 'E_PROXY_UNREACHABLE' });
+    const missingProxy = new BrowserKernel({ drivers: [driver], resolveProxy: async () => undefined });
+    await expect(missingProxy.launch(profile, { profileId: profile.id }))
+      .rejects.toMatchObject({ code: 'E_PROXY_NOT_FOUND' });
+    expect(launchCalls).toBe(0);
   });
 
   it('驱动启动失败不会残留运行记录', async () => {
