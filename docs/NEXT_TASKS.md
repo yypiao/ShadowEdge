@@ -1506,3 +1506,19 @@ symbol_level=0 dcheck_always_on=false`。组件构建把单一巨型链接拆成
 - 平台策略目录已由 T45 版本化；补充 Shopee SG/MY/PH、TikTok US/UK 及 Amazon 其他地区的匹配代理后，继续 T40 真实站点验收。
 - 在线内核更新、catalog CI 自动 PR、夜间 runner 属于发布/运维链路，按当前“开发优先”决定继续后置；
   本卡未修改 CI，也不把本地脚本描述成已启用的自动化服务。
+
+---
+
+## T69 — 子资源与 Worker 路由标记保留（已完成，2026-11-15）
+
+> 真实回归发现 T68 在 `URLRequest` 创建后过早写入 `LOAD_BYPASS_PROXY`，随后
+> `url_loader_util::ConfigureUrlRequest()` 重设请求参数，导致普通 Tab 的跨域子资源及 Worker 请求实际仍可能进入环境代理。
+> 这不是 UI 状态问题：观察代理确实收到了本应直连的目标连接。
+>
+> 新增 `patches/chromium/156/0012-preserve-tab-routing-load-flags.patch`，将每次请求的路由计算移动到完整请求配置之后；
+> 重定向仍逐跳重算，Trust Token 等后续标志只追加，不会清除直连标记。未改变主备代理故障切换、请求不重放及 Cookie/Storage 隔离语义。
+>
+> 测试使用自定义请求头强制产生 CORS 预检，覆盖普通 Tab 的普通子资源、ServiceWorker 与 SharedWorker 的平台/普通目标，
+> 并验证普通 Tab 与平台 Tab 同时打开时 Worker 只按目标域名选择路由；原有导航、iframe、DedicatedWorker、上传、WebSocket、
+> 双 Tab、双 Chromium 实例及启动 IP 首页继续回归。路由判定与最终 HTTP 请求标志的一致性由真实观察代理验收，而非只检查 CDP 返回值。
+> 强制预检版本连续三轮各 4 项通过。

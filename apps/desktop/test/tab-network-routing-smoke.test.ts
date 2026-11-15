@@ -208,7 +208,7 @@ describe.skipIf(!SMOKE)('真实 Chromium 按站点按 Tab 网络路由', () => {
       requests.push({ host, path, cookie: request.headers.cookie ?? '' });
       response.setHeader('Access-Control-Allow-Origin', '*');
       response.setHeader('Access-Control-Allow-Methods', 'GET,POST,OPTIONS');
-      response.setHeader('Access-Control-Allow-Headers', 'content-type');
+      response.setHeader('Access-Control-Allow-Headers', 'content-type, x-shadowedge-route-test');
       if (request.method === 'OPTIONS') {
         response.writeHead(204).end();
         return;
@@ -240,7 +240,10 @@ describe.skipIf(!SMOKE)('真实 Chromium 按站点按 Tab 网络路由', () => {
         response.end(`self.addEventListener('install', () => self.skipWaiting());
           self.addEventListener('activate', (event) => event.waitUntil(self.clients.claim()));
           self.addEventListener('message', (event) => {
-            const work = fetch(event.data, { method: 'POST', body: 'service-worker-bytes' })
+            const work = fetch(event.data, {
+              method: 'POST', body: 'service-worker-bytes',
+              headers: { 'x-shadowedge-route-test': 'preflight' },
+            })
               .then(async (result) => {
                 if (!result.ok) throw new Error('HTTP ' + result.status);
                 event.ports[0].postMessage(await result.text());
@@ -256,7 +259,10 @@ describe.skipIf(!SMOKE)('真实 Chromium 按站点按 Tab 网络路由', () => {
           const port = event.ports[0];
           port.onmessage = async (message) => {
             try {
-              const result = await fetch(message.data, { method: 'POST', body: 'shared-worker-bytes' });
+              const result = await fetch(message.data, {
+                method: 'POST', body: 'shared-worker-bytes',
+                headers: { 'x-shadowedge-route-test': 'preflight' },
+              });
               if (!result.ok) throw new Error('HTTP ' + result.status);
               port.postMessage(await result.text());
             } catch (error) {
@@ -529,7 +535,11 @@ describe.skipIf(!SMOKE)('真实 Chromium 按站点按 Tab 网络路由', () => {
     expect(targetCount(firstProxy, 'ordinary.example')).toBe(ordinaryBefore);
 
     await ordinaryPage.evaluate(async (resourceUrl) => {
-      const response = await fetch(resourceUrl, { method: 'POST', body: 'ordinary-page-bytes' });
+      const response = await fetch(resourceUrl, {
+        method: 'POST',
+        body: 'ordinary-page-bytes',
+        headers: { 'x-shadowedge-route-test': 'preflight' },
+      });
       if (!response.ok) throw new Error('ordinary subresource failed');
     }, url('ordinary-resource.example', '/ordinary-resource'));
     expect(targetCount(firstProxy, 'ordinary-resource.example')).toBe(0);

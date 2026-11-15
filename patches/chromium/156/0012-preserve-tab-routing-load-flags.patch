@@ -1,0 +1,32 @@
+diff --git a/services/network/url_loader.cc b/services/network/url_loader.cc
+--- a/services/network/url_loader.cc
++++ b/services/network/url_loader.cc
+@@ -485,13 +485,6 @@
+           net::handles::kInvalidNetworkHandle),
+       /*is_for_websockets=*/false, request.net_log_create_info);
+ 
+-  const bool bypass_proxy = ShouldShadowEdgeBypassProxy(
+-      context_->GetShadowEdgeTabProxyMode(shadowedge_tab_id_.value_or(0)),
+-      shadowedge_platform_tab_, request.url);
+-  url_request_->SetLoadFlags(
+-      bypass_proxy ? url_request_->load_flags() | net::LOAD_BYPASS_PROXY
+-                   : url_request_->load_flags() & ~net::LOAD_BYPASS_PROXY);
+-
+   // If the request is to a URL that we can determine is an LNA request from
+   // just the URL, then trigger the LNA prompt. We only trigger this for request
+   // where GetAddressSpaceFromUrl() returns a value as those would also trigger
+@@ -556,6 +549,14 @@
+   url_loader_util::ConfigureUrlRequest(request, *factory_params_,
+                                        *origin_access_list_, *url_request_,
+                                        shared_resource_checker);
++  // ConfigureUrlRequest replaces partial load flags. Apply routing afterwards
++  // so CORS preflights and renderer subresources cannot silently lose DIRECT.
++  const bool bypass_proxy = ShouldShadowEdgeBypassProxy(
++      context_->GetShadowEdgeTabProxyMode(shadowedge_tab_id_.value_or(0)),
++      shadowedge_platform_tab_, request.url);
++  url_request_->SetLoadFlags(
++      bypass_proxy ? url_request_->load_flags() | net::LOAD_BYPASS_PROXY
++                   : url_request_->load_flags() & ~net::LOAD_BYPASS_PROXY);
+   if (context.ShouldRequireIsolationInfo()) {
+     DCHECK(!url_request_->isolation_info().IsEmpty());
+   }
