@@ -80,6 +80,10 @@ describe('环境分组、编辑与删除', () => {
       startupUrls: ['https://example.com/dashboard'], fingerprintSeed: 'management-one',
     });
     expect(isAbsolute(profile.storage.userDataDir)).toBe(true);
+    const auditEvents = await handlers['audit:list']({ targetType: 'profile', targetId: profile.id });
+    expect(auditEvents).toEqual([
+      expect.objectContaining({ action: 'profile:create', targetId: profile.id, detail: { name: 'shop-one' } }),
+    ]);
     expect(profile.groupId).toBe(group.id);
     expect(profile.startupUrls).toEqual(['https://example.com/dashboard']);
     const originalFingerprint = profile.fingerprint;

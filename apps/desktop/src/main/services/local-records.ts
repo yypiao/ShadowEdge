@@ -1,16 +1,89 @@
-import type { IsoDateTime, LaunchResult, Uuid } from '@shadowedge/core';
-import type { ShadowEdgeDb } from './db.js';
+import type {
+  IsoDateTime,
+  LaunchResult,
+  LocalAuditEvent,
+  LocalAuditQuery,
+  LocalAuditTargetType,
+  Uuid,
+} from '@shadowedge/core';
+import { LOCAL_AUDIT_TARGET_TYPES } from '@shadowedge/core';
+import { allRows, type ShadowEdgeDb } from './db.js';
 
-/** 本地审计日志：谁在何时对什么资源做了什么。哈希链防篡改在 server 端实现，本地先保证完整性。 */
+const SENSITIVE_DETAIL_KEY =
+  /password|passwd|secret|token|cookie|authorization|private.?key|credential/i;
+const MAX_DETAIL_DEPTH = 4;
+
+function sanitizeWebUrl(value: string): string {
+  try {
+    const url = new URL(value);
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') return '[non-web-url]';
+    return `${url.origin}${url.pathname}`;
+  } catch {
+    return '[invalid-url]';
+  }
+}
+
+function sanitizeValue(value: unknown, depth = 0): unknown {
+  if (typeof value === 'string') {
+    return (/^https?:\/\//i.test(value) ? sanitizeWebUrl(value) : value).slice(0, 2000);
+  }
+  if (value === null || typeof value === 'boolean') return value;
+  if (typeof value === 'number') return Number.isFinite(value) ? value : null;
+  if (depth >= MAX_DETAIL_DEPTH) return '[truncated]';
+  if (Array.isArray(value)) {
+    return value.slice(0, 100).map((item) => sanitizeValue(item, depth + 1));
+  }
+  if (typeof value === 'object') {
+    const output: Record<string, unknown> = {};
+    for (const [key, item] of Object.entries(value).slice(0, 100)) {
+      if (key === '__proto__' || key === 'prototype' || key === 'constructor') continue;
+      output[key] = SENSITIVE_DETAIL_KEY.test(key) ? '[redacted]' : sanitizeValue(item, depth + 1);
+    }
+    return output;
+  }
+  return String(value).slice(0, 2000);
+}
+
+function sanitizeRecord(value: unknown): Record<string, unknown> | undefined {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined;
+  return sanitizeValue(value) as Record<string, unknown>;
+}
+
+interface AuditRow {
+  seq: number;
+  at: string;
+  actor: string;
+  action: string;
+  target_type: string;
+  target_id: string | null;
+  detail: string | null;
+}
+
+function parseTargetType(value: string): LocalAuditTargetType | undefined {
+  return LOCAL_AUDIT_TARGET_TYPES.find((targetType) => targetType === value);
+}
+
+function parseDetail(value: string | null): Record<string, unknown> | undefined {
+  if (!value) return undefined;
+  try {
+    const parsed: unknown = JSON.parse(value);
+    return sanitizeRecord(parsed);
+  } catch {
+    return undefined;
+  }
+}
+
+/** 本地审计日志：只追加记录；读写边界均脱敏，避免历史记录绕过展示层过滤。 */
 export class AuditLog {
   constructor(private readonly handle: ShadowEdgeDb) {}
 
   record(
     action: string,
-    targetType: 'profile' | 'profile-group' | 'proxy' | 'account' | 'session' | 'rpa' | 'sync' | 'kernel',
+    targetType: LocalAuditTargetType,
     targetId?: string,
     detail?: unknown,
   ): void {
+    const safeDetail = sanitizeRecord(detail);
     this.handle.db
       .prepare(
         'INSERT INTO audit_local (at, actor, action, target_type, target_id, detail) VALUES (?, ?, ?, ?, ?, ?)',
@@ -21,8 +94,52 @@ export class AuditLog {
         action,
         targetType,
         targetId ?? null,
-        detail === undefined ? null : JSON.stringify(detail),
+        safeDetail === undefined ? null : JSON.stringify(safeDetail),
       );
+  }
+
+  list(query: LocalAuditQuery = {}): LocalAuditEvent[] {
+    const requestedLimit = query.limit ?? 100;
+    const limit = Number.isFinite(requestedLimit)
+      ? Math.max(1, Math.min(Math.trunc(requestedLimit), 200))
+      : 100;
+    const clauses: string[] = [];
+    const params: Array<string | number> = [];
+    if (query.beforeSeq !== undefined && Number.isFinite(query.beforeSeq) && query.beforeSeq > 0) {
+      clauses.push('seq < ?');
+      params.push(Math.trunc(query.beforeSeq));
+    }
+    if (query.targetType) {
+      clauses.push('target_type = ?');
+      params.push(query.targetType);
+    }
+    if (query.targetId) {
+      clauses.push('target_id = ?');
+      params.push(query.targetId);
+    }
+    const where = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
+    const rows = allRows<AuditRow>(
+      this.handle.db,
+      `SELECT seq, at, actor, action, target_type, target_id, detail FROM audit_local ${where} ORDER BY seq DESC LIMIT ?`,
+      ...params,
+      limit,
+    );
+    const events: LocalAuditEvent[] = [];
+    for (const row of rows) {
+      const targetType = parseTargetType(row.target_type);
+      if (!targetType) continue;
+      const detail = parseDetail(row.detail);
+      events.push({
+        seq: row.seq,
+        at: row.at,
+        actor: row.actor,
+        action: row.action,
+        targetType,
+        targetId: row.target_id ?? undefined,
+        detail,
+      });
+    }
+    return events;
   }
 }
 

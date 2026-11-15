@@ -15,7 +15,7 @@ interface AppState {
   proxyHealth: Record<string, ProxyHealth>;
   proxyRoutes: Record<string, ProfileProxyStatus>;
   rpaRuns: RpaRun[];
-  sidebar: 'profiles' | 'proxies' | 'accounts' | 'rpa' | 'settings';
+  sidebar: 'profiles' | 'proxies' | 'accounts' | 'rpa' | 'audit' | 'settings';
   toasts: Toast[];
   setSidebar: (tab: AppState['sidebar']) => void;
   setProfiles: (profiles: BrowserProfile[]) => void;

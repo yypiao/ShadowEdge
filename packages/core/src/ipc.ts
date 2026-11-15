@@ -8,6 +8,8 @@ import type {
   KernelPackageInstallResult,
   KernelRuntimeConfig,
   KernelRuntimeStatus,
+  LocalAuditEvent,
+  LocalAuditQuery,
   LaunchOptions,
   LaunchResult,
   ProfileCreateInput,
@@ -87,6 +89,7 @@ export interface IpcApi {
     overrides?: Partial<FingerprintProfile>;
   }) => FingerprintProfile;
   'fingerprint:audit': (id: Uuid) => { consistent: boolean; issues: string[] };
+  'audit:list': (query?: LocalAuditQuery) => LocalAuditEvent[];
 
   'kernel:getStatus': () => KernelRuntimeStatus;
   'kernel:configure': (input: KernelRuntimeConfig) => KernelRuntimeStatus;
@@ -168,6 +171,7 @@ export const IPC_CHANNELS: IpcChannel[] = [
   'profile:import',
   'fingerprint:preview',
   'fingerprint:audit',
+  'audit:list',
   'kernel:getStatus',
   'kernel:configure',
   'kernelDistribution:status',

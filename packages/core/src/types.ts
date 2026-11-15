@@ -683,6 +683,37 @@ export interface AccountAutofillResult {
 // 审计
 // ---------------------------------------------------------------------------
 
+export const LOCAL_AUDIT_TARGET_TYPES = [
+  'profile',
+  'profile-group',
+  'proxy',
+  'account',
+  'session',
+  'rpa',
+  'sync',
+  'kernel',
+] as const;
+export type LocalAuditTargetType = (typeof LOCAL_AUDIT_TARGET_TYPES)[number];
+
+export interface LocalAuditEvent {
+  seq: number;
+  at: IsoDateTime;
+  actor: string;
+  action: string;
+  targetType: LocalAuditTargetType;
+  targetId?: string;
+  /** 主进程写入和读取时已递归脱敏，不包含凭据或 URL query/hash。 */
+  detail?: Record<string, unknown>;
+}
+
+export interface LocalAuditQuery {
+  targetType?: LocalAuditTargetType;
+  targetId?: string;
+  /** 稳定游标：仅返回 seq 小于该值的更早记录。 */
+  beforeSeq?: number;
+  limit?: number;
+}
+
 export interface AuditEvent {
   id: Uuid;
   orgId: Uuid;

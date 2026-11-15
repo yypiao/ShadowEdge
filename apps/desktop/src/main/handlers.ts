@@ -822,6 +822,7 @@ export function createHandlers(deps: HandlerDeps): Handlers {
       }),
 
     'fingerprint:audit': async (id) => auditFingerprint(requireProfile(id).fingerprint),
+    'audit:list': async (query) => deps.audit.list(query),
 
     'kernel:getStatus': async () => deps.kernelRuntime.getStatus(),
     'kernel:configure': async (input) => {

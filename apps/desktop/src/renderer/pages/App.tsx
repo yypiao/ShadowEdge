@@ -6,6 +6,7 @@ import { AccountsPage } from './AccountsPage.js';
 import { ProxiesPage } from './ProxiesPage.js';
 import { SettingsPage } from './SettingsPage.js';
 import { RpaPage } from './RpaPage.js';
+import { AuditPage } from './AuditPage.js';
 
 export function App() {
   const { sidebar, setSidebar, setProfiles, setGroups, setProxies, setProxyHealth, setProxyRoute, toast } = useStore();
@@ -35,6 +36,7 @@ export function App() {
     { key: 'proxies', label: '代理' },
     { key: 'accounts', label: '账号' },
     { key: 'rpa', label: '自动化' },
+    { key: 'audit', label: '操作日志' },
     { key: 'settings', label: '设置' },
   ] as const;
 
@@ -73,6 +75,7 @@ export function App() {
         {sidebar === 'proxies' && <ProxiesPage />}
         {sidebar === 'accounts' && <AccountsPage />}
         {sidebar === 'rpa' && <RpaPage />}
+        {sidebar === 'audit' && <AuditPage />}
         {sidebar === 'settings' && <SettingsPage />}
       </main>
 
