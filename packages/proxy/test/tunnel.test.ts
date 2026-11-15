@@ -198,6 +198,39 @@ describe('HTTP CONNECT 隧道', () => {
 });
 
 describe('双跳链路（上游 → 第二跳代理）', () => {
+  it('HTTP CONNECT 上游 → HTTP 第二跳：恢复第一层暂停的 socket 并传输应用数据', async () => {
+    const upstream = fakeHttpUpstream();
+    const web = createServer((socket) => {
+      socket.once('data', () => socket.end(
+        'HTTP/1.1 200 OK\r\nContent-Length: 10\r\nConnection: close\r\n\r\napi.ip.sb',
+      ));
+    });
+    const secondHop = fakeHttpUpstream(() => netConnect(
+      (web.address() as { port: number }).port,
+      '127.0.0.1',
+    ));
+    servers.push(upstream.server, secondHop.server, web);
+    upstream.server.listen(0, '127.0.0.1');
+    secondHop.server.listen(0, '127.0.0.1');
+    web.listen(0, '127.0.0.1');
+    await Promise.all([
+      new Promise((resolve) => upstream.server.once('listening', resolve)),
+      new Promise((resolve) => secondHop.server.once('listening', resolve)),
+      new Promise((resolve) => web.once('listening', resolve)),
+    ]);
+
+    const socket = await openTunnel(
+      { protocol: 'http', host: '127.0.0.1', port: secondHop.port() },
+      { host: 'api.ip.sb', port: 80 },
+      { upstream: { protocol: 'http', host: '127.0.0.1', port: upstream.port() } },
+    );
+    const response = await httpGetOverSocket(socket, { host: 'api.ip.sb', port: 80, tls: false }, '/ip');
+    expect(response.status).toBe(200);
+    expect(response.body).toBe('api.ip.sb');
+    expect(upstream.targets[0]).toBe(`CONNECT 127.0.0.1:${secondHop.port()} HTTP/1.1`);
+    expect(secondHop.targets[0]).toBe('CONNECT api.ip.sb:80 HTTP/1.1');
+  });
+
   it('HTTP CONNECT 上游 → SOCKS5 第二跳：先 CONNECT 到第二跳端口，再完成 SOCKS5 握手', async () => {
     const upstream = fakeHttpUpstream();
     const secondHop = fakeSocks5({ user: 'hop-user', pass: 'hop-pass' });

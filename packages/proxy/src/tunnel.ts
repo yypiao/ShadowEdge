@@ -187,6 +187,8 @@ async function httpConnectOver(
       socket.on('data', onData);
       socket.once('error', reject);
       socket.write(request);
+      // 双跳时上一层 CONNECT 为保留应用字节暂停了 socket；恢复后第二层才能消费响应。
+      socket.resume();
     }),
     timeoutMs,
     'HTTP CONNECT',

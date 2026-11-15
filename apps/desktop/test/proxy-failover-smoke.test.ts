@@ -41,23 +41,36 @@ function controlledProxy(mode: 'allow' | 'deny-video', targetPort: () => number)
   let currentMode = mode;
   const targets: string[] = [];
   const server = track(createServer((client) => {
-    let input = '';
+    client.on('error', () => undefined);
+    let input = Buffer.alloc(0);
+    let upstream: Socket | undefined;
     const onData = (chunk: Buffer): void => {
-      input += chunk.toString('latin1');
-      if (!input.includes('\r\n\r\n')) return;
+      input = Buffer.concat([input, chunk]);
+      const end = input.indexOf('\r\n\r\n');
+      if (end < 0) return;
       client.off('data', onData);
-      const target = input.split(' ')[1] ?? '';
+      client.pause();
+      const target = input.subarray(0, end).toString('latin1').split(' ')[1] ?? '';
       targets.push(target);
-      if (currentMode === 'deny-video' && target.startsWith('video.test:')) {
+      if (currentMode === 'deny-video' && target.startsWith('video.tiktok.com:')) {
         client.end('HTTP/1.1 503 Denied\r\nContent-Length: 0\r\nConnection: close\r\n\r\n');
         return;
       }
-      const upstream = netConnect(targetPort(), '127.0.0.1');
+      upstream = netConnect(targetPort(), '127.0.0.1');
+      sockets.add(upstream);
+      upstream.once('close', () => sockets.delete(upstream!));
+      upstream.once('error', () => client.destroy());
       upstream.once('connect', () => {
         client.write('HTTP/1.1 200 Connection established\r\n\r\n');
-        client.pipe(upstream).pipe(client);
+        const remainder = input.subarray(end + 4);
+        client.on('data', forward);
+        upstream?.pipe(client);
+        client.resume();
+        if (remainder.length) forward(remainder);
       });
-      upstream.once('error', () => client.destroy());
+    };
+    const forward = (chunk: Buffer): void => {
+      upstream?.write(chunk);
     };
     client.on('data', onData);
   }));
@@ -199,11 +212,11 @@ describe.skipIf(!SMOKE)('真实 Chromium 主备代理自动故障分流', () => 
     const thirdPage = thirdContext.pages()[0] ?? await thirdContext.newPage();
     const target = (host: string) => `http://${host}:${portOf(web)}/`;
 
-    await firstPage.goto(target('seller.test'), { waitUntil: 'domcontentloaded', timeout: 15000 });
-    await secondPage.goto(target('video.test'), { waitUntil: 'domcontentloaded', timeout: 15000 });
-    await thirdPage.goto(target('video.test'), { waitUntil: 'domcontentloaded', timeout: 15000 });
-    expect(await firstPage.locator('#result').textContent()).toContain('seller.test');
-    expect(await secondPage.locator('#result').textContent()).toContain('video.test');
+    await firstPage.goto(target('seller.tiktok.com'), { waitUntil: 'domcontentloaded', timeout: 15000 });
+    await secondPage.goto(target('video.tiktok.com'), { waitUntil: 'domcontentloaded', timeout: 15000 });
+    await thirdPage.goto(target('video.tiktok.com'), { waitUntil: 'domcontentloaded', timeout: 15000 });
+    expect(await firstPage.locator('#result').textContent()).toContain('seller.tiktok.com');
+    expect(await secondPage.locator('#result').textContent()).toContain('video.tiktok.com');
     expect(await bannerText(firstPage)).toBe('');
     expect(await bannerText(secondPage)).toBe('');
     await expect.poll(() => kernel.getProxyStatus(third.id)?.backupExitStatus, { timeout: 5000 }).toBe('checking');
@@ -213,8 +226,8 @@ describe.skipIf(!SMOKE)('真实 Chromium 主备代理自动故障分流', () => 
     await expect.poll(() => kernel.getProxyStatus(third.id)?.routes[0]?.backupExitIp, { timeout: 5000 }).toBe('198.51.100.70');
     expect(kernel.getProxyStatus(third.id)?.active).toBe('partial-backup');
 
-    await firstPage.goto(target('video.test'), { waitUntil: 'domcontentloaded', timeout: 15000 });
-    expect(await firstPage.locator('#result').textContent()).toContain('video.test');
+    await firstPage.goto(target('video.tiktok.com'), { waitUntil: 'domcontentloaded', timeout: 15000 });
+    expect(await firstPage.locator('#result').textContent()).toContain('video.tiktok.com');
     await expect.poll(() => kernel.getProxyStatus(first.id)?.backupExitStatus, { timeout: 1000 }).toBe('retry-scheduled');
     expect(kernel.getProxyStatus(first.id)?.backupExitStatus).toBe('retry-scheduled');
     await expect.poll(() => kernel.getProxyStatus(first.id)?.routes[0]?.backupExitIp, { timeout: 12000 }).toBe('198.51.100.50');
@@ -225,22 +238,22 @@ describe.skipIf(!SMOKE)('真实 Chromium 主备代理自动故障分流', () => 
     expect(kernel.getProxyStatus(second.id)?.active).toBe('primary');
     expect(secondBackup.targets).toEqual([]);
     expect(kernel.getProxyStatus(third.id)?.active).toBe('partial-backup');
-    expect(thirdPrimary.targets.filter((item) => item.startsWith('video.test:'))).toHaveLength(1);
-    expect(thirdBackup.targets.filter((item) => item.startsWith('video.test:'))).toHaveLength(1);
+    expect(thirdPrimary.targets.filter((item) => item.startsWith('video.tiktok.com:'))).toHaveLength(1);
+    expect(thirdBackup.targets.filter((item) => item.startsWith('video.tiktok.com:'))).toHaveLength(1);
     expect(exitChecks).toEqual(expect.arrayContaining([
       { proxyId: 'first-backup', forceRefresh: true },
       { proxyId: 'third-backup', forceRefresh: true },
     ]));
     expect(exitChecks.some((item) => item.proxyId === 'second-backup')).toBe(false);
 
-    await firstPage.goto(target('seller.test'), { waitUntil: 'domcontentloaded', timeout: 15000 });
+    await firstPage.goto(target('seller.tiktok.com'), { waitUntil: 'domcontentloaded', timeout: 15000 });
     await expect.poll(() => kernel.getProxyStatus(first.id)?.routes[0]?.backupExitIp, { timeout: 5000 }).toBe('198.51.100.50');
     expect(await bannerText(firstPage)).toBe('');
     const newTab = await firstContext.newPage();
-    await newTab.goto(target('seller.test'), { waitUntil: 'domcontentloaded', timeout: 15000 });
+    await newTab.goto(target('seller.tiktok.com'), { waitUntil: 'domcontentloaded', timeout: 15000 });
     await expect.poll(() => kernel.getProxyStatus(first.id)?.routes[0]?.backupExitIp, { timeout: 5000 }).toBe('198.51.100.50');
     expect(await bannerText(newTab)).toBe('');
-    expect(firstPrimary.targets.filter((target) => target.startsWith('video.test:'))).toHaveLength(1);
+    expect(firstPrimary.targets.filter((target) => target.startsWith('video.tiktok.com:'))).toHaveLength(1);
 
     const nativeBeforeRestore = await kernel.inspectNativeProxyStatus(first.id);
     if (nativeBeforeRestore) expect(nativeBeforeRestore.visibleCount).toBeGreaterThan(0);
@@ -249,9 +262,9 @@ describe.skipIf(!SMOKE)('真实 Chromium 主备代理自动故障分流', () => 
       active: 'primary', switchedHostCount: 0, routes: [], backupExitStatus: undefined,
     });
     expect(events.at(-1)).toMatchObject({ profileId: first.id, active: 'primary' });
-    await firstPage.goto(target('video.test'), { waitUntil: 'domcontentloaded', timeout: 15000 });
-    expect(firstPrimary.targets.filter((item) => item.startsWith('video.test:'))).toHaveLength(2);
-    expect(firstBackup.targets.filter((item) => item.startsWith('video.test:'))).toHaveLength(1);
+    await firstPage.goto(target('video.tiktok.com'), { waitUntil: 'domcontentloaded', timeout: 15000 });
+    expect(firstPrimary.targets.filter((item) => item.startsWith('video.tiktok.com:'))).toHaveLength(2);
+    expect(firstBackup.targets.filter((item) => item.startsWith('video.tiktok.com:'))).toHaveLength(1);
     expect(kernel.getProxyStatus(second.id)?.active).toBe('primary');
     expect(kernel.getProxyStatus(third.id)?.active).toBe('partial-backup');
     expect(await bannerText(firstPage)).toBe('');
@@ -262,7 +275,7 @@ describe.skipIf(!SMOKE)('真实 Chromium 主备代理自动故障分流', () => 
       expect((await kernel.inspectNativeProxyStatus(third.id))?.visibleCount).toBeGreaterThan(0);
     }
 
-    await secondPage.goto(target('seller.test'), { waitUntil: 'domcontentloaded', timeout: 15000 });
+    await secondPage.goto(target('seller.tiktok.com'), { waitUntil: 'domcontentloaded', timeout: 15000 });
     expect(await bannerText(secondPage)).toBe('');
     expect(kernel.getProxyStatus(second.id)?.active).toBe('primary');
     expect(events.filter((event) => event.profileId === first.id).every((event) => event.profileId === 'first')).toBe(true);
@@ -284,7 +297,7 @@ describe.skipIf(!SMOKE)('真实 Chromium 主备代理自动故障分流', () => 
     await kernel.launch(third, { profileId: third.id });
     const globalBackupPage = kernel.getAutomationContext(third.id).pages()[0]
       ?? await kernel.getAutomationContext(third.id).newPage();
-    await globalBackupPage.goto(target('seller.test'), { waitUntil: 'domcontentloaded', timeout: 15000 });
+    await globalBackupPage.goto(target('seller.tiktok.com'), { waitUntil: 'domcontentloaded', timeout: 15000 });
     await expect.poll(() => kernel.getProxyStatus(third.id)?.active, { timeout: 5000 }).toBe('backup');
     expect(await bannerText(globalBackupPage)).toBe('');
     await expect.poll(() => kernel.getProxyStatus(third.id)?.routes[0]?.backupExitIp, { timeout: 5000 }).toBe('198.51.100.70');
@@ -294,6 +307,10 @@ describe.skipIf(!SMOKE)('真实 Chromium 主备代理自动故障分流', () => 
 
   it('普通代理优先直连，直连代理 TCP 失败后才经自动本地链路恢复', async () => {
     enableAutoFallback = true;
+    if (stoppedThirdPrimaryPort === undefined) {
+      stoppedThirdPrimaryPort = portOf(thirdPrimary.server);
+      await new Promise<void>((resolve) => thirdPrimary.server.close(() => resolve()));
+    }
     const directProfile: BrowserProfile = {
       ...makeProfile(dir, 'auto-direct', 'unused'), proxyId: 'first-primary',
       backupProxyId: undefined, proxyFailover: undefined,
@@ -301,8 +318,8 @@ describe.skipIf(!SMOKE)('真实 Chromium 主备代理自动故障分流', () => 
     await kernel.launch(directProfile, { profileId: directProfile.id });
     const directContext = kernel.getAutomationContext(directProfile.id);
     const directPage = directContext.pages()[0] ?? await directContext.newPage();
-    await directPage.goto(`http://seller.test:${portOf(web)}/`, { waitUntil: 'domcontentloaded', timeout: 15000 });
-    expect(await directPage.locator('#result').textContent()).toContain('seller.test');
+    await directPage.goto(`http://seller.tiktok.com:${portOf(web)}/`, { waitUntil: 'domcontentloaded', timeout: 15000 });
+    expect(await directPage.locator('#result').textContent()).toContain('seller.tiktok.com');
     expect(autoLocal.targets).toEqual([]);
     await kernel.close(directProfile.id);
 
@@ -313,11 +330,11 @@ describe.skipIf(!SMOKE)('真实 Chromium 主备代理自动故障分流', () => 
     await kernel.launch(fallbackProfile, { profileId: fallbackProfile.id });
     const fallbackContext = kernel.getAutomationContext(fallbackProfile.id);
     const fallbackPage = fallbackContext.pages()[0] ?? await fallbackContext.newPage();
-    await fallbackPage.goto(`http://seller.test:${portOf(web)}/`, { waitUntil: 'domcontentloaded', timeout: 15000 });
-    expect(await fallbackPage.locator('#result').textContent()).toContain('seller.test');
+    await fallbackPage.goto(`http://seller.tiktok.com:${portOf(web)}/`, { waitUntil: 'domcontentloaded', timeout: 15000 });
+    expect(await fallbackPage.locator('#result').textContent()).toContain('seller.tiktok.com');
     expect(autoLocal.targets.length).toBeGreaterThan(0);
     expect(autoLocal.targets.every((target) => target === `127.0.0.1:${stoppedThirdPrimaryPort!}`)).toBe(true);
-    expect(firstPrimary.targets.filter((target) => target.startsWith('seller.test:')).length)
+    expect(firstPrimary.targets.filter((target) => target.startsWith('seller.tiktok.com:')).length)
       .toBeGreaterThan(0);
     await kernel.close(fallbackProfile.id);
   }, 30000);
@@ -327,18 +344,18 @@ describe.skipIf(!SMOKE)('真实 Chromium 主备代理自动故障分流', () => 
     const localProfile: BrowserProfile = {
       ...makeProfile(dir, 'local-backup', LOCAL_BACKUP_PROXY_ID), proxyId: 'first-primary',
     };
-    const backupConnectionsBefore = firstBackup.targets.filter((item) => item.startsWith('video.test:')).length;
+    const backupConnectionsBefore = firstBackup.targets.filter((item) => item.startsWith('video.tiktok.com:')).length;
     await kernel.launch(localProfile, { profileId: localProfile.id });
     const context = kernel.getAutomationContext(localProfile.id);
     const page = context.pages()[0] ?? await context.newPage();
-    await page.goto(`http://video.test:${portOf(web)}/`, { waitUntil: 'domcontentloaded', timeout: 15000 });
-    expect(await page.locator('#result').textContent()).toContain('video.test');
+    await page.goto(`http://video.tiktok.com:${portOf(web)}/`, { waitUntil: 'domcontentloaded', timeout: 15000 });
+    expect(await page.locator('#result').textContent()).toContain('video.tiktok.com');
     await expect.poll(() => kernel.getProxyStatus(localProfile.id)?.routes[0]?.backupExitIp, { timeout: 5000 })
       .toBe('198.51.100.80');
     expect(kernel.getProxyStatus(localProfile.id)).toMatchObject({
       active: 'partial-backup', backupProxyId: LOCAL_BACKUP_PROXY_ID, switchedHostCount: 1,
     });
-    expect(firstBackup.targets.filter((item) => item.startsWith('video.test:'))).toHaveLength(backupConnectionsBefore + 1);
+    expect(firstBackup.targets.filter((item) => item.startsWith('video.tiktok.com:'))).toHaveLength(backupConnectionsBefore + 1);
     const native = await kernel.inspectNativeProxyStatus(localProfile.id);
     if (native) expect(native.visibleCount).toBeGreaterThan(0);
     else expect(await bannerText(page)).toContain('198.51.100.80');

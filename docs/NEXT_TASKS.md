@@ -1522,3 +1522,20 @@ symbol_level=0 dcheck_always_on=false`。组件构建把单一巨型链接拆成
 > 并验证普通 Tab 与平台 Tab 同时打开时 Worker 只按目标域名选择路由；原有导航、iframe、DedicatedWorker、上传、WebSocket、
 > 双 Tab、双 Chromium 实例及启动 IP 首页继续回归。路由判定与最终 HTTP 请求标志的一致性由真实观察代理验收，而非只检查 CDP 返回值。
 > 强制预检版本连续三轮各 4 项通过。
+
+---
+
+## T70 — 全量真实回归、多实例压力与 HTTP 双跳修复（2026-11-15）
+
+> 最新 0012 内核执行完整 Chromium/Electron 串行回归。主备测试改用明确的 TikTok 平台测试域名，避免 T68 后普通测试域名按设计直连造成旧断言失效；观察代理补齐同批字节保留及上游 socket 回收。
+>
+> 真实双跳回归发现生产问题：第一层 HTTP CONNECT 为保留响应后的应用字节暂停 socket，第二层 HTTP CONNECT 未恢复读取，导致第二层成功响应不被消费、页面超时。`httpConnectOver()` 现在与 SOCKS5 握手一致，在写第二层请求后恢复读取；仍保留响应后的同批字节，不重放认证失败或业务请求。新增 HTTP→HTTP 双跳应用数据单元测试，真实 Chromium 验证“代理直连成功不触碰本地链路”和“TCP 失败后自动本地链路恢复页面”。
+>
+> 新增 `apps/desktop/test/kernel-stress-smoke.test.ts`，可用 `SHADOWEDGE_STRESS_INSTANCES`（2～16）和
+> `SHADOWEDGE_STRESS_CYCLES`（1～10）配置压力规模。所有实例访问同一 TikTok 测试域名，但使用独立观察代理；
+> 代理读取测试业务头识别归属，逐轮验证同域名代理不串用、Cookie/LocalStorage 不串台、UA 与各自画像一致、重启后存储连续，
+> 并确认每轮关闭后运行实例归零。固定安全预检与业务目标分开核算。
+>
+> 压力验收：8 实例 × 3 轮及 16 实例 × 2 轮均通过；证据目录 `experiments/probes/results/t70-stress/`。
+> 完整真实串行回归 29 个文件全部通过，共 37 passed / 1 skipped（唯一跳过为真实代理出口人工配置项），
+> 日志位于 `experiments/probes/results/t70-full-smoke/full-smoke-final.log`。
