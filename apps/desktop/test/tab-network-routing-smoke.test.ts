@@ -123,6 +123,63 @@ async function openSocket(page: Page, url: string): Promise<string> {
   }), url);
 }
 
+async function fetchWithServiceWorker(page: Page, url: string): Promise<string> {
+  return page.evaluate(async (targetUrl) => {
+    const registration = await navigator.serviceWorker.register('/routing-service-worker.js');
+    const worker = registration.active ?? registration.installing ?? registration.waiting;
+    if (!worker) throw new Error('ServiceWorker not active');
+    if (worker.state !== 'activated') {
+      await new Promise<void>((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error('ServiceWorker activation timeout')), 8000);
+        worker.addEventListener('statechange', () => {
+          if (worker.state === 'activated') {
+            clearTimeout(timer);
+            resolve();
+          } else if (worker.state === 'redundant') {
+            clearTimeout(timer);
+            reject(new Error('ServiceWorker became redundant'));
+          }
+        });
+      });
+    }
+    const channel = new MessageChannel();
+    return new Promise<string>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('ServiceWorker fetch timeout')), 8000);
+      channel.port1.onmessage = (event) => {
+        clearTimeout(timer);
+        channel.port1.close();
+        const result = String(event.data);
+        if (result.startsWith('ERROR:')) reject(new Error(result));
+        else resolve(result);
+      };
+      worker.postMessage(targetUrl, [channel.port2]);
+    });
+  }, url);
+}
+
+async function fetchWithSharedWorker(page: Page, url: string): Promise<string> {
+  return page.evaluate((targetUrl) => {
+    const worker = new SharedWorker('/routing-shared-worker.js');
+    worker.port.start();
+    return new Promise<string>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('SharedWorker fetch timeout')), 8000);
+      worker.port.onmessage = (event) => {
+        clearTimeout(timer);
+        worker.port.close();
+        const result = String(event.data);
+        if (result.startsWith('ERROR:')) reject(new Error(result));
+        else resolve(result);
+      };
+      worker.onerror = (event) => {
+        clearTimeout(timer);
+        worker.port.close();
+        reject(new Error(event.message));
+      };
+      worker.port.postMessage(targetUrl);
+    });
+  }, url);
+}
+
 describe.skipIf(!SMOKE)('真实 Chromium 按站点按 Tab 网络路由', () => {
   let dir: string;
   let kernel: BrowserKernel;
@@ -175,6 +232,37 @@ describe.skipIf(!SMOKE)('真实 Chromium 按站点按 Tab 网络路由', () => {
         response.end(`self.onmessage = async (event) => {
           const result = await fetch(event.data, { method: 'POST', body: 'worker-mp4-bytes' });
           self.postMessage(await result.text());
+        };`);
+        return;
+      }
+      if (path === '/routing-service-worker.js') {
+        response.writeHead(200, { 'Content-Type': 'text/javascript; charset=utf-8' });
+        response.end(`self.addEventListener('install', () => self.skipWaiting());
+          self.addEventListener('activate', (event) => event.waitUntil(self.clients.claim()));
+          self.addEventListener('message', (event) => {
+            const work = fetch(event.data, { method: 'POST', body: 'service-worker-bytes' })
+              .then(async (result) => {
+                if (!result.ok) throw new Error('HTTP ' + result.status);
+                event.ports[0].postMessage(await result.text());
+              })
+              .catch((error) => event.ports[0].postMessage('ERROR:' + error.message));
+            event.waitUntil(work);
+          });`);
+        return;
+      }
+      if (path === '/routing-shared-worker.js') {
+        response.writeHead(200, { 'Content-Type': 'text/javascript; charset=utf-8' });
+        response.end(`self.onconnect = (event) => {
+          const port = event.ports[0];
+          port.onmessage = async (message) => {
+            try {
+              const result = await fetch(message.data, { method: 'POST', body: 'shared-worker-bytes' });
+              if (!result.ok) throw new Error('HTTP ' + result.status);
+              port.postMessage(await result.text());
+            } catch (error) {
+              port.postMessage('ERROR:' + error.message);
+            }
+          };
         };`);
         return;
       }
@@ -256,6 +344,9 @@ describe.skipIf(!SMOKE)('真实 Chromium 按站点按 Tab 网络路由', () => {
       + 'MAP stable-platform.tiktok.com 127.0.0.1,'
       + 'MAP second-instance.tiktok.com 127.0.0.1,'
       + 'MAP second-direct.tiktok.com 127.0.0.1,'
+      + 'MAP worker-platform-page.tiktok.com 127.0.0.1,'
+      + 'MAP service-platform.tiktok.com 127.0.0.1,'
+      + 'MAP shared-platform.tiktok.com 127.0.0.1,'
       + 'MAP resource.tiktok.com 127.0.0.1,'
       + 'MAP upload.example 127.0.0.1,'
       + 'MAP slow-upload.example 127.0.0.1,'
@@ -269,13 +360,22 @@ describe.skipIf(!SMOKE)('真实 Chromium 按站点按 Tab 网络路由', () => {
       + 'MAP ordinary-forced-page.example 127.0.0.1,'
       + 'MAP ordinary-forced-redirect.example 127.0.0.1,'
       + 'MAP ordinary-navigation.example 127.0.0.1,'
+      + 'MAP ordinary-resource.example 127.0.0.1,'
       + 'MAP startup-ip.example 127.0.0.1,'
       + 'MAP first-instance.example 127.0.0.1,'
       + 'MAP ws-platform.example 127.0.0.1,'
-      + 'MAP ws-direct.example 127.0.0.1',
+      + 'MAP ws-direct.example 127.0.0.1,'
+      + 'MAP worker-page.example 127.0.0.1,'
+      + 'MAP service-ordinary.example 127.0.0.1,'
+      + 'MAP service-platform-ordinary.example 127.0.0.1,'
+      + 'MAP shared-ordinary.example 127.0.0.1,'
+      + 'MAP shared-platform-ordinary.example 127.0.0.1',
       '--proxy-bypass-list=<-loopback>',
       // 测试域名统一映射到 127.0.0.1；避免 LNA 在发出请求前拦截跨域 iframe。
       '--disable-features=LocalNetworkAccessChecks',
+      // ServiceWorker 只暴露给安全上下文；仅把两个本地测试页面来源标记为安全。
+      '--unsafely-treat-insecure-origin-as-secure='
+      + `http://worker-page.example:${portOf(web)},http://worker-platform-page.tiktok.com:${portOf(web)}`,
     ];
     await kernel.launch(first, { profileId: first.id, extraArgs });
     await kernel.launch(second, { profileId: second.id, extraArgs });
@@ -428,6 +528,12 @@ describe.skipIf(!SMOKE)('真实 Chromium 按站点按 Tab 网络路由', () => {
     await ordinaryPage.goto(url('ordinary.example'), { waitUntil: 'domcontentloaded' });
     expect(targetCount(firstProxy, 'ordinary.example')).toBe(ordinaryBefore);
 
+    await ordinaryPage.evaluate(async (resourceUrl) => {
+      const response = await fetch(resourceUrl, { method: 'POST', body: 'ordinary-page-bytes' });
+      if (!response.ok) throw new Error('ordinary subresource failed');
+    }, url('ordinary-resource.example', '/ordinary-resource'));
+    expect(targetCount(firstProxy, 'ordinary-resource.example')).toBe(0);
+
     // 自动模式跨“普通站 → 平台”重定向必须在重定向跳切到代理。
     const redirectProxyBefore = targetCount(firstProxy, 'redirect.tiktok.com');
     await ordinaryPage.goto(url('ordinary.example', '/redirect-to-platform'), {
@@ -565,4 +671,51 @@ describe.skipIf(!SMOKE)('真实 Chromium 按站点按 Tab 网络路由', () => {
     expect(targetCount(secondProxy, 'first-instance.example')).toBe(0);
     await kernel.setTabProxyMode(second.id, secondPage, 'auto');
   }, 45000);
+
+  it('ServiceWorker 与 SharedWorker 无唯一 Tab，只按目标域名路由', async () => {
+    const context = kernel.getAutomationContext(first.id);
+    for (const scenario of [
+      {
+        kind: 'ServiceWorker',
+        fetch: fetchWithServiceWorker,
+        platform: 'service-platform.tiktok.com',
+        ordinary: 'service-ordinary.example',
+        platformOrdinary: 'service-platform-ordinary.example',
+      },
+      {
+        kind: 'SharedWorker',
+        fetch: fetchWithSharedWorker,
+        platform: 'shared-platform.tiktok.com',
+        ordinary: 'shared-ordinary.example',
+        platformOrdinary: 'shared-platform-ordinary.example',
+      },
+    ].reverse()) {
+      const ordinaryPage = await context.newPage();
+      const platformPage = await context.newPage();
+      await ordinaryPage.goto(url('worker-page.example', `/${scenario.kind}-ordinary-owner`), {
+        waitUntil: 'domcontentloaded',
+      });
+      await platformPage.goto(url('worker-platform-page.tiktok.com', `/${scenario.kind}-platform-owner`), {
+        waitUntil: 'domcontentloaded',
+      });
+
+      const platformBefore = targetCount(firstProxy, scenario.platform);
+      await expect(scenario.fetch(ordinaryPage, url(scenario.platform, '/platform-request')))
+        .resolves.toContain(scenario.platform);
+      expect(targetCount(firstProxy, scenario.platform), scenario.kind).toBeGreaterThan(platformBefore);
+
+      await expect(scenario.fetch(ordinaryPage, url(scenario.ordinary, '/ordinary-request')))
+        .resolves.toContain(scenario.ordinary);
+      expect(targetCount(firstProxy, scenario.ordinary), JSON.stringify({
+        kind: scenario.kind,
+        requests: requests.filter((request) => request.host === scenario.ordinary),
+        responses: firstProxy.responses.filter((entry) => entry.startsWith(`${scenario.ordinary}:`)),
+      })).toBe(0);
+
+      await expect(scenario.fetch(platformPage, url(scenario.platformOrdinary, '/shared-ordinary-request')))
+        .resolves.toContain(scenario.platformOrdinary);
+      expect(targetCount(firstProxy, scenario.platformOrdinary), scenario.kind).toBe(0);
+      await Promise.all([ordinaryPage.close(), platformPage.close()]);
+    }
+  }, 60000);
 });
