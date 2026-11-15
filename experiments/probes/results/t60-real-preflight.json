@@ -1,0 +1,60 @@
+{
+  "startedAt": "2026-11-11T07:40:13.815Z",
+  "finishedAt": "2026-11-11T07:40:24.672Z",
+  "adapterVersion": "2026-11-11.1",
+  "credentialsIncluded": false,
+  "requestBodyIncluded": false,
+  "results": [
+    {
+      "host": "open-ttp2.tiktokv.eu",
+      "ok": true
+    },
+    {
+      "host": "mssdk-sg.tiktok.com",
+      "ok": true
+    },
+    {
+      "host": "mcs-va-useast2a.tiktokv.com",
+      "ok": true
+    }
+  ],
+  "status": {
+    "profileId": "t60-real-preflight",
+    "active": "partial-backup",
+    "primaryProxyId": "t3",
+    "backupProxyId": "os1",
+    "switchedHostCount": 3,
+    "routes": [
+      {
+        "profileId": "t60-real-preflight",
+        "scope": "host",
+        "host": "open-ttp2.tiktokv.eu",
+        "active": "backup",
+        "backupProxyId": "os1",
+        "reason": "PRIMARY_TARGET_STREAM_FAILED",
+        "changedAt": "2026-11-11T07:40:18.911Z",
+        "pinnedForSession": true
+      },
+      {
+        "profileId": "t60-real-preflight",
+        "scope": "host",
+        "host": "mcs-va-useast2a.tiktokv.com",
+        "active": "backup",
+        "backupProxyId": "os1",
+        "reason": "PRIMARY_TARGET_STREAM_FAILED",
+        "changedAt": "2026-11-11T07:40:18.910Z",
+        "pinnedForSession": true
+      },
+      {
+        "profileId": "t60-real-preflight",
+        "scope": "host",
+        "host": "mssdk-sg.tiktok.com",
+        "active": "backup",
+        "backupProxyId": "os1",
+        "reason": "PRIMARY_TARGET_STREAM_FAILED",
+        "changedAt": "2026-11-11T07:40:18.909Z",
+        "pinnedForSession": true
+      }
+    ]
+  }
+}

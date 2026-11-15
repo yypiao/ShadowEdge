@@ -60,6 +60,7 @@ describe.skipIf(!SMOKE)('账号自动填充真实 Chromium 链路', () => {
     const runtime = new KernelRuntimeService(join(dir, 'config'), {});
     runtime.configure({ executablePath, fallbackPolicy: 'require-chromium-cdp' });
     const handlers = createHandlers({
+      ipCheckUrl: 'about:blank',
       logger: createConsoleLogger({ test: 'account-autofill' }),
       emit: () => undefined,
       profileRepo: profiles,

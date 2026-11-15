@@ -1,0 +1,179 @@
+{
+  "startedAt": "2026-11-11T09:06:48.840Z",
+  "finishedAt": "2026-11-11T09:06:55.888Z",
+  "adapterVersion": "2026-11-11.1",
+  "executablePath": "/Volumes/ChromiumBuild/chromium/src/out/ShadowEdge/Chromium.app/Contents/MacOS/Chromium",
+  "checks": [
+    {
+      "id": "wrong-token-rejected",
+      "passed": true
+    },
+    {
+      "id": "diagnostic-wrong-token-rejected",
+      "passed": true
+    },
+    {
+      "id": "backup-checking-shown",
+      "passed": true
+    },
+    {
+      "id": "invalid-route-rejected",
+      "passed": true
+    },
+    {
+      "id": "invalid-ip-rejected",
+      "passed": true
+    },
+    {
+      "id": "invalid-backup-status-rejected",
+      "passed": true
+    },
+    {
+      "id": "capture-a-checking",
+      "passed": true,
+      "details": {
+        "path": "/Users/mac/ShadowEdge/experiments/probes/results/t53-native-infobar/a-checking.json",
+        "visibleCount": 1,
+        "message": "⚠ 主代理不可用，已启用备用代理 · 备用 IP 确认中"
+      }
+    },
+    {
+      "id": "no-shadow-dom-banner",
+      "passed": true
+    },
+    {
+      "id": "backup-retry-shown",
+      "passed": true
+    },
+    {
+      "id": "capture-a-new-tab-retry",
+      "passed": true,
+      "details": {
+        "path": "/Users/mac/ShadowEdge/experiments/probes/results/t53-native-infobar/a-new-tab-retry.json",
+        "visibleCount": 1,
+        "message": "⚠ 主代理不可用，已启用备用代理 · 备用 IP 暂未确认 · 后台重试中"
+      }
+    },
+    {
+      "id": "new-tab-has-no-content-banner",
+      "passed": true
+    },
+    {
+      "id": "backup-verified-shown",
+      "passed": true
+    },
+    {
+      "id": "capture-a-verified-ipv4",
+      "passed": true,
+      "details": {
+        "path": "/Users/mac/ShadowEdge/experiments/probes/results/t53-native-infobar/a-verified-ipv4.json",
+        "visibleCount": 1,
+        "message": "⚠ 部分资源使用备用代理 · 备用 IP：198.51.100.10"
+      }
+    },
+    {
+      "id": "ipv6-accepted",
+      "passed": true
+    },
+    {
+      "id": "second-instance-independent",
+      "passed": true
+    },
+    {
+      "id": "capture-b-verified-independent",
+      "passed": true,
+      "details": {
+        "path": "/Users/mac/ShadowEdge/experiments/probes/results/t53-native-infobar/b-verified-independent.json",
+        "visibleCount": 1,
+        "message": "⚠ 主代理不可用，已启用备用代理 · 备用 IP：198.51.100.20"
+      }
+    },
+    {
+      "id": "capture-a-after-b-update",
+      "passed": true,
+      "details": {
+        "path": "/Users/mac/ShadowEdge/experiments/probes/results/t53-native-infobar/a-after-b-update.json",
+        "visibleCount": 1,
+        "message": "⚠ 主代理不可用，已启用备用代理 · 备用 IP：2001:db8::10"
+      }
+    },
+    {
+      "id": "instance-a-dom-unaffected",
+      "passed": true
+    },
+    {
+      "id": "primary-hide-applied",
+      "passed": true
+    },
+    {
+      "id": "capture-a-primary-hidden",
+      "passed": true,
+      "details": {
+        "path": "/Users/mac/ShadowEdge/experiments/probes/results/t53-native-infobar/a-primary-hidden.json",
+        "visibleCount": 0,
+        "message": ""
+      }
+    },
+    {
+      "id": "failed-shown",
+      "passed": true
+    },
+    {
+      "id": "capture-b-failed",
+      "passed": true,
+      "details": {
+        "path": "/Users/mac/ShadowEdge/experiments/probes/results/t53-native-infobar/b-failed.json",
+        "visibleCount": 1,
+        "message": "⚠ 主备代理均无法连接，请检查代理链路并重启环境"
+      }
+    },
+    {
+      "id": "closed-instance-process-recycled",
+      "passed": true,
+      "details": {
+        "pid": 84220
+      }
+    },
+    {
+      "id": "other-instance-survives-close",
+      "passed": true
+    }
+  ],
+  "nativeStates": [
+    {
+      "path": "/Users/mac/ShadowEdge/experiments/probes/results/t53-native-infobar/a-checking.json",
+      "visibleCount": 1,
+      "message": "⚠ 主代理不可用，已启用备用代理 · 备用 IP 确认中"
+    },
+    {
+      "path": "/Users/mac/ShadowEdge/experiments/probes/results/t53-native-infobar/a-new-tab-retry.json",
+      "visibleCount": 1,
+      "message": "⚠ 主代理不可用，已启用备用代理 · 备用 IP 暂未确认 · 后台重试中"
+    },
+    {
+      "path": "/Users/mac/ShadowEdge/experiments/probes/results/t53-native-infobar/a-verified-ipv4.json",
+      "visibleCount": 1,
+      "message": "⚠ 部分资源使用备用代理 · 备用 IP：198.51.100.10"
+    },
+    {
+      "path": "/Users/mac/ShadowEdge/experiments/probes/results/t53-native-infobar/b-verified-independent.json",
+      "visibleCount": 1,
+      "message": "⚠ 主代理不可用，已启用备用代理 · 备用 IP：198.51.100.20"
+    },
+    {
+      "path": "/Users/mac/ShadowEdge/experiments/probes/results/t53-native-infobar/a-after-b-update.json",
+      "visibleCount": 1,
+      "message": "⚠ 主代理不可用，已启用备用代理 · 备用 IP：2001:db8::10"
+    },
+    {
+      "path": "/Users/mac/ShadowEdge/experiments/probes/results/t53-native-infobar/a-primary-hidden.json",
+      "visibleCount": 0,
+      "message": ""
+    },
+    {
+      "path": "/Users/mac/ShadowEdge/experiments/probes/results/t53-native-infobar/b-failed.json",
+      "visibleCount": 1,
+      "message": "⚠ 主备代理均无法连接，请检查代理链路并重启环境"
+    }
+  ]
+}

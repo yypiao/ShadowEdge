@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { describe, expect, it } from 'vitest';
 import type { BrowserProfile } from '@shadowedge/core';
 import { generateFingerprint } from '@shadowedge/fingerprint';
@@ -65,7 +65,7 @@ describe.skipIf(!SMOKE)('Chromium 启动令牌原生校验', () => {
     expectRejected(expired.token, expired.kekHex);
   }, 60000);
 
-  it('桌面驱动签发的合法令牌可以启动', async () => {
+  it('桌面驱动签发的合法令牌可以启动，且不移除 Chromium 沙箱', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'shadowedge-launch-valid-'));
     const now = new Date().toISOString();
     const fingerprint = generateFingerprint({ seed: 'launch-token-valid', platform: 'host' });
@@ -90,6 +90,12 @@ describe.skipIf(!SMOKE)('Chromium 启动令牌原生校验', () => {
       const launched = await kernel.launch(profile, { profileId: profile.id });
       expect(launched.kernelUsed).toBe('chromium-cdp');
       expect(launched.pid).toBeGreaterThan(0);
+      // 自研内核刻意不启用 --enable-automation，不能调用 Browser.getBrowserCommandLine；
+      // 直接检查进程参数且不断言/输出完整命令行，避免泄露启动授权令牌。
+      const commandLine = execFileSync('/bin/ps', ['-p', String(launched.pid), '-o', 'command='], {
+        encoding: 'utf8',
+      });
+      expect(commandLine.split(/\s+/).includes('--no-sandbox')).toBe(false);
     } finally {
       await kernel.close(profile.id);
       rmSync(dir, { recursive: true, force: true });

@@ -1092,7 +1092,6 @@ symbol_level=0 dcheck_always_on=false`。组件构建把单一巨型链接拆成
 > 最终门禁：198 passed / 31 skipped，typecheck、lint、Electron 生产构建和 `git diff --check` 全绿；21 个真实
 > Chromium/Electron 套件串行通过，汇总：`experiments/probes/results/full-smoke/summary.json`。
 
-
 ---
 
 ## T48 — 代理风险真实化、来源状态与健康缓存（2026-11-06）
@@ -1128,7 +1127,6 @@ symbol_level=0 dcheck_always_on=false`。组件构建把单一巨型链接拆成
 > 最终门禁：209 passed / 33 skipped，typecheck、lint、Electron 生产构建和 `git diff --check` 全绿；22 个真实
 > Chromium/Electron 套件串行通过，真实代理风险专项通过，汇总：`experiments/probes/results/full-smoke/summary.json`。
 
-
 ---
 
 ## T50 — 主备代理自动故障分流（核心功能已完成，2026-11-07）
@@ -1153,6 +1151,351 @@ symbol_level=0 dcheck_always_on=false`。组件构建把单一巨型链接拆成
 > typecheck、lint、Electron 生产构建和 `git diff --check` 全绿。
 > 强化故障注入：22 项代理专项连续 30 轮（660 项次），最终版本三组真实 Chromium/Electron 专项连续 8 轮；
 > 已修复并发重试风暴、失败状态语义、超时与中继连接泄漏、初始状态同步问题。
+
+---
+
+## T51 — 真实主备代理故障切换验收（2026-11-08）
+
+> 新增 `experiments/probes/t51-real-failover.mjs`，只从本地 secrets 文件读取 `t1 → os1`，经系统回环中转
+> 和真实 Chromium 验收；故障注入点仅拒绝主代理到 `api.ip.sb` 的 CONNECT，不修改页面响应、不伪造出口。
+> 主页面使用 HTTPS `httpbin.org`，避免普通 HTTP 目标站行为干扰链路判断。中继同时回归验证普通 HTTP
+> 会移除 `Proxy-Authorization` 与非标准 `Proxy-Connection`，并正确改写 origin-form。
+>
+> 最终连续 10 轮：20 passed / 0 failed / 1 skipped。每轮备用页面均为真实德国出口，主代理只进行一次
+> 受控失败尝试，后续刷新保持当前会话备用决策；允许 TCP/TLS 连接复用，不再错误要求每轮都新建连接。
+> 顶部显示已验证备用 IP，域名交给代理远端解析，关闭后状态回收。WebRTC 使用裸 CDP 在网站主世界采集，
+> 覆盖 IPv4/IPv6/global candidate；最终无候选泄漏。Patchright `page.evaluate` 的隔离世界曾观察到公网
+> candidate，该处不加载业务主世界防护，不能作为产品泄漏结论，探针已修正为正确的验收边界。
+> 报告：`experiments/probes/results/t51-real-failover.json`。TikTok 账号与内容样本仍显式跳过。
+> `t3` 当前不可达，不用于本轮真实主备验收。
+
+---
+
+## T52 — 代理状态、完整链路诊断与恢复体验（2026-11-08）
+
+> Core 新增 `profile:checkProxyChain` 白名单契约，主进程串行强制实时检查主备完整链路，逐跳返回健康结果，
+> 单跳失败不会使整份诊断 IPC 中断。环境卡片显示脱敏主机、主备出口/延迟/错误、目标域名及切换原因；
+> 可一键检查完整链路，或明确执行“检查并重启”以重新选路。
+>
+> 新增主进程 `ProxyRecoveryMonitor`：备用或主备失败期间每 60 秒后台检查主代理，并通过现有 `proxy:health`
+> 事件披露恢复。监控只订阅内核路由状态，不能修改 FailoverRelay、自动切回或重放请求；当前会话继续固定，
+> 主代理恢复后明确提示重启。环境停止、恢复主路由及应用退出都会回收定时器。
+>
+> 代理专项 25 项连续 30 轮（750 项次）通过；真实 Chromium 主备故障切换与 Electron 代理管理 UI 均通过。
+> UI 验证主备脱敏端点、检查入口、明文编辑、配置清空与密文落盘。
+> 最终门禁：普通全量 237 passed / 35 skipped；真实 Chromium/Electron 串行全量 265 passed / 7 skipped；
+> typecheck、lint、Electron 生产构建和 `git diff --check` 全绿。
+
+---
+
+## T53 — Chromium 原生顶部提示（已完成，0010）
+
+> 自研内核新增受启动令牌保护的 `Browser.setShadowEdgeProxyStatus`，由 C++ 校验路由、备用探测状态及
+> IPv4/IPv6，并固定构造全局、不可关闭、跨导航保留的 InfoBar 文案；网页不能注入任意浏览器 UI 文本。
+> 带 ShadowEdge 启动令牌的实例才创建集中式 InfoBarManager，不改变普通 Chromium 的 InfoBar 迁移策略。
+> 主路由隐藏提示，备用、部分备用及失败状态持续更新，新标签页自动继承。`getShadowEdgeProxyStatus`
+> 以同一鉴权读取真实原生 InfoBar 数量和文案，作为比单纯 CDP 写入成功更强的隔离与继承验收证据。
+>
+> 驱动移除 Patchright 默认的 `--disable-infobars`；旧内核、回退驱动或原生创建失败时自动回退 Shadow DOM，
+> 网络失败分流监听保持安装。原生状态更新串行执行，实例关闭时等待队列并分离 Browser CDP 会话。
+> 实测发现并修复集中式 InfoBarManager 默认未创建、协议生成器不拒绝非法路由字符串两个问题。
+>
+> Release 构建成功；原生专项 24 项通过，覆盖错令牌、非法路由/IP/备用状态、检查中/重试/已验证、IPv4/IPv6、
+> 新标签页、双实例不串台、主路由隐藏、页面无 Shadow DOM、关闭回收及另一实例继续工作。
+> 旧内核 Shadow DOM 回退 4 项通过，覆盖已验证 IP、网络分流、跨导航和新标签页。
+> 证据：`experiments/probes/results/t53-native-infobar/`、`t53-shadow-dom-fallback.json`。
+>
+> 完整真实 Chromium/Electron 串行回归 27 个文件全部通过，共 30 passed / 1 skipped；证据目录
+> `experiments/probes/results/t53-full-smoke/`。真实 `t3 → os1` 主备出口、固定分流决策、DNS 委托、
+> WebRTC 无意外公网候选及原生提示模式回归 11 passed / 1 skipped，见 `t53-real-failover.json`。
+> 普通全量 253 passed / 37 skipped，typecheck、lint、Electron 生产构建、Release `VERIFY_OK`
+> 和 `git diff --check` 全绿。macOS 终端无屏幕录制权限，因此不宣称完成操作系统窗口截图；
+> 原生可见性由浏览器进程内真实 InfoBar 数量和文案读取验证。
+
+---
+
+## T54 — TikTok 双地区代理与「英国2」实机修复（2026-11-09）
+
+> 用户实机「英国2」使用中国主代理 `t3` 和英国备用代理 `EN-静态-EN2`，首次启动被缺少 `countryCode`
+> 拒绝。复测发现主代理经过 HTTP 地理端点失败后只得到出口 IP，且新环境仍保留随机的 Australia/Sydney、
+> ko-KR 画像。新增 HTTPS `ipwho.is` 地理回退，实测主代理恢复为 CN / Asia/Shanghai，备用为 GB / Europe/London。
+>
+> 启动闸门对 TikTok 明确支持“已知国内主代理 + 匹配站点地区的备用代理”；主代理国家未知仍拒绝，Amazon 等
+> 其他平台不放宽。只有从未成功使用的环境在编辑代理时重新派生时区、语言和坐标；已有 `lastUsedAt` 的环境
+> 不改变画像。「英国2」已一次性对齐 Asia/Shanghai、zh-CN，指纹种子不变。
+>
+> 正式 Electron 实际点击启动成功，状态进入运行中，驱动为 chromium-cdp，随后正常停止回收。
+> 普通全量 240 passed / 35 skipped，typecheck、lint、Electron 构建和 `git diff --check` 全绿。
+
+---
+
+## T55 — 真实窗口 viewport 与全屏行为修复（2026-11-09）
+
+> 修复 Patchright/Chromium CDP 启动时把 Playwright `viewport` 固定为画像值的问题：改用 `viewport: null`，
+> 让 `innerWidth / innerHeight / document.documentElement.clientWidth` 随真实窗口缩放和 macOS 全屏变化。
+> `viewport: null` 与 Patchright 的 `deviceScaleFactor` 设备指标仿真互斥，因此移除该上下文选项；DPR 仍由
+> 主世界注入保持画像值，初始窗口尺寸继续由 `--window-size` 设置。
+>
+> `screen.width / height / availWidth / availHeight` 表达显示器及可用桌面的逻辑尺寸，不是窗口尺寸，fullscreen
+> 前后必须继续保持稳定。新增真实 Chromium smoke，通过 CDP 在 1000×700 普通窗口与 fullscreen 间切换，
+> 验证 viewport 增大、clientWidth 同步、screen 四项稳定；实测通过。普通全量 240 passed / 36 skipped，
+> lint、Electron 生产构建和 `git diff --check` 全绿。已运行的旧浏览器需重启后才能加载新启动配置。
+
+---
+
+## T56 — Chromium 历史记录加密恢复与地址栏自动带入（2026-11-10）
+
+> 正常关闭环境原先只保存 Cookie、localStorage、IndexedDB、OPFS 等加密快照，随后删除整个 Chromium 数据目录；
+> `Default/History` 一并丢失，导致重启后历史页和地址栏自动补全没有历史来源。Core 新增可选
+> `BrowserHistorySnapshot`，向后兼容旧环境及旧快照，不改变指纹画像。
+>
+> 浏览器完全关闭后读取 History SQLite 及可选 journal，随现有环境状态信封加密保存；启动 Chromium 前、
+> 数据库锁创建前，先在临时目录写入并按 0600 权限原子恢复。已有崩溃目录优先，不用旧快照覆盖较新状态；
+> 若本次仅恢复历史但浏览器启动失败，回滚临时目录，确保下次仍恢复完整 Cookie/存储状态。快照限制单文件
+> 64MiB，校验 base64、SQLite 头和备份输入，历史明文不进入渲染进程或日志。
+>
+> 真实 Chromium 验收覆盖“本地页面访问 → 正常关闭并清理目录 → 再次启动”，直接查询第二次启动后的
+> `History.urls`，启动页与站内页面均存在；同项测试继续覆盖加密存储和崩溃目录优先级。历史功能单元测试、
+> 启动失败回滚及相关状态/备份测试通过。旧版本已经删除的历史无法找回，运行中的旧主程序需重启后才能
+> 使用新关闭/恢复链路。最终普通全量 242 passed / 36 skipped，typecheck、lint、Electron 生产构建和
+> `git diff --check` 全绿。
+
+---
+
+## T57 — TikTok 视频上传建连后断流的自动主备切换（2026-11-10）
+
+> 实机「英国2」上传 1,199,515 字节视频时，`ApplyUploadInner` 多次在 10–12 秒后返回
+> `net::ERR_CONNECTION_CLOSED`，页面提示上传失败；普通卖家后台请求正常。真实无凭据、无视频内容
+> 链路探针证明：主代理 `t3` 对 `open-ttp2.tiktokv.eu` 的 OPTIONS 0/5 收到响应、对
+> `mcs-va-useast2a.tiktokv.com` 的小 POST 0/4 收到响应，均在 TLS 建连后、HTTP 响应头前关闭；
+> 英国备用 `EN-静态-EN2` 分别 5/5、4/4 返回 HTTP 200。根因是主代理目标传流失败，而非视频格式或上传权限。
+
+> Core 新增 `ProxyTunnelTarget` 与 `PRIMARY_TARGET_STREAM_FAILED`。内核通过每页 CDP Network 事件关联请求主机，
+> 只接受 `ERR_CONNECTION_CLOSED / RESET / EMPTY_RESPONSE / TIMED_OUT`，忽略取消、建连期错误和 HTTP 业务状态；
+> 中继收到报告后仅将该主机后续新连接固定到备用，当前已发送请求绝不换路重放，其他主机仍主代理优先。
+> 备用提示和实时出口探测复用现有状态事件；页面、会话和 CDP 监听器均按环境隔离并回收。
+
+> 故障注入覆盖 CONNECT 与 plain HTTP：首个 POST 断开时备用请求数为 0，上报后下一次请求才走备用且 body 仅一次。
+> 另覆盖规范化、重定向、完成/取消、未知 requestId 和重复 failure。真实 Chromium 首次打开 TikTok 主站复现
+> `ERR_CONNECTION_CLOSED` 后自动生成 `PRIMARY_TARGET_STREAM_FAILED` 路由，重载后页面恢复；在卖家后台对
+> `open-ttp2.tiktokv.eu` 发送无凭据、无视频内容的 OPTIONS，第一次复现断流并切换到备用，第二次明确返回
+> `UPLOAD_ROUTE_STATUS 200`。备用出口探测增加最多三次、间隔五秒的失败重试，关闭环境时回收定时器。
+> 普通全量 247 passed / 36 skipped，typecheck、lint、Electron 生产构建和 `git diff --check` 全绿。
+> 随后使用用户提供的 1,199,515 字节 HEVC/AAC MP4 完成真实上传：首次 `ApplyUploadInner`
+> 仍明确出现 `ERR_CONNECTION_CLOSED`，重试后页面生成 TikTok 远端封面和 VideoID，
+> `mcs-va-useast2a.tiktokv.com` 多次返回 HTTP 200。验收只停留在编辑页，未选择发布账号、
+> 未绑定商品、未点击发布；OPTIONS 200 不再作为视频上传成功的替代证据。
+
+---
+
+## T58 — TikTok HEVC 预览与 mssdk 隧道失败恢复（2026-11-10）
+
+> 用户实际上传的 1,199,515 字节样本为 HEVC/H.265 Main + AAC LC，约 10.1 秒。旧内核的 H.264、HEVC、AAC
+> `canPlayType()` 均为空，MSE 不支持，视频元素返回 `MEDIA_ERR_SRC_NOT_SUPPORTED`；因此“上传成功但预览提示
+> Audio/video is not supported”是内核缺少专有编解码器，不是上传或代理失败。dev/release 构建统一加入
+> `proprietary_codecs=true ffmpeg_branding="Chrome"`，新增真实 Chromium 编解码 smoke，可用
+> `SHADOWEDGE_TEST_MP4` 直接解码本地样本并校验时长、宽高和 `video.error`。
+>
+> Release 增量构建及真实样本解码通过；在当前 TikTok 卖家后台主世界再次确认 H.264/HEVC/AAC 均为
+> `probably`，HEVC MSE 为 `true`。未重复上传、未选择发布账号、未绑定商品、未发布。
+>
+> `mssdk-sg.tiktok.com` 的 `ERR_TUNNEL_CONNECTION_FAILED` 已纳入目标主机传流/隧道失败切换；真实无凭据 POST
+> 首次出现 `ERR_CONNECTION_CLOSED` 后固定该主机到备用，第二次请求完成。当前卖家后台资源性能条目进一步
+> 证实：首次 `/web/resource` 失败（`responseStatus=0`），后续 `/web/report` 与 `/web/resource` 均返回 HTTP 200，
+> 未再出现持续 tunnel 错误。当前请求仍不换路重放，主备均失败也不会把不可用状态错报为备用可用。
+>
+> 顶部“IP 确认中”是独立的状态展示问题：备用链路单独实测可返回出口，但 banner 尚未刷新，不能据此判定
+> 代理仍不可用；后续单独修复，不与本次编解码及目标主机切换结论混同。
+>
+> 最终门禁：普通全量 248 passed / 37 skipped，typecheck、lint、Electron 生产构建和 `git diff --check` 全绿。
+
+---
+
+## T59 — 备用出口状态收敛与持续恢复（2026-11-11）
+
+> 实机「英国2」运行一天后仍显示“IP 确认中”，确认不是备用链路不可用，而是出口探测最多三次失败后
+> 永久停止，后续即使代理恢复也不会再更新。Core 新增可选 `backupExitStatus`，明确区分检查中、已验证和
+> 失败后台重试；中继、内核事件与顶部文案使用同一状态，不能把失败一直伪装成首次确认中。
+>
+> 前三次失败间隔五秒，此后每 60 秒持续低频恢复；同一环境始终只有一个在途探测，成功后停止，关闭环境
+> 回收定时器。无 IP 的成功响应同样视为未确认并进入重试。顶部绘制串行化，避免较慢的旧绘制覆盖新状态。
+> 新增文案单测，真实 Chromium 三环境套件注入第一次出口探测失败，已验证“后台重试中 → 备用 IP 已确认”，
+> 同时保持各环境路由、IP 和事件隔离。
+
+---
+
+## T60 — TikTok 启动前安全连接预检（2026-11-11）
+
+> T57/T58 已保证失败后后续连接可恢复，但新会话第一次真实上传仍可能先失败。新增内核内置、版本化
+> `2026-11-11.1` TikTok 连接能力适配：浏览器启动前，对 `open-ttp2.tiktokv.eu`、`mssdk-sg.tiktok.com`、
+> `mcs-va-useast2a.tiktokv.com` 并行发送固定 OPTIONS。请求无凭据、无 query、无正文、无视频内容；收到任意
+> 合法 HTTP 响应头即证明传流路径可用，业务状态码不用于盲目切换。证书和输入错误不换代理。
+>
+> 只有该固定安全 OPTIONS 允许在主链路响应头前断流后通过备用重发一次；页面 POST、上传内容和签名参数绝不
+> 进入预检或换路重放。预检失败不阻断其他主机或浏览器启动，CDP 网络失败切换仍是运行时兜底。故障注入证明
+> 主链路只收到一次安全 OPTIONS，备用重发 OPTIONS 后，后续真实 POST 直接走备用。
+>
+> 真实 `t3 → os1` 探针三个目标均成功，且全部在页面启动前生成 `PRIMARY_TARGET_STREAM_FAILED` 备用路由；
+> 证据：`experiments/probes/results/t60-real-preflight.json`。未登录账号、未上传或发布内容。
+
+---
+
+## T61 — 全量真实回归、RPA 关闭竞态与代理保存韧性（2026-11-11）
+
+> 全量真实回归首先复现三实例 RPA 偶发缺少 `tab-alpha`。根因不是等待不足，而是新标签页可能在异步纳管前
+> 已完成导航、输入和关闭，旧逻辑在纳管时看到 `page.isClosed()` 便丢弃整页；此外 Patchright 会过滤页面关闭后
+> 仍在分发的 `exposeBinding` 回调。录制器现允许已关闭页面迟到纳管，以 tombstone 保留标签页索引，把迟到操作
+> 插入对应 `closeTab` 之前；录制期增加同源 CDP binding 事件兜底、事件 ID 去重和 frame path 有界缓存。
+> 停止录制会先等待页面内 pending binding 投递，再等待主进程串行队列，最后清理监听器和传输会话。
+>
+> 三实例测试及录制边界测试已移除 50/150ms 人为等待。修复后三实例真实隔离连续 8 轮通过，四轮录制专项
+> 及完整回放通过；事件、存储、标签页和并发回放仍按环境隔离。传输调试日志未记录输入值，最终代码不保留
+> 诊断输出。
+>
+> 同一轮回归还发现环境编辑被同步代理地理探测阻塞：本地不可达代理最坏等待约 96 秒，导致保存主备配置
+> 看似失效。现编辑画像跟随采用三秒总预算，超时或代理暂不可达仍保存配置并保留原指纹；底层健康检查继续
+> 收敛到缓存，启动闸门的完整代理与地理校验不放宽。健康出口仍同步派生时区、语言和坐标，已有使用记录的
+> 环境不发生身份漂移。
+>
+> 最终真实 Chromium/Electron 串行回归 27 个文件全部通过，共 30 passed / 1 skipped；证据目录
+> `experiments/probes/results/t61-full-smoke-verified/`。普通全量 253 passed / 37 skipped，typecheck、lint、
+> Electron 生产构建、Release 内核 `VERIFY_OK` 和 `git diff --check` 全绿。
+
+---
+
+## T62 — 主代理健康确认后的安全手动切回（2026-11-11）
+
+> Core 新增 `profile:restorePrimaryProxy` 白名单契约。后台恢复事件仍只用于展示；每次用户点击都强制绕过健康缓存，
+> 实时检查主代理完整链路，失败则保持当前备用或失败路由。操作成功后只清除当前环境的决策 Map，不重启浏览器、
+> 不关闭既有 socket、不迁移或重放请求；后续新连接优先走主代理。保留“检查并重启”作为完整重建会话入口。
+>
+> FailoverRelay 使用决策世代隔离切回前后的在途建连：旧建连晚完成不得覆盖新主路由，等待旧决策的新连接在切回后
+> 重新按主代理决策。CDP 在请求发起时记录同一世代，旧页面/上传请求稍后失败也不能改写已切回的主路由。
+> 备用出口旧探测结果和重试状态不能污染主路由。BrowserKernel 按环境持有和回收中继，
+> 原生 InfoBar、Shadow DOM 回退、恢复监控及 IPC 状态事件同步收敛；其他并行实例不受影响。
+>
+> 代理、CDP 与主进程专项全部通过，覆盖旧备用连接继续传流、请求体仅一次、主备失败免重启恢复、旧在途建连竞态、
+> 强制实时健康检查及失败不切回、CDP 旧请求世代过滤和关闭后拒绝切回。真实自研 Chromium 三实例回归通过，
+> 目标实例切回后新导航走主代理、原生提示消失，
+> 第二实例保持主路由、第三实例保持备用及原生提示，关闭后中继引用同步回收。
+>
+> 真实 `t3 → os1 → t3` 探针 18 passed / 1 skipped：强制主链路复检、真实出口切回、原备用页面不重放、
+> 备用连接数不增长、原生提示隐藏、DNS 委托与 WebRTC 无意外公网候选均通过；证据
+> `experiments/probes/results/t62-real-restore-primary.json`。跳过项仅为需要人工账号的 TikTok 内容验收。
+> 普通全量 260 passed / 37 skipped；完整真实 Chromium/Electron 串行回归 27 个文件全部通过，共
+> 30 passed / 1 skipped，证据目录 `experiments/probes/results/t62-full-smoke/`。旧内核 Shadow DOM 切回回退
+> 5 项通过；typecheck、lint、Electron 生产构建和 `git diff --check` 全绿。本卡未修改 Chromium C++，无需重新构建内核。
+
+---
+
+## T63 — 内置本地备用代理（2026-11-11）
+
+> 新建与编辑环境的备用代理下拉框均新增“本地代理（系统自动发现）”。Core 以 `LOCAL_BACKUP_PROXY_ID` 保留 ID 表示内置出口，
+> 无需 SQLite migration，不创建伪代理凭据，并禁止代理库或备份凭据占用保留 ID。环境卡片、链路诊断、加密备份
+> 和导入均识别该内置类型；导入另一台机器后重新发现本机代理，不迁移开发机地址。
+>
+> BrowserKernel 使用独立的 `resolveLocalBackup` 接缝，生产默认调用现有 `resolveLocalUpstream()`，测试注入受控
+> 本机代理。本地代理本身就是备用出口，不再叠加默认本地中转；主代理失败时经本地代理建连，失败则明确不可用，
+> 绝不直连。健康检查、出口 IP、原生 InfoBar、Shadow DOM 回退和 T62 手动切回继续复用同一状态机。
+>
+> Core 新增浏览器安全的 `@shadowedge/core/proxy` 子入口，避免渲染层为读取常量而打包 Node `crypto`。
+> 主进程配置/持久化/备份与内核专项 25 项通过；真实 Chromium 凭据备用回归及本地备用接管通过，本地备用
+> 实际产生新连接、返回目标页面和出口 IP，非直连；Electron 新建选项、编辑保存、回显及切回凭据备用通过。
+> 真实 `t3 → 本地代理 → t3` 探针 17 passed / 1 skipped：本地出口健康、备用真实 IP、固定路由、
+> 原页面不重放、手动切回真实主出口、原生提示隐藏、DNS 委托与 WebRTC 均通过；证据
+> `experiments/probes/results/t63-real-local-backup.json`。跳过项仅为人工 TikTok 账号内容验收。
+> 普通全量 263 passed / 38 skipped；完整真实 Chromium/Electron 串行回归 27 个文件全部通过，共
+> 31 passed / 1 skipped，证据目录 `experiments/probes/results/t63-full-smoke/`。typecheck、lint、Electron
+> 生产构建和 `git diff --check` 全绿。本卡未修改 Chromium C++，无需重新构建内核。
+
+---
+
+## T64 — 启动首 Tab 固定出口 IP 检查（2026-11-12）
+
+> Core 统一定义 `STARTUP_IP_CHECK_URL = https://api.ip.sb/ip`。环境每次启动都强制复用浏览器初始页打开
+> IP 检查页，用户原有 `startupUrls` 从第二个 Tab 开始；用户启动页已包含相同检查地址时自动去重。
+> 该强制首 Tab 仅用于启动编排，运行中切换站点仍保持原有 Tab 行为，不要求用户额外配置。
+>
+> 真实 Chromium 使用本地 IP 页注入验证首次启动、关闭重开、快照失败重试及异常退出恢复共四次启动，
+> 每次均严格为 `[IP 检查页, 原启动站点]`。加密备份恢复测试同时覆盖首 Tab 与后续 SessionStorage 恢复，
+> 测试按业务 URL 选择页面，不再假定业务页一定是 `pages()[0]`。普通全量 263 passed / 38 skipped；
+> 完整真实 Chromium/Electron 串行回归 27 个文件全部通过，共 31 passed / 1 skipped，证据目录
+> `experiments/probes/results/t64-full-smoke/`。typecheck、lint、Electron 生产构建和
+> `git diff --check` 全绿。本卡未修改 Chromium C++，无需重新构建内核。
+
+---
+
+## T65 — 代理直连优先与自动本地链路兜底（2026-11-12）
+
+> 修正“所有代理固定先走系统本地中转”的默认拓扑。未配置显式 `upstreamId` 的普通主/备代理现在优先直连；
+> 只有直连代理的 TCP 建连失败时才使用系统自动发现的本地代理链路，并在该中继会话内缓存拓扑选择，
+> 避免每个请求重复探测。历史显式上级链路和内置本地备用代理语义保持不变。
+>
+> `createTunnelConnector()` 被普通中继、主备故障分流和健康检查共同复用。代理 TCP 已连接后的认证失败、
+> 目标握手失败或应用错误不启用自动本地链路，不重放应用字节；直连和本地链路均失败时继续走既有错误与
+> 主备故障分流。编辑代理文案改为“智能链路：优先代理 → 目标网站”，移除固定本地中转表述。
+>
+> 底层专项覆盖直连时本地连接数为 0、TCP 失败后本地链路接管、会话保持选择及认证失败不换路。
+> 真实 Chromium 进一步覆盖直接成功不触碰本地链路、停止代理监听后自动链路恢复页面；Electron 验证编辑文案。
+> 普通全量 266 passed / 39 skipped；完整真实 Chromium/Electron 串行回归 27 个文件，共 32 passed / 1 skipped，
+> 证据目录 `experiments/probes/results/t65-full-smoke/`。typecheck、lint、Electron 生产构建和
+> `git diff --check` 全绿。本卡未修改 Chromium C++，无需重新构建内核。
+
+---
+
+## T66 — 恢复 Chromium 进程沙箱（2026-11-12）
+
+> Patchright 默认给业务 Chromium 追加 `--no-sandbox`，导致浏览器顶部出现稳定性与安全警告。
+> 共享启动配置现在显式设置 `chromiumSandbox: true`，自研 Chromium CDP 与 Patchright 回退驱动都保留系统沙箱，
+> 不是通过隐藏 InfoBar 或增加其他启动参数掩盖警告。未修改 Chromium C++，无需重新构建内核。
+>
+> 真实内核测试通过 `/bin/ps` 只判断参数数组中是否存在 `--no-sandbox`，不读取或输出完整命令行，避免泄露启动授权令牌；
+> 同时验证合法启动令牌、指纹、主备代理、多实例 RPA、加密存储、Client Hints、媒体、全屏尺寸、Worker 与 Electron 生命周期。
+> 真实 Chromium/Electron 专项 10 个文件全部通过，共 13 passed，证据目录
+> `experiments/probes/results/t66-sandbox-smoke/`。普通全量 266 passed / 39 skipped；typecheck、lint、
+> Electron 生产构建和 `git diff --check` 全绿。已经打开的旧浏览器进程需要停止环境后重新启动才会使用沙箱。
+
+---
+
+## T67 — 统一代理健康与固定路由的展示语义（2026-11-12）
+
+> 修复主代理恢复探测到达后，环境卡片仍同时显示“主备代理均不可用”和“主代理已恢复”的冲突。
+> `ProfilesPage` 与 `ProxyChainPanel` 现在共享同一展示判断：只有主代理可达探测时间不早于最新固定路由决策，
+> 才提示“主代理最近探测可用，当前故障路由待切回”；旧探测、无探测或无效时间均保留原故障提示。
+>
+> 主备健康数据明确标注“最近探测”，故障明细标注“当前固定路由记录（健康恢复不会自动换路）”及决策时间。
+> 具体目标的历史超时和备用失败记录继续保留；一次通用出口探测成功不会被写成所有目标站点均已恢复。
+> 本卡只统一展示，不改变会话内固定路由、不自动切路、不关闭既有连接，也不重放请求。
+>
+> 展示专项覆盖故障后恢复、旧探测、完整/部分备用、无健康数据、主路由及无效时间；普通全量
+> 273 passed / 39 skipped；真实 Electron 代理管理 UI 回归 1 passed。typecheck、lint、Electron 生产构建和
+> `git diff --check` 全绿。开发端由 Vite 热更新渲染层，无需重启或中断正在运行的浏览器环境。
+
+---
+
+## T68 — 按站点、按 Tab 智能代理分流（已完成，2026-11-15）
+
+> 平台 Tab 的页面、API、上传和第三方子资源默认走环境代理；普通 Tab 默认直连，命中内置平台资源域名时走代理。
+> 每个 Tab 支持“自动 / 强制代理 / 强制直连”三态，原生顶部提示可循环切换；同环境不同 Tab 可使用不同出口，
+> 但 Cookie/Storage 分区保持不变。模式切换只影响新连接，不刷新页面、不取消或重放上传、支付和发布请求。
+>
+> 路由在 NetworkService 执行，不以 JS 或页面 UI 作为安全边界。导航将可信 Tab 元数据随 `ResourceRequest` 传递，
+> 共享 Browser Factory 的每次重定向都重新计算路由；渲染进程不能伪造其他 Tab 的策略。导航按每个目标站分类，
+> 子资源继承当前平台 Tab；ServiceWorker/SharedWorker 无唯一 Tab 时按目标域名判断。环回与内网目标始终直连。
+> Patchright/旧内核明确报能力不支持，保留原全环境代理行为，不伪装为逐 Tab 已生效。
+> 配置环境代理时，启动首个 IP 检查 Tab 在首次导航前设为强制代理，避免首页显示本机出口；其他普通启动页不受影响。
+>
+> 已生成 `patches/chromium/156/0011-tab-network-routing.patch`，并在“HEAD + 0001–0010”临时基线上完成
+> `git apply --check`、实际套用和逐文件一致性验证；完整 `out/ShadowEdge` 内核已构建并用于真实验收。
+>
+> `apps/desktop/test/tab-network-routing-smoke.test.ts` 使用两个独立观察代理和两个 Chromium 实例，
+> 以独立测试域名排除连接复用与缓存造成的假阳性，已覆盖普通/平台导航、双向重定向、三态强制模式、
+> 跨域上传、上传中切换不重放、跨域 iframe 及其重定向、DedicatedWorker 上传、WebSocket、父域共享 Cookie、
+> 同环境双 Tab 和多实例隔离；连续三轮各 3 项全部通过。首个 IP 检查首页和错误授权也已验证。
+>
+> 同步修复 HTTP CONNECT 响应后同批字节被代理解析丢弃的问题，保留 WebSocket 握手与二进制帧，
+> 并兼容预检、双跳及健康检查的读取流程。最终 `pnpm typecheck && pnpm test`：280 passed / 42 skipped；
+> lint、Electron 生产构建和 `git diff --check` 全绿。
 
 ---
 

@@ -42,10 +42,11 @@ describe('Patchright 驱动启动配置', () => {
     expect(contextOptions.userAgent).toBe(spec.profile.fingerprint.userAgent);
     expect(contextOptions.timezoneId).toBe(spec.profile.fingerprint.timezone);
     expect(contextOptions.locale).toBe(spec.profile.fingerprint.languages[0]);
-    expect(contextOptions.viewport?.width).toBe(spec.profile.fingerprint.viewport.width);
+    expect(contextOptions.viewport).toBeNull();
     expect(contextOptions.extraHTTPHeaders?.['sec-ch-ua']).toContain('"Chromium"');
     expect(contextOptions.extraHTTPHeaders?.['sec-ch-ua-platform']).toBe('"Windows"');
     expect(contextOptions.headless).toBe(false);
+    expect(contextOptions.chromiumSandbox).toBe(true);
   });
 
   it('代理映射含凭据', () => {

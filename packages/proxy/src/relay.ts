@@ -1,6 +1,6 @@
 import { createServer, connect as netConnect, type Server, type Socket } from 'node:net';
 import { ShadowEdgeError } from '@shadowedge/core';
-import { openTunnel, type TunnelTarget, type UpstreamHop } from './tunnel.js';
+import { createTunnelConnector, type TunnelTarget, type UpstreamHop } from './tunnel.js';
 
 /**
  * 本地代理中继网关（T8）。
@@ -17,7 +17,10 @@ export interface RelayProxy {
 }
 
 export interface RelayOptions {
+  /** 显式固定上级链路；设置后不做直连探测。 */
   upstream?: UpstreamHop;
+  /** 直连代理失败时才启用的自动本地链路。 */
+  fallbackUpstream?: UpstreamHop;
   /** 高级路由入口；环回/内网直连仍优先，调用方负责主备建连与安全重试。 */
   tunnel?: (target: TunnelTarget) => Promise<Socket>;
   /** 隧道超时。浏览器并发建连多，给足余量避免慢出口误杀。 */
@@ -99,6 +102,11 @@ function readHead(socket: Socket): Promise<ParsedHead> {
 export async function startRelay(proxy: RelayProxy, options: RelayOptions = {}): Promise<RelayHandle> {
   const timeoutMs = options.timeoutMs ?? 30000;
 
+  const tunnel = createTunnelConnector({ ...proxy }, {
+    timeoutMs,
+    upstream: options.upstream,
+    fallbackUpstream: options.fallbackUpstream,
+  });
   const openUpstream = (target: TunnelTarget): Promise<Socket> =>
     isDirectHost(target.host)
       ? new Promise((resolve, reject) => {
@@ -108,7 +116,7 @@ export async function startRelay(proxy: RelayProxy, options: RelayOptions = {}):
         })
       : options.tunnel
         ? options.tunnel(target)
-        : openTunnel({ ...proxy }, target, { timeoutMs, upstream: options.upstream });
+        : tunnel(target);
 
   const clients = new Set<Socket>();
   const upstreams = new Set<Socket>();
@@ -150,7 +158,7 @@ export async function startRelay(proxy: RelayProxy, options: RelayOptions = {}):
         const originForm = url.pathname + url.search;
         const rewritten = head.raw
           .replace(`${head.method} ${head.target} `, `${head.method} ${originForm} `)
-          .replace(/proxy-authorization:[^\r\n]*\r\n/i, '');
+          .replace(/proxy-(?:authorization|connection):[^\r\n]*\r\n/gi, '');
         upstream.write(rewritten);
         if (head.rest.length > 0) upstream.write(head.rest);
         client.pipe(upstream).pipe(client);

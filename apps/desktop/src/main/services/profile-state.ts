@@ -1,4 +1,4 @@
-import type { BrowserContext } from 'patchright';
+import type { BrowserContext, Page } from 'patchright';
 import type { BrowserStorageState } from '@shadowedge/core';
 import { ShadowEdgeError } from '@shadowedge/core';
 import type { BrowserKernel } from '@shadowedge/kernel';
@@ -93,6 +93,7 @@ export async function restoreOrCheckpointState(
   if (pending && !hadExistingDirectory) {
     const persistent = { ...pending };
     delete persistent.sessionStorage;
+    delete persistent.history;
     await context.setStorageState(persistent);
   } else if (pending) {
     // 会话 Cookie 及尚未刷盘的持久 Cookie 可能不在目录；同名同域路径以目录为准。
@@ -102,20 +103,27 @@ export async function restoreOrCheckpointState(
     if (missing.length > 0) await context.addCookies(missing);
   }
   // 新建环境也保存空基线；异常退出后可明确区分“有快照”与“从未初始化”。
-  save(await captureStorageState(context));
+  const current = await captureStorageState(context);
+  // 历史文件由主进程在关闭后单独读取；启动检查点不能把它从加密快照中抹掉。
+  save(pending?.history ? { ...current, history: pending.history } : current);
 }
 
 export async function openStartupPages(
   context: BrowserContext,
   urls: string[],
+  options: {
+    forceInitialNavigation?: boolean;
+    beforeNavigate?: (page: Page, url: string, index: number) => Promise<void>;
+  } = {},
 ): Promise<Array<{ url: string; error: string }>> {
   const failures: Array<{ url: string; error: string }> = [];
   if (urls.length === 0) return failures;
   const initial = context.pages()[0];
   for (const [index, url] of urls.entries()) {
-    const page = index === 0 && initial && initial.url() === 'about:blank'
-      ? initial
-      : await context.newPage();
+    const reuseInitial = initial && (options.forceInitialNavigation || initial.url() === 'about:blank');
+    const page = index === 0 && reuseInitial ? initial : await context.newPage();
+    // 路由必须在首个请求前确定；导航完成后再切换会泄露一次本机出口。
+    await options.beforeNavigate?.(page, url, index);
     try {
       await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 30000 });
     } catch (error) {

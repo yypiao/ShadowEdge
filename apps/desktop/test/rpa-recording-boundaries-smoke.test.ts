@@ -33,6 +33,7 @@ describe.skipIf(!SMOKE)('RPA 录制边界真实 Chromium 链路', () => {
     const runtime = new KernelRuntimeService(join(dir, 'config'), {});
     runtime.configure({ executablePath, fallbackPolicy: 'require-chromium-cdp' });
     const handlers = createHandlers({
+      ipCheckUrl: 'about:blank',
       logger: createConsoleLogger({ test: 'rpa-recording-boundaries-smoke' }),
       emit: () => undefined,
       profileRepo: new ProfileRepository(handle),
@@ -112,7 +113,6 @@ describe.skipIf(!SMOKE)('RPA 录制边界真实 Chromium 链路', () => {
       await third.locator('#tab-text').fill('third-text');
       await third.close();
       await page.locator('#after').fill('final-main');
-      await page.waitForTimeout(150);
       const recorded = await handlers['rpa:stopRecording'](profile.id);
       expect(recorded.droppedActions).toBe(0);
       const nodes = Object.values(recorded.graph.nodes);

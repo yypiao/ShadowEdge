@@ -1,0 +1,305 @@
+diff --git a/chrome/browser/devtools/BUILD.gn b/chrome/browser/devtools/BUILD.gn
+index b754a843cd..d4e5505187 100644
+--- a/chrome/browser/devtools/BUILD.gn
++++ b/chrome/browser/devtools/BUILD.gn
+@@ -451,6 +451,7 @@ static_library("devtools") {
+       "//components/subresource_filter/content/browser",
+       "//components/web_package",
+       "//components/webapps/browser",
++      "//net:net",
+       "//third_party/blink/public/common:headers",
+       "//ui/display/",
+       "//ui/display/util",
+diff --git a/chrome/browser/devtools/inspector_protocol_config.json b/chrome/browser/devtools/inspector_protocol_config.json
+index c972f74e20..a8237d1cb2 100644
+--- a/chrome/browser/devtools/inspector_protocol_config.json
++++ b/chrome/browser/devtools/inspector_protocol_config.json
+@@ -18,7 +18,7 @@
+             },
+             {
+                 "domain": "Browser",
+-                "include": [ "getWindowForTarget", "getWindowBounds", "setWindowBounds", "setContentsSize", "close", "setDockTile", "executeBrowserCommand", "addPrivacySandboxEnrollmentOverride" ],
++                "include": [ "getWindowForTarget", "getWindowBounds", "setWindowBounds", "setContentsSize", "close", "setDockTile", "setShadowEdgeProxyStatus", "getShadowEdgeProxyStatus", "executeBrowserCommand", "addPrivacySandboxEnrollmentOverride" ],
+                 "include_events": []
+             },
+             {
+diff --git a/chrome/browser/devtools/protocol/browser_handler.cc b/chrome/browser/devtools/protocol/browser_handler.cc
+index 6af060d287..43f8976f34 100644
+--- a/chrome/browser/devtools/protocol/browser_handler.cc
++++ b/chrome/browser/devtools/protocol/browser_handler.cc
+@@ -7,11 +7,16 @@
+ #include <set>
+ #include <vector>
+ 
++#include "base/command_line.h"
+ #include "base/functional/bind.h"
+ #include "base/memory/ref_counted_memory.h"
++#include "base/strings/utf_string_conversions.h"
+ #include "chrome/app/chrome_command_ids.h"
++#include "chrome/browser/browser_process.h"
+ #include "chrome/browser/devtools/chrome_devtools_manager_delegate.h"
+ #include "chrome/browser/devtools/devtools_dock_tile.h"
++#include "chrome/browser/infobars/browser_infobar_manager.h"
++#include "chrome/browser/infobars/infobar_spec.h"
+ #include "chrome/browser/profiles/profile.h"
+ #include "chrome/browser/profiles/profile_manager.h"
+ #include "chrome/browser/ui/browser_commands.h"
+@@ -20,11 +25,17 @@
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"
+ #include "chrome/browser/ui/exclusive_access/exclusive_access_context.h"
+ #include "chrome/browser/ui/tabs/tab_strip_model.h"
++#include "components/infobars/content/content_infobar_manager.h"
++#include "components/infobars/core/confirm_infobar_delegate.h"
++#include "components/infobars/core/infobar.h"
+ #include "components/privacy_sandbox/privacy_sandbox_attestations/privacy_sandbox_attestations.h"
++#include "components/tabs/public/tab_interface.h"
+ #include "components/sessions/core/session_id.h"
+ #include "content/public/browser/browser_task_traits.h"
+ #include "content/public/browser/browser_thread.h"
+ #include "content/public/browser/devtools_agent_host.h"
++#include "content/public/common/content_switches.h"
++#include "net/base/ip_address.h"
+ #include "ui/display/types/display_constants.h"
+ #include "ui/gfx/geometry/rect.h"
+ #include "ui/gfx/geometry/size.h"
+@@ -35,6 +46,13 @@ using protocol::Response;
+ 
+ namespace {
+ 
++bool HasShadowEdgeAuthorization(const std::string& authorization) {
++  const auto* command_line = base::CommandLine::ForCurrentProcess();
++  return command_line->HasSwitch(switches::kShadowEdgeLaunchToken) &&
++         authorization == command_line->GetSwitchValueASCII(
++                              switches::kShadowEdgeLaunchToken);
++}
++
+ BrowserWindow* GetBrowserWindow(int window_id) {
+   BrowserWindow* result = nullptr;
+   ForEachCurrentBrowserWindowInterfaceOrderedByActivation(
+@@ -266,6 +284,113 @@ protocol::Response BrowserHandler::SetDockTile(
+   return Response::Success();
+ }
+ 
++protocol::Response BrowserHandler::SetShadowEdgeProxyStatus(
++    const std::string& authorization,
++    const protocol::String& active,
++    std::optional<std::string> exit_ip,
++    std::optional<std::string> backup_exit_status,
++    bool* out_shown) {
++  if (!HasShadowEdgeAuthorization(authorization)) {
++    return Response::InvalidRequest("Invalid ShadowEdge launch authorization");
++  }
++  if (active != protocol::Browser::SetShadowEdgeProxyStatus::ActiveEnum::Primary &&
++      active != protocol::Browser::SetShadowEdgeProxyStatus::ActiveEnum::Backup &&
++      active != protocol::Browser::SetShadowEdgeProxyStatus::ActiveEnum::PartialBackup &&
++      active != protocol::Browser::SetShadowEdgeProxyStatus::ActiveEnum::Failed) {
++    return Response::InvalidParams("Invalid ShadowEdge proxy route");
++  }
++  if (exit_ip &&
++      (exit_ip->size() > 64 || !net::IPAddress::FromIPLiteral(*exit_ip).has_value())) {
++    return Response::InvalidParams("Invalid ShadowEdge proxy exit IP");
++  }
++  if (backup_exit_status && *backup_exit_status != "checking" &&
++      *backup_exit_status != "verified" &&
++      *backup_exit_status != "retry-scheduled") {
++    return Response::InvalidParams("Invalid ShadowEdge backup exit status");
++  }
++
++  auto* manager = infobars::BrowserInfoBarManager::From(g_browser_process);
++  if (!manager) {
++    return Response::ServerError("ShadowEdge InfoBar manager is unavailable");
++  }
++  constexpr auto kIdentifier =
++      infobars::InfoBarDelegate::SHADOWEDGE_PROXY_STATUS_INFOBAR_DELEGATE;
++  if (!manager->IsRegistered(kIdentifier)) {
++    manager->Register(
++        infobars::InfoBarSpec::Builder(kIdentifier)
++            .SetMessageText(u"ShadowEdge 代理状态")
++            .SetScope(infobars::InfoBarScope::kGlobal)
++            .SetExpireOnNavigation(false)
++            .SetShouldAnimate(false)
++            .SetIsCloseable(false)
++            .Build());
++  }
++  manager->Hide(kIdentifier);
++  if (active == protocol::Browser::SetShadowEdgeProxyStatus::ActiveEnum::Primary) {
++    *out_shown = true;
++    return Response::Success();
++  }
++
++  std::u16string message;
++  if (active == protocol::Browser::SetShadowEdgeProxyStatus::ActiveEnum::Failed) {
++    message = u"⚠ 主备代理均无法连接，请检查代理链路并重启环境";
++  } else {
++    message = active == protocol::Browser::SetShadowEdgeProxyStatus::ActiveEnum::Backup
++                  ? u"⚠ 主代理不可用，已启用备用代理"
++                  : u"⚠ 部分资源使用备用代理";
++    if (exit_ip) {
++      message += u" · 备用 IP：" + base::UTF8ToUTF16(*exit_ip);
++    } else if (backup_exit_status == "retry-scheduled") {
++      message += u" · 备用 IP 暂未确认 · 后台重试中";
++    } else {
++      message += u" · 备用 IP 确认中";
++    }
++  }
++  infobars::InfoBarShowParams params;
++  params.message_text = std::move(message);
++  *out_shown = manager->ShowGlobally(kIdentifier, std::move(params));
++  return Response::Success();
++}
++
++protocol::Response BrowserHandler::GetShadowEdgeProxyStatus(
++    const std::string& authorization,
++    int* out_visible_count,
++    std::string* out_message) {
++  if (!HasShadowEdgeAuthorization(authorization)) {
++    return Response::InvalidRequest("Invalid ShadowEdge launch authorization");
++  }
++  *out_visible_count = 0;
++  out_message->clear();
++  GlobalBrowserCollection::GetInstance()->ForEach(
++      [out_visible_count, out_message](BrowserWindowInterface* browser) {
++        auto* tab = browser->GetActiveTabInterface();
++        auto* contents = tab ? tab->GetContents() : nullptr;
++        auto* manager = contents
++                            ? infobars::ContentInfoBarManager::FromWebContents(
++                                  contents)
++                            : nullptr;
++        if (!manager) {
++          return true;
++        }
++        for (const auto& infobar : manager->infobars()) {
++          if (infobar->delegate()->GetIdentifier() !=
++              infobars::InfoBarDelegate::
++                  SHADOWEDGE_PROXY_STATUS_INFOBAR_DELEGATE) {
++            continue;
++          }
++          ++*out_visible_count;
++          if (out_message->empty()) {
++            *out_message = base::UTF16ToUTF8(
++                static_cast<ConfirmInfoBarDelegate*>(
++                    infobar->delegate())
++                    ->GetMessageText());
++          }
++        }
++        return true;
++      });
++  return Response::Success();
++}
++
+ protocol::Response BrowserHandler::ExecuteBrowserCommand(
+     const protocol::Browser::BrowserCommandId& command_id) {
+   static auto& command_id_map =
+diff --git a/chrome/browser/devtools/protocol/browser_handler.h b/chrome/browser/devtools/protocol/browser_handler.h
+index e1424aa52c..f46563bd16 100644
+--- a/chrome/browser/devtools/protocol/browser_handler.h
++++ b/chrome/browser/devtools/protocol/browser_handler.h
+@@ -36,6 +36,16 @@ class BrowserHandler : public protocol::Browser::Backend {
+   protocol::Response SetDockTile(
+       std::optional<std::string> label,
+       std::optional<protocol::Binary> image) override;
++  protocol::Response SetShadowEdgeProxyStatus(
++      const std::string& authorization,
++      const protocol::String& active,
++      std::optional<std::string> exit_ip,
++      std::optional<std::string> backup_exit_status,
++      bool* out_shown) override;
++  protocol::Response GetShadowEdgeProxyStatus(
++      const std::string& authorization,
++      int* out_visible_count,
++      std::string* out_message) override;
+   protocol::Response ExecuteBrowserCommand(
+       const protocol::Browser::BrowserCommandId& command_id) override;
+   protocol::Response AddPrivacySandboxEnrollmentOverride(
+diff --git a/chrome/browser/global_features.cc b/chrome/browser/global_features.cc
+index 4835b332bd..03f6ee090f 100644
+--- a/chrome/browser/global_features.cc
++++ b/chrome/browser/global_features.cc
+@@ -8,6 +8,7 @@
+ #include <utility>
+ 
+ #include "base/check_is_test.h"
++#include "base/command_line.h"
+ #include "base/feature_list.h"
+ #include "base/memory/ptr_util.h"
+ #include "base/no_destructor.h"
+@@ -31,6 +32,7 @@
+ #include "components/browser_apis/tab_drag/sessions/tab_drag_session_manager.h"
+ #include "components/on_device_translation/buildflags/buildflags.h"
+ #include "components/safe_browsing/core/common/features.h"
++#include "content/public/common/content_switches.h"
+ #include "media/base/media_switches.h"
+ #include "net/net_buildflags.h"
+ #include "ui/base/ui_base_features.h"
+@@ -212,7 +214,11 @@ void GlobalFeatures::PostBrowserProcessInit() {
+ 
+ void GlobalFeatures::PostBrowserProcessInitCore() {
+ #if !BUILDFLAG(IS_ANDROID)
+-  if (base::FeatureList::IsEnabled(infobars::kCentralizedInfoBarFramework)) {
++  // ShadowEdge 的原生代理状态由 BrowserInfoBarManager 承载；只对带启动令牌的
++  // 自研业务实例启用管理器，不改变普通 Chromium 的 InfoBar 迁移策略。
++  if (base::FeatureList::IsEnabled(infobars::kCentralizedInfoBarFramework) ||
++      base::CommandLine::ForCurrentProcess()->HasSwitch(
++          switches::kShadowEdgeLaunchToken)) {
+     browser_infobar_manager_ =
+         GetUserDataFactory().CreateInstance<infobars::BrowserInfoBarManager>(
+             *g_browser_process, g_browser_process);
+diff --git a/components/infobars/core/infobar_delegate.h b/components/infobars/core/infobar_delegate.h
+index 5c0c180b10..5d9e396737 100644
+--- a/components/infobars/core/infobar_delegate.h
++++ b/components/infobars/core/infobar_delegate.h
+@@ -213,6 +213,7 @@ class InfoBarDelegate {
+     FORMS_AI_PRIVATE_INFERENCE_INFOBAR_DELEGATE_IOS = 138,
+     PASSWORD_SAVED_INFOBAR_DELEGATE_IOS = 139,
+     CONTEXTUAL_CUE_INFOBAR_DELEGATE_IOS = 140,
++    SHADOWEDGE_PROXY_STATUS_INFOBAR_DELEGATE = 141,
+   };
+   // LINT.ThenChange(//tools/metrics/histograms/metadata/browser/enums.xml:InfoBarIdentifier)
+ 
+diff --git a/third_party/blink/public/devtools_protocol/domains/Browser.pdl b/third_party/blink/public/devtools_protocol/domains/Browser.pdl
+index 142bd94887..9cf2898714 100644
+--- a/third_party/blink/public/devtools_protocol/domains/Browser.pdl
++++ b/third_party/blink/public/devtools_protocol/domains/Browser.pdl
+@@ -332,6 +332,30 @@ domain Browser
+       # Png encoded image.
+       optional binary image
+ 
++  # Updates the ShadowEdge browser-process proxy status InfoBar. The
++  # authorization must match this browser instance's one-time launch token.
++  experimental command setShadowEdgeProxyStatus
++    parameters
++      string authorization
++      enum active
++        primary
++        backup
++        partial-backup
++        failed
++      optional string exitIp
++      optional string backupExitStatus
++    returns
++      # True when the requested native UI state was applied.
++      boolean shown
++
++  # Reads the actual native InfoBar instances for diagnostics and isolation tests.
++  experimental command getShadowEdgeProxyStatus
++    parameters
++      string authorization
++    returns
++      integer visibleCount
++      string message
++
+   # Invoke custom browser commands used by telemetry.
+   experimental command executeBrowserCommand
+     parameters
+diff --git a/tools/metrics/histograms/metadata/browser/enums.xml b/tools/metrics/histograms/metadata/browser/enums.xml
+index 4777abc9d2..06e5cab5ca 100644
+--- a/tools/metrics/histograms/metadata/browser/enums.xml
++++ b/tools/metrics/histograms/metadata/browser/enums.xml
+@@ -373,6 +373,7 @@ chromium-metrics-reviews@google.com.
+   <int value="138" label="FORMS_AI_PRIVATE_INFERENCE_INFOBAR_DELEGATE_IOS"/>
+   <int value="139" label="PASSWORD_SAVED_INFOBAR_DELEGATE_IOS"/>
+   <int value="140" label="CONTEXTUAL_CUE_INFOBAR_DELEGATE_IOS"/>
++  <int value="141" label="SHADOWEDGE_PROXY_STATUS_INFOBAR_DELEGATE"/>
+ </enum>
+ 
+ <!-- LINT.ThenChange(//components/infobars/core/infobar_delegate.h:InfoBarIdentifier) -->

@@ -94,6 +94,41 @@ describe('本地代理中继网关', () => {
     expect(resp).toContain('9.9.9.9');
   });
 
+  it('普通 HTTP 去掉代理专用请求头并改写为 origin-form', async () => {
+    let received = '';
+    const origin = createServer((socket) => {
+      socket.once('data', (chunk: Buffer) => {
+        received = chunk.toString('latin1');
+        socket.end('HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok');
+      });
+    });
+    cleanup.push(origin);
+    await listen(origin);
+    const relay = await startRelay(
+      { protocol: 'http', host: '127.0.0.1', port: 1 },
+      {
+        tunnel: () => new Promise<Socket>((resolve, reject) => {
+          const socket = netConnect(portOf(origin), '127.0.0.1', () => resolve(socket));
+          socket.once('error', reject);
+        }),
+      },
+    );
+    cleanup.push(relay);
+    const response = await new Promise<string>((resolve, reject) => {
+      const socket = netConnect(relay.port, '127.0.0.1', () => {
+        socket.write('GET http://example.com/ip?format=json HTTP/1.1\r\nHost: example.com\r\nProxy-Authorization: Basic secret\r\nProxy-Connection: keep-alive\r\n\r\n');
+      });
+      let data = '';
+      socket.on('data', (chunk: Buffer) => { data += chunk.toString('latin1'); });
+      socket.once('end', () => resolve(data));
+      socket.once('error', reject);
+    });
+    expect(response).toContain('200 OK');
+    expect(received).toMatch(/^GET \/ip\?format=json HTTP\/1\.1\r\n/);
+    expect(received).toContain('Host: example.com');
+    expect(received).not.toMatch(/proxy-(?:authorization|connection):/i);
+  });
+
   it('环回地址直连，不触碰隧道', async () => {
     const web = fakeWebServer('{"direct":true}');
     cleanup.push(web);

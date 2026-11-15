@@ -36,6 +36,11 @@ scripts/verify-kernel.sh --mode dev           # 冒烟
 
 增量构建（源码已在）：`scripts/build-chromium.sh --mode dev --skip-fetch`。
 
+两种模式都固定 `proprietary_codecs=true ffmpeg_branding="Chrome"`，用于 TikTok 等后台的
+H.264 / HEVC / AAC 视频预览。缺少这两个参数时，开源 Chromium 默认只能可靠播放 VP8/VP9，
+上传可能成功但 `<video>` 返回 `MEDIA_ERR_SRC_NOT_SUPPORTED`。重建后必须在目标页面同时检查
+`video.canPlayType()` 和 `MediaSource.isTypeSupported()`，不能只以本机播放器可播放作为验收。
+
 ## 4. 16GB 内存策略
 
 - **dev（日常补丁迭代）**：`is_component_build=true`，巨型静态链接拆成上百个

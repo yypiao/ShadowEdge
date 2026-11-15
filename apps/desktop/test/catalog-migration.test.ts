@@ -79,6 +79,7 @@ describe('catalogVersion 数据库迁移', () => {
     handle = openDatabase(path);
     const profiles = new ProfileRepository(handle);
     const handlers = createHandlers({
+      ipCheckUrl: 'about:blank',
       logger: createConsoleLogger({ test: 'catalog-create' }),
       emit: () => undefined,
       profileRepo: profiles,

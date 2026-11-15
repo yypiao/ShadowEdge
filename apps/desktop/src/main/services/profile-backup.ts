@@ -9,7 +9,7 @@ import type {
   RpaWorkflow,
   Uuid,
 } from '@shadowedge/core';
-import { CURRENT_PLATFORM_POLICY_CATALOG_VERSION, ShadowEdgeError } from '@shadowedge/core';
+import { CURRENT_PLATFORM_POLICY_CATALOG_VERSION, LOCAL_BACKUP_PROXY_ID, ShadowEdgeError } from '@shadowedge/core';
 import { deriveKek, EnvelopeCrypto } from '@shadowedge/crypto';
 import { auditFingerprint } from '@shadowedge/fingerprint';
 import type { BrowserKernel } from '@shadowedge/kernel';
@@ -21,6 +21,7 @@ import type { ProxyRepository } from './proxy-repository.js';
 import type { StorageStateRepository } from './storage-state-repository.js';
 import { managedProfilePath } from './profile-directory.js';
 import { captureStorageState, countIndexedDatabases, countOpfsFiles, withinOpfsBudget } from './profile-state.js';
+import { isValidProfileHistorySnapshot } from './profile-history.js';
 import { normalizeProfileName } from './profile-input.js';
 import { getPlatformPolicyCatalog, siteForProfile } from './platform-policies.js';
 
@@ -76,6 +77,7 @@ function requirePassphrase(passphrase: string): void {
 }
 
 function proxyChain(proxyRepo: ProxyRepository, proxyId?: Uuid): BackupProxy[] {
+  if (proxyId === LOCAL_BACKUP_PROXY_ID) return [];
   const result: BackupProxy[] = [];
   const visited = new Set<Uuid>();
   let current = proxyId;
@@ -181,7 +183,9 @@ export function importProfileBackup(
     orgId: 'local',
     name: normalizeProfileName(input.name ?? `${payload.profile.name}（导入）`),
     proxyId: payload.profile.proxyId ? proxyIds.get(payload.profile.proxyId) : undefined,
-    backupProxyId: payload.profile.backupProxyId ? proxyIds.get(payload.profile.backupProxyId) : undefined,
+    backupProxyId: payload.profile.backupProxyId === LOCAL_BACKUP_PROXY_ID
+      ? LOCAL_BACKUP_PROXY_ID
+      : payload.profile.backupProxyId ? proxyIds.get(payload.profile.backupProxyId) : undefined,
     kernelVersion: payload.profile.kernelVersion ?? deps.defaultKernelVersion,
     platformPolicyVersion: payload.profile.platformPolicyVersion ??
       (payload.profile.platformTag || payload.profile.platformSiteId
@@ -361,7 +365,8 @@ function isStorageState(value: unknown): value is BrowserStorageState {
         Array.isArray(snapshot.items) && snapshot.items.length <= 10000 &&
         snapshot.items.every((item) => isRecord(item) &&
           typeof item.name === 'string' && typeof item.value === 'string')));
-  if (!validCookies || !validOrigins || !validSession) return false;
+  const validHistory = value.history === undefined || isValidProfileHistorySnapshot(value.history);
+  if (!validCookies || !validOrigins || !validSession || !validHistory) return false;
   return withinOpfsBudget({ origins: value.origins });
 }
 
@@ -414,13 +419,17 @@ function validateProxyGraph(payload: BackupPayload): void {
   }
   const ids = new Set<Uuid>();
   for (const proxy of payload.proxies) {
+    if (proxy.id === LOCAL_BACKUP_PROXY_ID) {
+      throw new ShadowEdgeError('E_BACKUP_INVALID', '内置本地代理不能作为凭据导入');
+    }
     if (ids.has(proxy.id)) throw new ShadowEdgeError('E_BACKUP_INVALID', '备份代理 ID 重复');
     ids.add(proxy.id);
   }
   if (payload.profile.proxyId && !ids.has(payload.profile.proxyId)) {
     throw new ShadowEdgeError('E_BACKUP_INVALID', '环境绑定的主代理未包含在备份中');
   }
-  if (payload.profile.backupProxyId && !ids.has(payload.profile.backupProxyId)) {
+  if (payload.profile.backupProxyId && payload.profile.backupProxyId !== LOCAL_BACKUP_PROXY_ID &&
+    !ids.has(payload.profile.backupProxyId)) {
     throw new ShadowEdgeError('E_BACKUP_INVALID', '环境绑定的备用代理未包含在备份中');
   }
   if (payload.profile.backupProxyId && payload.profile.backupProxyId === payload.profile.proxyId) {

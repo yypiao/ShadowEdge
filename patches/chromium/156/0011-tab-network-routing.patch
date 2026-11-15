@@ -1,0 +1,1236 @@
+diff --git a/chrome/browser/devtools/inspector_protocol_config.json b/chrome/browser/devtools/inspector_protocol_config.json
+index a8237d1..0aad76e 100644
+--- a/chrome/browser/devtools/inspector_protocol_config.json
++++ b/chrome/browser/devtools/inspector_protocol_config.json
+@@ -12,9 +12,9 @@
+             },
+             {
+                 "domain": "Page",
+-                "include": [ "enable", "disable", "setAdBlockingEnabled", "getInstallabilityErrors", "getManifestIcons", "printToPDF", "getAppId", "getSubApps", "getSiblingSubApps", "setSPCTransactionMode", "setRPHRegistrationMode" ],
++                "include": [ "enable", "disable", "setAdBlockingEnabled", "getInstallabilityErrors", "getManifestIcons", "printToPDF", "getAppId", "getSubApps", "getSiblingSubApps", "setSPCTransactionMode", "setRPHRegistrationMode", "setShadowEdgeTabProxyMode", "getShadowEdgeNetworkRouting" ],
+                 "include_events": [],
+-                "async": ["getInstallabilityErrors", "getManifestIcons", "printToPDF", "getAppId", "getSubApps", "getSiblingSubApps" ]
++                "async": ["getInstallabilityErrors", "getManifestIcons", "printToPDF", "getAppId", "getSubApps", "getSiblingSubApps", "setShadowEdgeTabProxyMode" ]
+             },
+             {
+                 "domain": "Browser",
+diff --git a/chrome/browser/devtools/protocol/page_handler.cc b/chrome/browser/devtools/protocol/page_handler.cc
+index afc0ae6..7968a14 100644
+--- a/chrome/browser/devtools/protocol/page_handler.cc
++++ b/chrome/browser/devtools/protocol/page_handler.cc
+@@ -6,8 +6,13 @@
+ 
+ #include <variant>
+ 
++#include "base/command_line.h"
+ #include "base/strings/string_util.h"
+ #include "base/strings/utf_string_conversions.h"
++#include "base/task/sequenced_task_runner.h"
++#include "chrome/browser/browser_process.h"
++#include "chrome/browser/infobars/browser_infobar_manager.h"
++#include "chrome/browser/infobars/infobar_spec.h"
+ #include "chrome/browser/custom_handlers/protocol_handler_registry_factory.h"
+ #include "chrome/browser/web_applications/isolated_web_apps/isolated_web_app_url_info.h"
+ #include "chrome/browser/web_applications/web_app.h"
+@@ -16,9 +21,19 @@
+ #include "chrome/browser/web_applications/web_app_provider.h"
+ #include "chrome/browser/web_applications/web_app_registrar.h"
+ #include "components/custom_handlers/protocol_handler_registry.h"
++#include "components/infobars/content/content_infobar_manager.h"
++#include "components/infobars/core/confirm_infobar_delegate.h"
++#include "components/infobars/core/infobar.h"
+ #include "components/payments/content/payment_request_web_contents_manager.h"
+ #include "components/subresource_filter/content/browser/devtools_interaction_tracker.h"
+ #include "components/webapps/isolated_web_apps/scheme.h"
++#include "content/public/browser/browser_context.h"
++#include "content/public/browser/render_frame_host.h"
++#include "content/public/browser/storage_partition.h"
++#include "content/public/browser/web_contents.h"
++#include "content/public/common/content_switches.h"
++#include "services/network/public/cpp/shadowedge_network_policy.h"
++#include "services/network/public/mojom/network_context.mojom.h"
+ #include "third_party/blink/public/common/manifest/manifest_util.h"
+ #include "ui/gfx/image/image.h"
+ 
+@@ -41,6 +56,135 @@ using ActivePrintManager = printing::PrintViewManagerBasic;
+ 
+ #endif  // BUILDFLAG(ENABLE_PRINTING)
+ 
++namespace {
++
++constexpr auto kRoutingInfoBarIdentifier =
++    infobars::InfoBarDelegate::SHADOWEDGE_NETWORK_ROUTING_INFOBAR_DELEGATE;
++
++bool HasShadowEdgeAuthorization(const std::string& authorization) {
++  const auto* command_line = base::CommandLine::ForCurrentProcess();
++  return command_line->HasSwitch(switches::kShadowEdgeLaunchToken) &&
++         authorization == command_line->GetSwitchValueASCII(
++                              switches::kShadowEdgeLaunchToken);
++}
++
++int ShadowEdgeTabId(content::WebContents* contents) {
++  auto* main_frame = contents ? contents->GetPrimaryMainFrame() : nullptr;
++  return main_frame ? main_frame->GetFrameTreeNodeId().value() : 0;
++}
++
++bool IsShadowEdgePlatformTab(content::WebContents* contents) {
++  return contents &&
++         network::IsShadowEdgePlatformUrl(contents->GetLastCommittedURL());
++}
++
++std::string ShadowEdgeRoute(content::WebContents* contents) {
++  if (!contents) {
++    return "direct";
++  }
++  return network::ShouldShadowEdgeBypassProxy(
++             contents->GetShadowEdgeTabProxyMode(),
++             IsShadowEdgePlatformTab(contents), contents->GetLastCommittedURL())
++             ? "direct"
++             : "proxy";
++}
++
++std::u16string RoutingMessage(content::WebContents* contents) {
++  if (!contents) {
++    return u"网络路由：自动";
++  }
++  const std::string& mode = contents->GetShadowEdgeTabProxyMode();
++  if (mode == "proxy") {
++    return u"网络路由：强制代理 · 本 Tab 新连接走环境代理";
++  }
++  if (mode == "direct") {
++    return u"网络路由：强制直连 · 本 Tab 新连接不走环境代理";
++  }
++  // 导航不会重建全局 InfoBar；自动模式使用跨导航始终准确的固定文案。
++  return u"网络路由：自动 · 平台流量走环境代理，普通流量直连";
++}
++
++std::vector<MessageSubstitution> RoutingSubstitutions(
++    content::WebContents* contents) {
++  return {MessageSubstitution(RoutingMessage(contents), false, std::nullopt)};
++}
++
++void RefreshRoutingInfoBar() {
++  auto* manager = infobars::BrowserInfoBarManager::From(g_browser_process);
++  if (!manager || !manager->IsRegistered(kRoutingInfoBarIdentifier)) {
++    return;
++  }
++  manager->Hide(kRoutingInfoBarIdentifier);
++  manager->ShowGlobally(kRoutingInfoBarIdentifier);
++}
++
++void ApplyRoutingMode(content::WebContents* contents, const std::string& mode) {
++  if (!contents) {
++    return;
++  }
++  contents->SetShadowEdgeTabProxyMode(mode);
++  const int tab_id = ShadowEdgeTabId(contents);
++  auto* network_context = contents->GetBrowserContext()
++                              ->GetDefaultStoragePartition()
++                              ->GetNetworkContext();
++  if (network_context && tab_id > 0) {
++    network_context->SetShadowEdgeTabProxyMode(tab_id, mode, base::DoNothing());
++  }
++}
++
++void CycleRoutingMode(content::WebContents* contents) {
++  if (!contents) {
++    return;
++  }
++  const std::string& mode = contents->GetShadowEdgeTabProxyMode();
++  ApplyRoutingMode(contents, mode == "auto"    ? "proxy"
++                             : mode == "proxy" ? "direct"
++                                               : "auto");
++  // RegistryInfoBarDelegate is torn down after the action callback. Refresh on
++  // the next task so the global control can be recreated with current text.
++  base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
++      FROM_HERE, base::BindOnce(&RefreshRoutingInfoBar));
++}
++
++void EnsureRoutingInfoBar() {
++  auto* manager = infobars::BrowserInfoBarManager::From(g_browser_process);
++  if (!manager) {
++    return;
++  }
++  if (!manager->IsRegistered(kRoutingInfoBarIdentifier)) {
++    manager->Register(infobars::InfoBarSpec::Builder(kRoutingInfoBarIdentifier)
++                          .SetMessageTextTemplate(u"$1")
++                          .SetSubstitutionsCallback(
++                              base::BindRepeating(&RoutingSubstitutions))
++                          .SetScope(infobars::InfoBarScope::kGlobal)
++                          .SetExpireOnNavigation(false)
++                          .SetShouldAnimate(false)
++                          .SetIsCloseable(false)
++                          .SetCloseOnAccept(false)
++                          .AddOkButton(u"切换：自动→代理→直连",
++                                       base::BindRepeating(&CycleRoutingMode))
++                          .Build());
++  }
++  manager->ShowGlobally(kRoutingInfoBarIdentifier);
++}
++
++bool RoutingInfoBarVisible(content::WebContents* contents) {
++  auto* manager =
++      contents ? infobars::ContentInfoBarManager::FromWebContents(contents)
++               : nullptr;
++  if (!manager) {
++    return false;
++  }
++  for (const auto& infobar : manager->infobars()) {
++    if (infobar->delegate()->GetIdentifier() == kRoutingInfoBarIdentifier) {
++      return true;
++    }
++  }
++  return false;
++}
++
++}  // namespace
++
+ PageHandler::PageHandler(scoped_refptr<content::DevToolsAgentHost> agent_host,
+                          content::WebContents* web_contents,
+                          protocol::UberDispatcher* dispatcher,
+@@ -55,9 +199,79 @@ PageHandler::~PageHandler() {
+   Disable();
+ }
+ 
++void PageHandler::SetShadowEdgeTabProxyMode(
++    const std::string& authorization,
++    const protocol::String& mode,
++    std::unique_ptr<SetShadowEdgeTabProxyModeCallback> callback) {
++  if (!HasShadowEdgeAuthorization(authorization)) {
++    callback->sendFailure(
++        protocol::Response::InvalidRequest("Invalid ShadowEdge authorization"));
++    return;
++  }
++  if (!web_contents_) {
++    callback->sendFailure(protocol::Response::ServerError("No active tab"));
++    return;
++  }
++  if (mode != protocol::Page::SetShadowEdgeTabProxyMode::ModeEnum::Auto &&
++      mode != protocol::Page::SetShadowEdgeTabProxyMode::ModeEnum::Proxy &&
++      mode != protocol::Page::SetShadowEdgeTabProxyMode::ModeEnum::Direct) {
++    callback->sendFailure(protocol::Response::InvalidParams("Invalid mode"));
++    return;
++  }
++  const int tab_id = ShadowEdgeTabId(web_contents_.get());
++  auto* network_context = web_contents_->GetBrowserContext()
++                              ->GetDefaultStoragePartition()
++                              ->GetNetworkContext();
++  if (!network_context || tab_id <= 0) {
++    callback->sendFailure(
++        protocol::Response::ServerError("Network context unavailable"));
++    return;
++  }
++  web_contents_->SetShadowEdgeTabProxyMode(mode);
++  EnsureRoutingInfoBar();
++  network_context->SetShadowEdgeTabProxyMode(
++      tab_id, mode,
++      base::BindOnce(
++          [](std::unique_ptr<SetShadowEdgeTabProxyModeCallback> callback,
++             std::string mode, int tab_id, bool applied) {
++            if (!applied) {
++              callback->sendFailure(protocol::Response::ServerError(
++                  "Network routing update rejected"));
++              return;
++            }
++            RefreshRoutingInfoBar();
++            callback->sendSuccess(std::move(mode), tab_id);
++          },
++          std::move(callback), mode, tab_id));
++}
++
++protocol::Response PageHandler::GetShadowEdgeNetworkRouting(
++    const std::string& authorization,
++    std::string* out_mode,
++    std::string* out_route,
++    bool* out_platform_tab,
++    int* out_tab_id,
++    bool* out_control_visible) {
++  if (!HasShadowEdgeAuthorization(authorization)) {
++    return protocol::Response::InvalidRequest(
++        "Invalid ShadowEdge authorization");
++  }
++  if (!web_contents_) {
++    return protocol::Response::ServerError("No active tab");
++  }
++  EnsureRoutingInfoBar();
++  *out_mode = web_contents_->GetShadowEdgeTabProxyMode();
++  *out_route = ShadowEdgeRoute(web_contents_.get());
++  *out_platform_tab = IsShadowEdgePlatformTab(web_contents_.get());
++  *out_tab_id = ShadowEdgeTabId(web_contents_.get());
++  *out_control_visible = RoutingInfoBarVisible(web_contents_.get());
++  return protocol::Response::Success();
++}
++
+ void PageHandler::ToggleAdBlocking(bool enabled) {
+-  if (!web_contents_)
++  if (!web_contents_) {
+     return;
++  }
+ 
+   // Create the DevtoolsInteractionTracker lazily (note that this call is a
+   // no-op if the object was already created).
+diff --git a/chrome/browser/devtools/protocol/page_handler.h b/chrome/browser/devtools/protocol/page_handler.h
+index 255de43..fcd29f7 100644
+--- a/chrome/browser/devtools/protocol/page_handler.h
++++ b/chrome/browser/devtools/protocol/page_handler.h
+@@ -52,6 +52,17 @@ class PageHandler : public protocol::Page::Backend {
+       const protocol::String& mode) override;
+   void GetInstallabilityErrors(
+       std::unique_ptr<GetInstallabilityErrorsCallback> callback) override;
++  void SetShadowEdgeTabProxyMode(
++      const std::string& authorization,
++      const protocol::String& mode,
++      std::unique_ptr<SetShadowEdgeTabProxyModeCallback> callback) override;
++  protocol::Response GetShadowEdgeNetworkRouting(
++      const std::string& authorization,
++      std::string* out_mode,
++      std::string* out_route,
++      bool* out_platform_tab,
++      int* out_tab_id,
++      bool* out_control_visible) override;
+ 
+   void GetManifestIcons(
+       std::unique_ptr<GetManifestIconsCallback> callback) override;
+diff --git a/components/infobars/core/infobar_delegate.h b/components/infobars/core/infobar_delegate.h
+index 5d9e396..2b0b1dd 100644
+--- a/components/infobars/core/infobar_delegate.h
++++ b/components/infobars/core/infobar_delegate.h
+@@ -214,6 +214,7 @@ class InfoBarDelegate {
+     PASSWORD_SAVED_INFOBAR_DELEGATE_IOS = 139,
+     CONTEXTUAL_CUE_INFOBAR_DELEGATE_IOS = 140,
+     SHADOWEDGE_PROXY_STATUS_INFOBAR_DELEGATE = 141,
++    SHADOWEDGE_NETWORK_ROUTING_INFOBAR_DELEGATE = 142,
+   };
+   // LINT.ThenChange(//tools/metrics/histograms/metadata/browser/enums.xml:InfoBarIdentifier)
+ 
+diff --git a/content/browser/loader/navigation_url_loader_impl.cc b/content/browser/loader/navigation_url_loader_impl.cc
+index a2f89d5..bf2df39 100644
+--- a/content/browser/loader/navigation_url_loader_impl.cc
++++ b/content/browser/loader/navigation_url_loader_impl.cc
+@@ -105,6 +105,7 @@
+ #include "services/metrics/public/cpp/ukm_source_id.h"
+ #include "services/network/public/cpp/constants.h"
+ #include "services/network/public/cpp/features.h"
++#include "services/network/public/cpp/shadowedge_network_policy.h"
+ #include "services/network/public/cpp/parsed_headers.h"
+ #include "services/network/public/cpp/request_destination.h"
+ #include "services/network/public/cpp/url_loader_completion_status.h"
+@@ -685,6 +686,31 @@ void NavigationURLLoaderImpl::Start() {
+   CHECK(!started_, base::NotFatalUntil::M160);
+   started_ = true;
+ 
++  if (auto* web_contents =
++          WebContents::FromFrameTreeNodeId(frame_tree_node_id_)) {
++    auto* main_frame = web_contents->GetPrimaryMainFrame();
++    if (main_frame) {
++      const auto tab_id = main_frame->GetFrameTreeNodeId();
++      const bool is_outermost_main_frame = tab_id == frame_tree_node_id_;
++      // Top-level navigation follows its destination. A subframe navigation is
++      // a subresource of the committed top-level tab and inherits its type.
++      const bool platform_tab =
++          is_outermost_main_frame
++              ? network::IsShadowEdgePlatformUrl(resource_request_->url)
++              : network::IsShadowEdgePlatformUrl(
++                    web_contents->GetLastCommittedURL());
++      resource_request_->shadowedge_tab_id = tab_id.value();
++      resource_request_->shadowedge_platform_tab = platform_tab;
++      if (network::ShouldShadowEdgeBypassProxy(
++              web_contents->GetShadowEdgeTabProxyMode(), platform_tab,
++              resource_request_->url)) {
++        resource_request_->load_flags |= net::LOAD_BYPASS_PROXY;
++      } else {
++        resource_request_->load_flags &= ~net::LOAD_BYPASS_PROXY;
++      }
++    }
++  }
++
+   resource_request_->headers.SetHeader(
+       net::HttpRequestHeaders::kAccept,
+       FrameAcceptHeaderValue(/*allow_sxg_responses=*/true, browser_context_));
+diff --git a/content/browser/service_host/utility_process_host.cc b/content/browser/service_host/utility_process_host.cc
+index 1be5471..96a51aa 100644
+--- a/content/browser/service_host/utility_process_host.cc
++++ b/content/browser/service_host/utility_process_host.cc
+@@ -424,6 +424,7 @@ bool UtilityProcessHost::StartProcess() {
+       sandbox::policy::switches::kDisableMetalShaderCache,
+       sandbox::policy::switches::kEnableSandboxLogging,
+ #endif
++      switches::kShadowEdgeNetworkPolicy,
+       switches::kBackgroundThreadPoolFieldTrial,
+       switches::kEnableExperimentalCookieFeatures,
+       switches::kForceTextDirection,
+diff --git a/content/browser/url_loader_factory_params_helper.cc b/content/browser/url_loader_factory_params_helper.cc
+index 7fadfe3..51bb423 100644
+--- a/content/browser/url_loader_factory_params_helper.cc
++++ b/content/browser/url_loader_factory_params_helper.cc
+@@ -29,6 +29,7 @@
+ #include "net/base/isolation_info.h"
+ #include "net/cookies/cookie_setting_override.h"
+ #include "services/network/public/cpp/is_potentially_trustworthy.h"
++#include "services/network/public/cpp/shadowedge_network_policy.h"
+ #include "services/network/public/mojom/cross_origin_embedder_policy.mojom.h"
+ #include "services/network/public/mojom/device_bound_sessions.mojom.h"
+ #include "services/network/public/mojom/early_hints.mojom.h"
+@@ -165,6 +166,17 @@ network::mojom::URLLoaderFactoryParamsPtr CreateParams(
+   return params;
+ }
+ 
++void ApplyShadowEdgeFactoryRouting(
++    network::mojom::URLLoaderFactoryParamsPtr& params,
++    RenderFrameHostImpl* frame,
++    const GURL& frame_url) {
++  auto* top_frame = frame->GetOutermostMainFrame();
++  params->shadowedge_tab_id = top_frame->GetFrameTreeNodeId().value();
++  params->shadowedge_platform_tab = network::IsShadowEdgePlatformUrl(
++      frame->IsOutermostMainFrame() ? frame_url
++                                    : top_frame->GetLastCommittedURL());
++}
++
+ base::LRUCacheSet<url::Origin>& GetRecentlyAccessedOriginSet() {
+   static base::NoDestructor<base::LRUCacheSet<url::Origin>> origin_set(
+       net::features::kRecentlyAccessedOriginCacheSize.Get());
+@@ -196,7 +208,7 @@ URLLoaderFactoryParamsHelper::CreateForFrame(
+   const bool has_effective_top_frame_for_storage_partitioning =
+       GetContentClient()->browser()->GetEffectiveTopFrameForPartitioning(
+           frame) != nullptr;
+-  return CreateParams(
++  auto params = CreateParams(
+       process,
+       frame_origin,  // origin
+       frame_origin,  // request_initiator_origin_lock
+@@ -219,6 +231,8 @@ URLLoaderFactoryParamsHelper::CreateForFrame(
+       renderer_accessible_http_cache_write_enabled, network_restrictions_id,
+       has_effective_top_frame_for_storage_partitioning,
+       frame->IsOutermostMainFrame());
++  ApplyShadowEdgeFactoryRouting(params, frame, frame_origin.GetURL());
++  return params;
+ }
+ 
+ // static
+@@ -237,7 +251,7 @@ URLLoaderFactoryParamsHelper::CreateForIsolatedWorld(
+   const bool has_effective_top_frame_for_storage_partitioning =
+       GetContentClient()->browser()->GetEffectiveTopFrameForPartitioning(
+           frame) != nullptr;
+-  return CreateParams(
++  auto params = CreateParams(
+       frame->GetProcess(),
+       isolated_world_origin,  // origin
+       main_world_origin,      // request_initiator_origin_lock
+@@ -265,6 +279,8 @@ URLLoaderFactoryParamsHelper::CreateForIsolatedWorld(
+       network::GetNoOpNetworkRestrictionsId(),
+       has_effective_top_frame_for_storage_partitioning,
+       frame->IsOutermostMainFrame());
++  ApplyShadowEdgeFactoryRouting(params, frame, main_world_origin.GetURL());
++  return params;
+ }
+ 
+ network::mojom::URLLoaderFactoryParamsPtr
+@@ -277,7 +293,7 @@ URLLoaderFactoryParamsHelper::CreateForPrefetch(
+   // each separate request (rather than forcing the client to use the key
+   // specified in URLLoaderFactoryParams).
+   const url::Origin& frame_origin = frame->GetLastCommittedOrigin();
+-  return CreateParams(
++  auto params = CreateParams(
+       frame->GetProcess(),
+       frame_origin,  // origin
+       frame_origin,  // request_initiator_origin_lock
+@@ -308,6 +324,8 @@ URLLoaderFactoryParamsHelper::CreateForPrefetch(
+       // browser-side `site_for_cookies` override.
+       /*has_effective_top_frame_for_storage_partitioning=*/false,
+       frame->IsOutermostMainFrame());
++  ApplyShadowEdgeFactoryRouting(params, frame, frame_origin.GetURL());
++  return params;
+ }
+ 
+ // static
+diff --git a/content/browser/websockets/websocket_connector_impl.cc b/content/browser/websockets/websocket_connector_impl.cc
+index e756aaf..4c44777 100644
+--- a/content/browser/websockets/websocket_connector_impl.cc
++++ b/content/browser/websockets/websocket_connector_impl.cc
+@@ -23,6 +23,7 @@
+ #include "net/http/http_request_headers.h"
+ #include "net/storage_access_api/status.h"
+ #include "services/network/public/cpp/features.h"
++#include "services/network/public/cpp/shadowedge_network_policy.h"
+ #include "services/network/public/cpp/websocket_utils.h"
+ #include "url/gurl.h"
+ 
+@@ -136,6 +137,19 @@ void WebSocketConnectorImpl::Connect(
+   content::ContentBrowserClient::WebSocketOptions options =
+       GetContentClient()->browser()->GetWebSocketOptions(frame);
+ 
++  std::string tab_mode = "auto";
++  bool platform_tab = false;
++  if (frame) {
++    if (auto* web_contents = WebContents::FromRenderFrameHost(frame)) {
++      tab_mode = web_contents->GetShadowEdgeTabProxyMode();
++      platform_tab = network::IsShadowEdgePlatformUrl(
++          web_contents->GetLastCommittedURL());
++    }
++  }
++  if (network::ShouldShadowEdgeBypassProxy(tab_mode, platform_tab, url)) {
++    options.options |= network::mojom::kURLLoadOptionShadowEdgeBypassProxy;
++  }
++
+   content::ContentBrowserClient::WebSocketFactory factory = base::BindOnce(
+       ConnectCalledByContentBrowserClient, requested_protocols,
+       storage_access_api_status_, isolation_info_, frame_id_,
+diff --git a/content/public/browser/web_contents.cc b/content/public/browser/web_contents.cc
+index 4e528cb..8dd8b37 100644
+--- a/content/public/browser/web_contents.cc
++++ b/content/public/browser/web_contents.cc
+@@ -4,6 +4,7 @@
+ 
+ #include "content/public/browser/web_contents.h"
+ 
++#include <memory>
+ #include <utility>
+ 
+ #include "content/public/browser/child_process_host.h"
+@@ -11,6 +12,32 @@
+ 
+ namespace content {
+ 
++namespace {
++
++constexpr char kShadowEdgeTabProxyModeKey[] = "shadowedge-tab-proxy-mode";
++
++class ShadowEdgeTabProxyModeData : public base::SupportsUserData::Data {
++ public:
++  explicit ShadowEdgeTabProxyModeData(const std::string& mode) : mode(mode) {}
++  const std::string mode;
++};
++
++}  // namespace
++
++std::string WebContents::GetShadowEdgeTabProxyMode() const {
++  const auto* data = static_cast<const ShadowEdgeTabProxyModeData*>(
++      GetUserData(&kShadowEdgeTabProxyModeKey));
++  return data ? data->mode : "auto";
++}
++
++void WebContents::SetShadowEdgeTabProxyMode(const std::string& mode) {
++  if (mode != "auto" && mode != "proxy" && mode != "direct") {
++    return;
++  }
++  SetUserData(&kShadowEdgeTabProxyModeKey,
++              std::make_unique<ShadowEdgeTabProxyModeData>(mode));
++}
++
+ WebContents::CreateParams::CreateParams(BrowserContext* context,
+                                         base::Location creator_location)
+     : CreateParams(context, nullptr, creator_location) {}
+diff --git a/content/public/browser/web_contents.h b/content/public/browser/web_contents.h
+index 2935832..6ef615c 100644
+--- a/content/public/browser/web_contents.h
++++ b/content/public/browser/web_contents.h
+@@ -452,6 +452,11 @@ class WebContents : public PageNavigator, public base::SupportsUserData {
+   CONTENT_EXPORT static WebContents* FromFrameTreeNodeId(
+       FrameTreeNodeId frame_tree_node_id);
+ 
++  // ShadowEdge: per-tab routing survives cross-site navigation with the
++  // WebContents and never changes cookie/storage partitioning.
++  std::string GetShadowEdgeTabProxyMode() const;
++  void SetShadowEdgeTabProxyMode(const std::string& mode);
++
+   // Returns the WebContents associated with the given drag ID, provided the
+   // drag originated from the given BrowserContext. Returns nullptr if the drag
+   // is not found or originated from a different BrowserContext.
+diff --git a/content/public/common/content_switches.cc b/content/public/common/content_switches.cc
+index 625dda7..13f983d 100644
+--- a/content/public/common/content_switches.cc
++++ b/content/public/common/content_switches.cc
+@@ -935,6 +935,9 @@ const char kShadowEdgeLaunchToken[] = "shadowedge-launch-token";
+ // ShadowEdge JS init script as base64; consumed in Blink worker scopes.
+ const char kShadowEdgeInitScript[] = "shadowedge-init-script";
+ 
++// ShadowEdge platform domain policy as base64-encoded JSON.
++const char kShadowEdgeNetworkPolicy[] = "shadowedge-network-policy";
++
+ #if BUILDFLAG(IS_IOS)
+ // For mobile devices, tests should include a viewport meta tag to specify page
+ // dimension adjustments. Omitting the tag can lead to automatic resizing to
+diff --git a/content/public/common/content_switches.h b/content/public/common/content_switches.h
+index 5658977..b199663 100644
+--- a/content/public/common/content_switches.h
++++ b/content/public/common/content_switches.h
+@@ -106,6 +106,8 @@ CONTENT_EXPORT extern const char kShadowEdgeLaunchToken[];
+ // ShadowEdge JS init script (base64-encoded), evaluated by the kernel in
+ // ServiceWorker global scopes before the worker's own script runs.
+ CONTENT_EXPORT extern const char kShadowEdgeInitScript[];
++// Built-in platform domains as base64-encoded JSON for per-tab routing.
++CONTENT_EXPORT extern const char kShadowEdgeNetworkPolicy[];
+ CONTENT_EXPORT extern const char kEnableCaretBrowsing[];
+ CONTENT_EXPORT extern const char kEnableDisplayList2dCanvas[];
+ CONTENT_EXPORT extern const char kEnableExperimentalCookieFeatures[];
+diff --git a/services/network/network_context.cc b/services/network/network_context.cc
+index 66e2d04..4d8b3a7 100644
+--- a/services/network/network_context.cc
++++ b/services/network/network_context.cc
+@@ -1144,6 +1144,28 @@ void NetworkContext::CreateURLLoaderFactory(
+                          std::move(resource_scheduler_client));
+ }
+ 
++void NetworkContext::SetShadowEdgeTabProxyMode(
++    int32_t tab_id,
++    const std::string& mode,
++    SetShadowEdgeTabProxyModeCallback callback) {
++  if (tab_id <= 0 ||
++      (mode != "auto" && mode != "proxy" && mode != "direct")) {
++    std::move(callback).Run(false);
++    return;
++  }
++  if (mode == "auto") {
++    shadowedge_tab_proxy_modes_.erase(tab_id);
++  } else {
++    shadowedge_tab_proxy_modes_[tab_id] = mode;
++  }
++  std::move(callback).Run(true);
++}
++
++std::string NetworkContext::GetShadowEdgeTabProxyMode(int32_t tab_id) const {
++  const auto it = shadowedge_tab_proxy_modes_.find(tab_id);
++  return it == shadowedge_tab_proxy_modes_.end() ? "auto" : it->second;
++}
++
+ void NetworkContext::ResetURLLoaderFactories() {
+   // Move all factories to a temporary vector so ClearBindings() does not
+   // invalidate the iterator if the factory gets deleted.
+diff --git a/services/network/network_context.h b/services/network/network_context.h
+index ff3c2a0..06802e5 100644
+--- a/services/network/network_context.h
++++ b/services/network/network_context.h
+@@ -272,6 +272,11 @@ class COMPONENT_EXPORT(NETWORK_SERVICE) NetworkContext
+       mojo::PendingReceiver<mojom::URLLoaderFactory> receiver,
+       mojom::URLLoaderFactoryParamsPtr params) override;
+   void ResetURLLoaderFactories() override;
++  void SetShadowEdgeTabProxyMode(
++      int32_t tab_id,
++      const std::string& mode,
++      SetShadowEdgeTabProxyModeCallback callback) override;
++  std::string GetShadowEdgeTabProxyMode(int32_t tab_id) const;
+   void GetViaObliviousHttp(
+       mojom::ObliviousHttpRequestPtr request,
+       mojo::PendingRemote<mojom::ObliviousHttpClient> client) override;
+@@ -1055,6 +1060,8 @@ class COMPONENT_EXPORT(NETWORK_SERVICE) NetworkContext
+   // A count of outstanding requests per initiating process.
+   std::map<OriginatingProcessId, uint32_t> loader_count_per_process_;
+ 
++  base::flat_map<int32_t, std::string> shadowedge_tab_proxy_modes_;
++
+   static constexpr uint32_t kMaxOutstandingRequestsPerProcess = 2700;
+   uint32_t max_loaders_per_process_ = kMaxOutstandingRequestsPerProcess;
+ 
+diff --git a/services/network/prefetch_matches.cc b/services/network/prefetch_matches.cc
+index c9db583..2d9eb12 100644
+--- a/services/network/prefetch_matches.cc
++++ b/services/network/prefetch_matches.cc
+@@ -116,7 +116,9 @@ namespace {
+   DO_FIELD(keepalive_token) __VA_ARGS__                            \
+   DO_FIELD(allows_device_bound_sessions) __VA_ARGS__   \
+   DO_FIELD(permissions_policy) __VA_ARGS__   \
+-  DO_FIELD(fetch_retry_options)
++  DO_FIELD(fetch_retry_options) __VA_ARGS__                     \
++  DO_FIELD(shadowedge_tab_id) __VA_ARGS__                       \
++  DO_FIELD(shadowedge_platform_tab)
+ 
+ // clang-format on
+ 
+diff --git a/services/network/public/cpp/BUILD.gn b/services/network/public/cpp/BUILD.gn
+index 5810434..2b886f6 100644
+--- a/services/network/public/cpp/BUILD.gn
++++ b/services/network/public/cpp/BUILD.gn
+@@ -655,6 +655,8 @@ component("cpp_base") {
+     "renderer_process_id.h",
+     "resource_request.cc",
+     "resource_request.h",
++    "shadowedge_network_policy.cc",
++    "shadowedge_network_policy.h",
+     "resource_request_body.cc",
+     "resource_request_body.h",
+     "source_type_mojom_traits.cc",
+diff --git a/services/network/public/cpp/resource_request.cc b/services/network/public/cpp/resource_request.cc
+index 8a8e916..6809aac 100644
+--- a/services/network/public/cpp/resource_request.cc
++++ b/services/network/public/cpp/resource_request.cc
+@@ -390,7 +390,9 @@ bool ResourceRequest::EqualsForTesting(const ResourceRequest& request) const {
+          socket_tag == request.socket_tag &&
+          allows_device_bound_sessions == request.allows_device_bound_sessions &&
+          permissions_policy == request.permissions_policy &&
+-         fetch_retry_options == request.fetch_retry_options;
++         fetch_retry_options == request.fetch_retry_options &&
++         shadowedge_tab_id == request.shadowedge_tab_id &&
++         shadowedge_platform_tab == request.shadowedge_platform_tab;
+ }
+ 
+ bool ResourceRequest::SendsCookies() const {
+diff --git a/services/network/public/cpp/resource_request.h b/services/network/public/cpp/resource_request.h
+index 684b6e2..ca878f6 100644
+--- a/services/network/public/cpp/resource_request.h
++++ b/services/network/public/cpp/resource_request.h
+@@ -299,6 +299,11 @@ struct COMPONENT_EXPORT(NETWORK_CPP_BASE) ResourceRequest {
+   std::optional<network::PermissionsPolicy> permissions_policy;
+ 
+   std::optional<network::FetchRetryOptions> fetch_retry_options;
++
++  // Trusted browser-process navigation metadata for ShadowEdge per-tab proxy
++  // routing. URLLoaderFactory ignores these fields for renderer requests.
++  std::optional<int32_t> shadowedge_tab_id;
++  bool shadowedge_platform_tab = false;
+   // LINT.ThenChange(//services/network/prefetch_matches.cc)
+ };
+ 
+diff --git a/services/network/public/cpp/shadowedge_network_policy.cc b/services/network/public/cpp/shadowedge_network_policy.cc
+new file mode 100644
+index 0000000..c7d665f
+--- /dev/null
++++ b/services/network/public/cpp/shadowedge_network_policy.cc
+@@ -0,0 +1,119 @@
++// Copyright 2026 ShadowEdge
++
++#include "services/network/public/cpp/shadowedge_network_policy.h"
++
++#include <utility>
++
++#include "base/base64.h"
++#include "base/command_line.h"
++#include "base/json/json_reader.h"
++#include "base/no_destructor.h"
++#include "base/strings/string_util.h"
++#include "base/values.h"
++#include "net/base/ip_address.h"
++#include "net/base/url_util.h"
++
++namespace network {
++
++ShadowEdgeNetworkPolicy::ShadowEdgeNetworkPolicy() {
++  const auto* command_line = base::CommandLine::ForCurrentProcess();
++  if (!command_line->HasSwitch("shadowedge-network-policy")) {
++    return;
++  }
++  std::string decoded;
++  if (!base::Base64Decode(
++          command_line->GetSwitchValueASCII("shadowedge-network-policy"),
++          &decoded, base::Base64DecodePolicy::kForgiving)) {
++    return;
++  }
++  auto root = base::JSONReader::ReadDict(decoded, base::JSON_PARSE_RFC);
++  if (!root || root->FindInt("version") != 1) {
++    return;
++  }
++  const auto* domains = root->FindList("platformDomains");
++  if (!domains || domains->empty()) {
++    return;
++  }
++  for (const auto& value : *domains) {
++    const auto* domain = value.GetIfString();
++    if (!domain || domain->empty() || domain->size() > 253 ||
++        !base::IsStringASCII(*domain)) {
++      domains_.clear();
++      return;
++    }
++    std::string normalized = base::ToLowerASCII(*domain);
++    while (!normalized.empty() && normalized.back() == '.') {
++      normalized.pop_back();
++    }
++    if (normalized.empty() || normalized.find('/') != std::string::npos ||
++        normalized.find('@') != std::string::npos ||
++        normalized.find(':') != std::string::npos) {
++      domains_.clear();
++      return;
++    }
++    domains_.push_back(std::move(normalized));
++  }
++  valid_ = true;
++}
++
++ShadowEdgeNetworkPolicy::~ShadowEdgeNetworkPolicy() = default;
++
++bool ShadowEdgeNetworkPolicy::IsPlatformUrl(const GURL& url) const {
++  const std::string host = base::ToLowerASCII(url.host());
++  for (const std::string& domain : domains_) {
++    if (host == domain || (host.size() > domain.size() + 1 &&
++                           base::EndsWith(host, "." + domain))) {
++      return true;
++    }
++  }
++  return false;
++}
++
++const ShadowEdgeNetworkPolicy& GetShadowEdgeNetworkPolicy() {
++  static const base::NoDestructor<ShadowEdgeNetworkPolicy> policy;
++  return *policy;
++}
++
++bool IsShadowEdgePlatformUrl(const GURL& url) {
++  return GetShadowEdgeNetworkPolicy().IsPlatformUrl(url);
++}
++
++bool IsShadowEdgeLocalOrPrivateUrl(const GURL& url) {
++  const std::string host = base::ToLowerASCII(url.HostNoBracketsPiece());
++  if (host.empty()) {
++    return true;
++  }
++  net::IPAddress address;
++  if (address.AssignFromIPLiteral(host)) {
++    return !address.IsPubliclyRoutable();
++  }
++  if (net::IsLocalHostname(host)) {
++    return true;
++  }
++  constexpr std::string_view kLocalSuffixes[] = {
++      ".local", ".internal", ".intranet", ".lan", ".home", ".home.arpa"};
++  for (const auto suffix : kLocalSuffixes) {
++    if (base::EndsWith(host, suffix)) {
++      return true;
++    }
++  }
++  return false;
++}
++
++bool ShouldShadowEdgeBypassProxy(std::string_view mode,
++                                 bool platform_tab,
++                                 const GURL& url) {
++  if (IsShadowEdgeLocalOrPrivateUrl(url) || mode == "direct") {
++    return true;
++  }
++  if (mode == "proxy") {
++    return false;
++  }
++  const auto& policy = GetShadowEdgeNetworkPolicy();
++  if (!policy.valid()) {
++    return false;
++  }
++  return !platform_tab && !policy.IsPlatformUrl(url);
++}
++
++}  // namespace network
+diff --git a/services/network/public/cpp/shadowedge_network_policy.h b/services/network/public/cpp/shadowedge_network_policy.h
+new file mode 100644
+index 0000000..093ee70
+--- /dev/null
++++ b/services/network/public/cpp/shadowedge_network_policy.h
+@@ -0,0 +1,50 @@
++// Copyright 2026 ShadowEdge
++// Per-tab proxy routing shared by the browser and network service processes.
++#ifndef SERVICES_NETWORK_PUBLIC_CPP_SHADOWEDGE_NETWORK_POLICY_H_
++#define SERVICES_NETWORK_PUBLIC_CPP_SHADOWEDGE_NETWORK_POLICY_H_
++
++#include <string>
++#include <string_view>
++#include <vector>
++
++#include "base/component_export.h"
++#include "url/gurl.h"
++
++namespace network {
++
++class COMPONENT_EXPORT(NETWORK_CPP_BASE) ShadowEdgeNetworkPolicy {
++ public:
++  ShadowEdgeNetworkPolicy();
++  ~ShadowEdgeNetworkPolicy();
++
++  ShadowEdgeNetworkPolicy(const ShadowEdgeNetworkPolicy&) = delete;
++  ShadowEdgeNetworkPolicy& operator=(const ShadowEdgeNetworkPolicy&) = delete;
++
++  bool valid() const { return valid_; }
++  bool IsPlatformUrl(const GURL& url) const;
++
++ private:
++  bool valid_ = false;
++  std::vector<std::string> domains_;
++};
++
++COMPONENT_EXPORT(NETWORK_CPP_BASE)
++const ShadowEdgeNetworkPolicy& GetShadowEdgeNetworkPolicy();
++
++COMPONENT_EXPORT(NETWORK_CPP_BASE)
++bool IsShadowEdgePlatformUrl(const GURL& url);
++
++COMPONENT_EXPORT(NETWORK_CPP_BASE)
++bool IsShadowEdgeLocalOrPrivateUrl(const GURL& url);
++
++// Missing or malformed policy fails closed to the historical all-proxy route.
++// Local and private destinations always bypass the local relay to avoid relay
++// self-connections and accidental intranet traversal through an upstream.
++COMPONENT_EXPORT(NETWORK_CPP_BASE)
++bool ShouldShadowEdgeBypassProxy(std::string_view mode,
++                                 bool platform_tab,
++                                 const GURL& url);
++
++}  // namespace network
++
++#endif  // SERVICES_NETWORK_PUBLIC_CPP_SHADOWEDGE_NETWORK_POLICY_H_
+diff --git a/services/network/public/cpp/url_request_mojom_traits.cc b/services/network/public/cpp/url_request_mojom_traits.cc
+index 0ae84ef..46a3f7a 100644
+--- a/services/network/public/cpp/url_request_mojom_traits.cc
++++ b/services/network/public/cpp/url_request_mojom_traits.cc
+@@ -231,6 +231,8 @@ bool StructTraits<
+       data.client_side_content_decoding_enabled();
+   out->required_ip_address_space = data.required_ip_address_space();
+   out->allows_device_bound_sessions = data.allows_device_bound_sessions();
++  out->shadowedge_tab_id = data.shadowedge_tab_id();
++  out->shadowedge_platform_tab = data.shadowedge_platform_tab();
+   return true;
+ }
+ 
+diff --git a/services/network/public/cpp/url_request_mojom_traits.h b/services/network/public/cpp/url_request_mojom_traits.h
+index 2c6b978..d353b14 100644
+--- a/services/network/public/cpp/url_request_mojom_traits.h
++++ b/services/network/public/cpp/url_request_mojom_traits.h
+@@ -475,6 +475,14 @@ struct COMPONENT_EXPORT(NETWORK_CPP_BASE)
+       const network::ResourceRequest& request) {
+     return request.fetch_retry_options;
+   }
++  static const std::optional<int32_t>& shadowedge_tab_id(
++      const network::ResourceRequest& request) {
++    return request.shadowedge_tab_id;
++  }
++  static bool shadowedge_platform_tab(
++      const network::ResourceRequest& request) {
++    return request.shadowedge_platform_tab;
++  }
+ 
+   static bool Read(network::mojom::URLRequestDataView data,
+                    network::ResourceRequest* out);
+diff --git a/services/network/public/mojom/network_context.mojom b/services/network/public/mojom/network_context.mojom
+index 5eb7be8..40e8694 100644
+--- a/services/network/public/mojom/network_context.mojom
++++ b/services/network/public/mojom/network_context.mojom
+@@ -1012,6 +1012,14 @@ struct URLLoaderFactoryParams {
+   // will target. If absent, the default network is instead used. Represents a
+   //net::handles::NetworkHandle. See URLRequestContext::CreateRequest.
+   int64? target_network;
++
++  // ShadowEdge stable top-level FrameTreeNodeId. Zero/absent means a worker or
++  // browser-initiated factory with no unique owning tab.
++  int32? shadowedge_tab_id;
++
++  // ShadowEdge: inherit the top-level platform classification for every
++  // subresource, including third-party upload and API domains.
++  bool shadowedge_platform_tab = false;
+ };
+ 
+ struct IdAndAllowlistedPatterns {
+@@ -1067,6 +1075,10 @@ interface NetworkContext {
+   // Destroys all URLLoaderFactory bindings, which should then be regenerated.
+   ResetURLLoaderFactories();
+ 
++  // ShadowEdge: update new-request routing for one stable FrameTreeNodeId.
++  // Existing requests are never cancelled or replayed.
++  SetShadowEdgeTabProxyMode(int32 tab_id, string mode) => (bool applied);
++
+   // Uses Oblivious HTTP to indirectly perform the request. Specification at
+   // https://ietf-wg-ohai.github.io/oblivious-http/draft-ietf-ohai-ohttp.html
+   GetViaObliviousHttp(ObliviousHttpRequest request,
+diff --git a/services/network/public/mojom/url_loader_factory.mojom b/services/network/public/mojom/url_loader_factory.mojom
+index 2a57cdc..67a06d5 100644
+--- a/services/network/public/mojom/url_loader_factory.mojom
++++ b/services/network/public/mojom/url_loader_factory.mojom
+@@ -63,6 +63,10 @@ const uint32 kURLLoadOptionBlockLocalRequest = 256;
+ // be used together.
+ const uint32 kURLLoadOptionReadAndDiscardBody = 512;
+ 
++// ShadowEdge: this WebSocket handshake must bypass the environment proxy.
++// Other URL requests carry net::LOAD_BYPASS_PROXY directly instead.
++const uint32 kURLLoadOptionShadowEdgeBypassProxy = 1024;
++
+ // URLLoaderFactory is an interface for requesting URLs. It creates URLLoader
+ // instances. One URLLoader instance can load one URL.
+ interface URLLoaderFactory {
+diff --git a/services/network/public/mojom/url_request.mojom b/services/network/public/mojom/url_request.mojom
+index b3ea7e7..bf245d1 100644
+--- a/services/network/public/mojom/url_request.mojom
++++ b/services/network/public/mojom/url_request.mojom
+@@ -623,6 +623,11 @@ struct URLRequest {
+   // The policies to be used when retrying a fetch. Will only be set on fetch
+   // requests who specified its RetryOptions.
+   network.mojom.FetchRetryOptions? fetch_retry_options;
++
++  // Trusted browser-process navigation metadata for ShadowEdge per-tab proxy
++  // routing. The network service ignores these fields for renderer requests.
++  int32? shadowedge_tab_id;
++  bool shadowedge_platform_tab;
+ };
+ 
+ // URLRequestBody represents body (i.e. upload data) of a HTTP request.
+diff --git a/services/network/url_loader.cc b/services/network/url_loader.cc
+index 729337b..09f2548 100644
+--- a/services/network/url_loader.cc
++++ b/services/network/url_loader.cc
+@@ -105,6 +105,7 @@
+ #include "services/network/public/cpp/orb/orb_api.h"
+ #include "services/network/public/cpp/parsed_headers.h"
+ #include "services/network/public/cpp/resource_request.h"
++#include "services/network/public/cpp/shadowedge_network_policy.h"
+ #include "services/network/public/cpp/sri_message_signatures.h"
+ #include "services/network/public/cpp/synthetic_response_util.h"
+ #include "services/network/public/mojom/client_security_state.mojom.h"
+@@ -138,6 +139,10 @@
+ 
+ namespace network {
+ 
++std::string URLLoaderContext::GetShadowEdgeTabProxyMode(int32_t tab_id) const {
++  return "auto";
++}
++
+ namespace {
+ 
+ BASE_FEATURE(kDelayedCookieNotification, base::FEATURE_DISABLED_BY_DEFAULT);
+@@ -344,7 +349,8 @@ URLLoader::URLLoader(
+     SharedResourceChecker& shared_resource_checker,
+     std::unique_ptr<DevtoolsDurableMessageWriter> maybe_durable_message_writer,
+     mojo::ScopedDataPipeProducerHandle response_body_stream)
+-    : url_request_context_(context.GetUrlRequestContext()),
++    : context_(&context),
++      url_request_context_(context.GetUrlRequestContext()),
+       network_context_client_(context.GetNetworkContextClient()),
+       delete_callback_(std::move(delete_callback)),
+       resource_type_(request.resource_type),
+@@ -354,6 +360,17 @@ URLLoader::URLLoader(
+       dip_reporter_(context.GetDipReporter()),
+       request_id_(request_id),
+       keepalive_request_size_(keepalive_request_size),
++      // Only browser-initiated navigation requests carry trusted tab metadata.
++      // A compromised renderer must not select another tab's routing policy.
++      shadowedge_tab_id_(factory_params_->process_id.is_browser() &&
++                                 request.shadowedge_tab_id.has_value()
++                             ? request.shadowedge_tab_id
++                             : factory_params_->shadowedge_tab_id),
++      shadowedge_platform_tab_(factory_params_->process_id.is_browser() &&
++                                       request.shadowedge_tab_id.has_value()
++                                   ? request.shadowedge_platform_tab
++                                   : factory_params_->shadowedge_platform_tab),
++      shadowedge_outermost_main_frame_(request.is_outermost_main_frame),
+       keepalive_(request.keepalive),
+       client_security_state_(
+           request.trusted_params
+@@ -468,6 +485,13 @@ URLLoader::URLLoader(
+           net::handles::kInvalidNetworkHandle),
+       /*is_for_websockets=*/false, request.net_log_create_info);
+ 
++  const bool bypass_proxy = ShouldShadowEdgeBypassProxy(
++      context_->GetShadowEdgeTabProxyMode(shadowedge_tab_id_.value_or(0)),
++      shadowedge_platform_tab_, request.url);
++  url_request_->SetLoadFlags(
++      bypass_proxy ? url_request_->load_flags() | net::LOAD_BYPASS_PROXY
++                   : url_request_->load_flags() & ~net::LOAD_BYPASS_PROXY);
++
+   // If the request is to a URL that we can determine is an LNA request from
+   // just the URL, then trigger the LNA prompt. We only trigger this for request
+   // where GetAddressSpaceFromUrl() returns a value as those would also trigger
+@@ -965,6 +989,22 @@ void URLLoader::OnReceivedRedirect(net::URLRequest* url_request,
+                                    bool* defer_redirect) {
+   DCHECK(url_request == url_request_.get());
+ 
++  // Re-evaluate the destination at every redirect hop. Otherwise an initial
++  // direct request could carry LOAD_BYPASS_PROXY into a platform redirect.
++  // A top-level navigation may leave a platform site through a redirect.
++  // Subframe navigations and other subresources retain their owning tab type.
++  const bool platform_tab = request_mode_ == mojom::RequestMode::kNavigate &&
++                                    shadowedge_outermost_main_frame_
++                                ? IsShadowEdgePlatformUrl(redirect_info.new_url)
++                                : shadowedge_platform_tab_;
++  const bool bypass_proxy = ShouldShadowEdgeBypassProxy(
++      context_->GetShadowEdgeTabProxyMode(shadowedge_tab_id_.value_or(0)),
++      platform_tab, redirect_info.new_url);
++  const int routed_load_flags =
++      bypass_proxy ? url_request_->load_flags() | net::LOAD_BYPASS_PROXY
++                   : url_request_->load_flags() & ~net::LOAD_BYPASS_PROXY;
++  url_request_->SetLoadFlags(routed_load_flags);
++
+   DCHECK(!deferred_redirect_url_);
+   deferred_redirect_url_ = std::make_unique<GURL>(redirect_info.new_url);
+ 
+diff --git a/services/network/url_loader.h b/services/network/url_loader.h
+index bf23e05..1391b67 100644
+--- a/services/network/url_loader.h
++++ b/services/network/url_loader.h
+@@ -481,6 +481,7 @@ class COMPONENT_EXPORT(NETWORK_SERVICE) URLLoader
+   // message as complete.
+   void MaybeCollectDurableMessage(size_t new_data_offset, int num_bytes);
+ 
++  const raw_ptr<URLLoaderContext> context_;
+   const raw_ptr<net::URLRequestContext> url_request_context_;
+ 
+   const raw_ptr<mojom::NetworkContextClient> network_context_client_;
+@@ -499,6 +500,9 @@ class COMPONENT_EXPORT(NETWORK_SERVICE) URLLoader
+ 
+   const int32_t request_id_;
+   const int keepalive_request_size_;
++  const std::optional<int32_t> shadowedge_tab_id_;
++  const bool shadowedge_platform_tab_;
++  const bool shadowedge_outermost_main_frame_;
+   const bool keepalive_;
+   // ClientSecurityState from ResourceRequest::trusted_params, if present.
+   // Otherwise, null. Use GetClientSecurityState() to access, which falls back
+diff --git a/services/network/url_loader_context.h b/services/network/url_loader_context.h
+index bd7df86..9cec53b 100644
+--- a/services/network/url_loader_context.h
++++ b/services/network/url_loader_context.h
+@@ -5,6 +5,9 @@
+ #ifndef SERVICES_NETWORK_URL_LOADER_CONTEXT_H_
+ #define SERVICES_NETWORK_URL_LOADER_CONTEXT_H_
+ 
++#include <cstdint>
++#include <string>
++
+ #include "base/component_export.h"
+ #include "base/memory/ref_counted.h"
+ #include "base/memory/scoped_refptr.h"
+@@ -41,6 +44,7 @@ class COMPONENT_EXPORT(NETWORK_SERVICE) URLLoaderContext {
+   virtual bool ShouldRequireIsolationInfo() const = 0;
+   virtual const cors::OriginAccessList& GetOriginAccessList() const = 0;
+   virtual const mojom::URLLoaderFactoryParams& GetFactoryParams() const = 0;
++  virtual std::string GetShadowEdgeTabProxyMode(int32_t tab_id) const;
+   virtual mojom::CrossOriginEmbedderPolicyReporter* GetCoepReporter() const = 0;
+   virtual mojom::DocumentIsolationPolicyReporter* GetDipReporter() const = 0;
+   virtual mojom::NetworkContextClient* GetNetworkContextClient() const = 0;
+diff --git a/services/network/url_loader_factory.cc b/services/network/url_loader_factory.cc
+index 541b9e6..b517360 100644
+--- a/services/network/url_loader_factory.cc
++++ b/services/network/url_loader_factory.cc
+@@ -417,6 +417,11 @@ net::handles::NetworkHandle URLLoaderFactory::GetBoundNetworkForTesting()
+   return target_network;
+ }
+ 
++std::string URLLoaderFactory::GetShadowEdgeTabProxyMode(
++    int32_t tab_id) const {
++  return context_->GetShadowEdgeTabProxyMode(tab_id);
++}
++
+ mojom::DevToolsObserver* URLLoaderFactory::GetDevToolsObserver() const {
+   if (devtools_observer_) {
+     return devtools_observer_.get();
+diff --git a/services/network/url_loader_factory.h b/services/network/url_loader_factory.h
+index 233a642..65c4933 100644
+--- a/services/network/url_loader_factory.h
++++ b/services/network/url_loader_factory.h
+@@ -76,6 +76,7 @@ class URLLoaderFactory : public mojom::URLLoaderFactory,
+   bool ShouldRequireIsolationInfo() const override;
+   const cors::OriginAccessList& GetOriginAccessList() const override;
+   const mojom::URLLoaderFactoryParams& GetFactoryParams() const override;
++  std::string GetShadowEdgeTabProxyMode(int32_t tab_id) const override;
+   mojom::CrossOriginEmbedderPolicyReporter* GetCoepReporter() const override;
+   mojom::DocumentIsolationPolicyReporter* GetDipReporter() const override;
+   mojom::NetworkContextClient* GetNetworkContextClient() const override;
+diff --git a/services/network/websocket.cc b/services/network/websocket.cc
+index 09a816c..e9c2629 100644
+--- a/services/network/websocket.cc
++++ b/services/network/websocket.cc
+@@ -28,6 +28,7 @@
+ #include "build/build_config.h"
+ #include "net/base/auth.h"
+ #include "net/base/io_buffer.h"
++#include "net/base/load_flags.h"
+ #include "net/base/ip_endpoint.h"
+ #include "net/base/net_errors.h"
+ #include "net/base/network_handle.h"
+@@ -203,6 +204,10 @@ void WebSocket::WebSocketEventHandler::OnCreateURLRequest(
+   url_request->SetUserData(WebSocket::kUserDataKey,
+                            std::make_unique<UnownedPointer>(impl_));
+   impl_->net_log_source_id_ = url_request->net_log().source().id;
++  if (impl_->options_ & mojom::kURLLoadOptionShadowEdgeBypassProxy) {
++    url_request->SetLoadFlags(url_request->load_flags() |
++                              net::LOAD_BYPASS_PROXY);
++  }
+   if (impl_->throttling_profile_id_) {
+     impl_->frame_interceptor_ = std::make_unique<WebSocketInterceptor>(
+         url_request->net_log().source().id, url_request->url(),
+diff --git a/third_party/blink/public/devtools_protocol/domains/Page.pdl b/third_party/blink/public/devtools_protocol/domains/Page.pdl
+index 20b5db9..ab67851 100644
+--- a/third_party/blink/public/devtools_protocol/domains/Page.pdl
++++ b/third_party/blink/public/devtools_protocol/domains/Page.pdl
+@@ -1821,3 +1821,28 @@ domain Page
+       # The format is defined by the `AnnotatedPageContent` message in
+       # components/optimization_guide/proto/features/common_quality_data.proto
+       binary content
++
++
++  # ShadowEdge: set new-request routing for this stable top-level tab.
++  # Requires the short-lived launch authorization held by the desktop main process.
++  experimental command setShadowEdgeTabProxyMode
++    parameters
++      string authorization
++      enum mode
++        auto
++        proxy
++        direct
++    returns
++      string mode
++      integer tabId
++
++  # ShadowEdge: inspect routing and the native control without exposing it to page JS.
++  experimental command getShadowEdgeNetworkRouting
++    parameters
++      string authorization
++    returns
++      string mode
++      string route
++      boolean platformTab
++      integer tabId
++      boolean controlVisible
+diff --git a/third_party/blink/renderer/core/inspector/inspector_page_agent.cc b/third_party/blink/renderer/core/inspector/inspector_page_agent.cc
+index d10b24f..7893d07 100644
+--- a/third_party/blink/renderer/core/inspector/inspector_page_agent.cc
++++ b/third_party/blink/renderer/core/inspector/inspector_page_agent.cc
+@@ -627,6 +627,24 @@ protocol::Response InspectorPageAgent::setAdBlockingEnabled(bool enable) {
+   return protocol::Response::Success();
+ }
+ 
++protocol::Response InspectorPageAgent::setShadowEdgeTabProxyMode(
++    const String&,
++    const String&,
++    String*,
++    int*) {
++  return protocol::Response::FallThrough();
++}
++
++protocol::Response InspectorPageAgent::getShadowEdgeNetworkRouting(
++    const String&,
++    String*,
++    String*,
++    bool*,
++    int*,
++    bool*) {
++  return protocol::Response::FallThrough();
++}
++
+ protocol::Response InspectorPageAgent::reload(
+     std::optional<bool> optional_bypass_cache,
+     std::optional<String> optional_script_to_evaluate_on_load,
+diff --git a/third_party/blink/renderer/core/inspector/inspector_page_agent.h b/third_party/blink/renderer/core/inspector/inspector_page_agent.h
+index 8762ed6..ab22bb8 100644
+--- a/third_party/blink/renderer/core/inspector/inspector_page_agent.h
++++ b/third_party/blink/renderer/core/inspector/inspector_page_agent.h
+@@ -142,6 +142,18 @@ class CORE_EXPORT InspectorPageAgent final
+                             std::optional<String> loader_id) override;
+   protocol::Response stopLoading() override;
+   protocol::Response setAdBlockingEnabled(bool) override;
++  // ShadowEdge commands are handled only by the authorized browser-process
++  // PageHandler. The renderer agent must never own tab proxy policy.
++  protocol::Response setShadowEdgeTabProxyMode(const String&,
++                                               const String&,
++                                               String*,
++                                               int*) override;
++  protocol::Response getShadowEdgeNetworkRouting(const String&,
++                                                 String*,
++                                                 String*,
++                                                 bool*,
++                                                 int*,
++                                                 bool*) override;
+   protocol::Response getResourceTree(
+       std::unique_ptr<protocol::Page::FrameResourceTree>* frame_tree) override;
+   protocol::Response getFrameTree(
+diff --git a/tools/metrics/histograms/metadata/browser/enums.xml b/tools/metrics/histograms/metadata/browser/enums.xml
+index 06e5cab..210da29 100644
+--- a/tools/metrics/histograms/metadata/browser/enums.xml
++++ b/tools/metrics/histograms/metadata/browser/enums.xml
+@@ -374,6 +374,7 @@ chromium-metrics-reviews@google.com.
+   <int value="139" label="PASSWORD_SAVED_INFOBAR_DELEGATE_IOS"/>
+   <int value="140" label="CONTEXTUAL_CUE_INFOBAR_DELEGATE_IOS"/>
+   <int value="141" label="SHADOWEDGE_PROXY_STATUS_INFOBAR_DELEGATE"/>
++  <int value="142" label="SHADOWEDGE_NETWORK_ROUTING_INFOBAR_DELEGATE"/>
+ </enum>
+ 
+ <!-- LINT.ThenChange(//components/infobars/core/infobar_delegate.h:InfoBarIdentifier) -->

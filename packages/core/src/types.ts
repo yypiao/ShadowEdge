@@ -191,7 +191,7 @@ export interface BrowserProfile {
   kernelUpgradeSourceId?: Uuid;
   fingerprint: FingerprintProfile;
   proxyId?: Uuid;
-  /** 主代理无法建连时的自动备用出口；路由决策不持久化。 */
+  /** 主代理无法建连时的备用出口；可为代理库 ID 或 LOCAL_BACKUP_PROXY_ID，路由决策不持久化。 */
   backupProxyId?: Uuid;
   proxyFailover?: ProxyFailoverPolicy;
   /** 环境归属人；转让需走审计流程。 */
@@ -217,10 +217,18 @@ export interface ProxyFailoverPolicy {
   enabled: boolean;
 }
 
+/** 主备中继与 Chromium 网络错误监控共享的目标连接坐标，不包含 URL query 或请求体。 */
+export interface ProxyTunnelTarget {
+  host: string;
+  port: number;
+  scheme?: 'http' | 'https';
+}
+
 export type ProxyRouteReason =
   | 'PRIMARY_PROXY_CONNECT_FAILED'
   | 'PRIMARY_PROXY_AUTH_FAILED'
   | 'PRIMARY_TARGET_CONNECT_FAILED'
+  | 'PRIMARY_TARGET_STREAM_FAILED'
   | 'PRIMARY_TARGET_TIMEOUT'
   | 'BACKUP_PROXY_FAILED';
 
@@ -242,8 +250,20 @@ export interface ProfileProxyStatus {
   active: 'primary' | 'partial-backup' | 'backup' | 'unavailable';
   primaryProxyId?: Uuid;
   backupProxyId?: Uuid;
+  /** 备用已生效不代表出口探测成功；失败后必须披露后台重试，不能永久伪装成首次确认中。 */
+  backupExitStatus?: 'checking' | 'verified' | 'retry-scheduled';
   switchedHostCount: number;
   routes: ProxyRouteState[];
+}
+
+export interface ProfileProxyChainStatus {
+  profileId: Uuid;
+  checkedAt: IsoDateTime;
+  route: ProfileProxyStatus;
+  primary?: ProxyHealth;
+  backup?: ProxyHealth;
+  /** 仅新连接可手动切回；若要让既有连接也全部重建，则仍需重启。 */
+  restartRequired: boolean;
 }
 
 export interface IndexedDbDatabaseSnapshot {
@@ -281,6 +301,15 @@ export interface BrowserSessionStorageSnapshot {
   items: Array<{ name: string; value: string }>;
 }
 
+/**
+ * Chromium 地址栏和历史页使用的 SQLite 数据库快照。
+ * 由主进程随环境状态信封加密保存，不能在渲染进程或日志中展开。
+ */
+export interface BrowserHistorySnapshot {
+  database: string;
+  journal?: string;
+}
+
 export interface BrowserStorageState {
   cookies: Array<{
     name: string;
@@ -300,6 +329,8 @@ export interface BrowserStorageState {
   }>;
   /** v1 旧备份可缺省；按标签页保存，避免同 origin 页面互相覆盖。 */
   sessionStorage?: BrowserSessionStorageSnapshot[];
+  /** 旧环境可缺省；用于重启后恢复历史记录和地址栏自动补全。 */
+  history?: BrowserHistorySnapshot;
 }
 
 export interface ProfileBackupEnvelope {

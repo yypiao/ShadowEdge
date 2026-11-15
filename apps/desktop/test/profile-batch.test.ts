@@ -43,6 +43,7 @@ describe('批量环境生命周期', () => {
     kernel = new BrowserKernel({ drivers: [driver] });
     const crypto = new EnvelopeCrypto('44'.repeat(32));
     handlers = createHandlers({
+      ipCheckUrl: 'about:blank',
       logger: createConsoleLogger({ test: 'profile-batch' }),
       emit: () => undefined,
       profileRepo: profiles,

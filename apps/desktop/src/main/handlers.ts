@@ -16,6 +16,8 @@ import type {
 } from '@shadowedge/core';
 import {
   CURRENT_PLATFORM_POLICY_CATALOG_VERSION,
+  LOCAL_BACKUP_PROXY_ID,
+  STARTUP_IP_CHECK_URL,
   err,
   ok,
   ShadowEdgeError,
@@ -46,9 +48,11 @@ import { deleteProfileWithDirectory, managedProfilePath, removeProfileDirectory 
 import { normalizeCreateInput, normalizeUpdateInput } from './services/profile-input.js';
 import { checkPlatformRegion, findPlatformSite, listPlatformPolicyCatalog } from './services/platform-policies.js';
 import { captureStorageState, openStartupPages, restoreOrCheckpointState, restoreSessionStorage, storageStateFailure } from './services/profile-state.js';
+import { captureProfileHistory, restoreProfileHistory } from './services/profile-history.js';
 import { commitKernelUpgrade, prepareKernelUpgrade } from './services/kernel-upgrade.js';
 import { RpaRecorder } from './services/rpa-recorder.js';
 import { RpaScheduler } from './services/rpa-scheduler.js';
+import { ProxyRecoveryMonitor } from './services/proxy-recovery.js';
 
 export interface HandlerDeps {
   logger: Logger;
@@ -66,6 +70,10 @@ export interface HandlerDeps {
   selectKernelPackage?: () => Promise<string | undefined>;
   /** 测试可注入确定性内核；生产缺省创建真实 Chromium 驱动。 */
   kernel?: BrowserKernel;
+  /** 测试注入本地检查页；生产固定使用 Core 定义的出口 IP 检查地址。 */
+  ipCheckUrl?: string;
+  /** 测试注入确定性的链路探测；生产始终使用真实代理健康检查。 */
+  probeProxyHealth?: (proxyId: Uuid, forceRefresh: boolean) => Promise<ProxyHealth>;
   /** 生产环境传 userData/rpa；测试缺省使用仓库已忽略的 data/rpa。 */
   rpaArtifactsDir?: string;
   /** 所有浏览器目录的唯一托管根；生产传 userData/profiles。 */
@@ -76,6 +84,8 @@ export interface HandlerDeps {
   readProfileBackup?: () => Promise<string | undefined>;
   /** 生产环境接管定时器生命周期；单元测试可手动 tick，避免后台访问已关闭数据库。 */
   onRpaScheduler?: (scheduler: RpaScheduler) => void;
+  /** 生产接管主代理恢复探测的定时器；它不拥有浏览器路由。 */
+  onProxyRecovery?: (monitor: ProxyRecoveryMonitor) => void;
 }
 
 /** 主进程 IPC 处理器集合。类型与 IpcApi 严格对齐，新增通道会立即产生编译错误。 */
@@ -128,6 +138,7 @@ export function createDesktopKernel(
             password?: string;
           }
         | undefined;
+      let fallbackUpstream: typeof upstream;
       if (credential.upstreamId) {
         const upstreamCred = deps.proxyRepo.get(credential.upstreamId);
         if (!upstreamCred)
@@ -143,7 +154,7 @@ export function createDesktopKernel(
           password: deps.proxyRepo.reveal(upstreamCred.id),
         };
       }
-      upstream ??= resolveLocalUpstream();
+      if (!upstream) fallbackUpstream = resolveLocalUpstream();
       return {
         protocol: credential.protocol === 'socks5' ? ('socks5' as const) : ('http' as const),
         host: credential.host,
@@ -151,6 +162,7 @@ export function createDesktopKernel(
         username: credential.username,
         password,
         upstream,
+        fallbackUpstream,
       };
     },
   });
@@ -161,6 +173,13 @@ export function createHandlers(deps: HandlerDeps): Handlers {
   const proxyManager = new ProxyManager();
   const profilesDir = resolve(deps.profilesDir ?? join(process.cwd(), 'data', 'profiles'));
   const artifactsRoot = resolve(deps.rpaArtifactsDir ?? join(process.cwd(), 'data', 'rpa'));
+  const proxyRecovery = new ProxyRecoveryMonitor({
+    checkPrimary: (proxyId) => getProxyHealth(proxyId, true),
+    emitHealth: (health) => deps.emit('proxy:health', health),
+    isActive: (profileId) => kernel.isActive(profileId),
+  });
+  kernel.subscribeProxyStatus((status) => proxyRecovery.update(status));
+  deps.onProxyRecovery?.(proxyRecovery);
   const rpaRecorder = new RpaRecorder(kernel);
   const rpaEngine = new RpaEngine({
     resolveContext: (profileId) => kernel.getAutomationContext(profileId),
@@ -209,7 +228,7 @@ export function createHandlers(deps: HandlerDeps): Handlers {
   const healthCache = new ProxyHealthCache(HEALTH_CACHE_TTL_MS);
 
   const resolveUpstream = (upstreamId: Uuid | undefined) => {
-    if (!upstreamId) return resolveLocalUpstream();
+    if (!upstreamId) return undefined;
     const upstreamCred = deps.proxyRepo.get(upstreamId);
     if (!upstreamCred)
       throw new ShadowEdgeError('E_PROXY_NOT_FOUND', `上游代理 ${upstreamId} 不存在`);
@@ -223,12 +242,25 @@ export function createHandlers(deps: HandlerDeps): Handlers {
   };
 
   const getProxyHealth = async (proxyId: Uuid, forceRefresh = false) => {
+    if (deps.probeProxyHealth) return deps.probeProxyHealth(proxyId, forceRefresh);
+    if (proxyId === LOCAL_BACKUP_PROXY_ID) {
+      const local = resolveLocalUpstream();
+      const credential: ProxyCredential = {
+        id: LOCAL_BACKUP_PROXY_ID, orgId: 'local', label: '本地代理',
+        protocol: local.protocol, host: local.host, port: local.port, username: local.username, tags: [],
+      };
+      // 本地代理本身就是出口，不能再叠加默认本地中转形成自链。
+      return healthCache.get(proxyId, () => proxyManager.check(credential, local.password), forceRefresh);
+    }
     const credential = deps.proxyRepo.get(proxyId);
     if (!credential) throw new ShadowEdgeError('E_PROXY_NOT_FOUND', `代理 ${proxyId} 不存在`);
     return healthCache.get(proxyId, () => proxyManager.check(
       credential,
       deps.proxyRepo.reveal(proxyId),
-      { upstream: resolveUpstream(credential.upstreamId) },
+      {
+        upstream: resolveUpstream(credential.upstreamId),
+        fallbackUpstream: credential.upstreamId ? undefined : resolveLocalUpstream(),
+      },
     ), forceRefresh);
   };
 
@@ -236,9 +268,19 @@ export function createHandlers(deps: HandlerDeps): Handlers {
   const geoFollowOverrides = async (
     proxyId: Uuid | undefined,
     overrides: Partial<FingerprintProfile> | undefined,
+    timeoutMs?: number,
   ) => {
     if (!proxyId) return overrides;
-    const health = await getProxyHealth(proxyId);
+    let timer: NodeJS.Timeout | undefined;
+    const request = getProxyHealth(proxyId);
+    const health = await (timeoutMs === undefined ? request : Promise.race([
+      request,
+      new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(() => reject(new ShadowEdgeError(
+          'E_PROXY_UNREACHABLE', '编辑时地理探测超时，配置已保存，启动前将完整复检', { retryable: true },
+        )), timeoutMs);
+      }),
+    ])).finally(() => clearTimeout(timer));
     if (!health.geo) return overrides;
     return { ...deriveGeoOverrides(health.geo), ...overrides };
   };
@@ -254,7 +296,7 @@ export function createHandlers(deps: HandlerDeps): Handlers {
   };
 
   const validateProxy = (input: ProxyCredential): void => {
-    if (!input.id || !input.label.trim() || input.label.length > 120 ||
+    if (!input.id || input.id === LOCAL_BACKUP_PROXY_ID || !input.label.trim() || input.label.length > 120 ||
       !input.host.trim() || /\s/.test(input.host) || !Number.isInteger(input.port) ||
       input.port < 1 || input.port > 65535 || (input.protocol !== 'http' && input.protocol !== 'socks5')) {
       throw new ShadowEdgeError('E_PROXY_INVALID', '代理名称、协议、主机或端口无效');
@@ -337,7 +379,7 @@ export function createHandlers(deps: HandlerDeps): Handlers {
       const input = normalizeCreateInput(rawInput);
       requireGroup(input.groupId);
       if (input.proxyId) requireProfileProxy(input.proxyId);
-      if (input.backupProxyId) requireProfileProxy(input.backupProxyId);
+      if (input.backupProxyId && input.backupProxyId !== LOCAL_BACKUP_PROXY_ID) requireProfileProxy(input.backupProxyId);
       if (input.backupProxyId && !input.proxyId) {
         throw new ShadowEdgeError('E_PROFILE_INVALID', '配置备用代理前必须先选择主代理');
       }
@@ -401,10 +443,23 @@ export function createHandlers(deps: HandlerDeps): Handlers {
       const normalized = normalizeUpdateInput(patch);
       requireGroup(normalized.groupId);
       if (normalized.proxyId) requireProfileProxy(normalized.proxyId);
-      if (normalized.backupProxyId) requireProfileProxy(normalized.backupProxyId);
+      if (normalized.backupProxyId && normalized.backupProxyId !== LOCAL_BACKUP_PROXY_ID) requireProfileProxy(normalized.backupProxyId);
+      let fingerprint = profile.fingerprint;
+      if (!profile.lastUsedAt && normalized.proxyId) {
+        try {
+          fingerprint = {
+            ...profile.fingerprint,
+            ...await geoFollowOverrides(normalized.proxyId, undefined, 3000),
+          };
+        } catch (error) {
+          // 配置允许离线保存；启动闸门仍会强制验证代理，不能把编辑变成 96 秒网络等待。
+          if (!(error instanceof ShadowEdgeError) || error.code !== 'E_PROXY_UNREACHABLE') throw error;
+        }
+      }
       const updated: BrowserProfile = {
         ...profile,
         ...normalized,
+        fingerprint,
         // 普通编辑会脱离一键站点策略；需要区域约束时通过 switchSite 明确重选。
         platformSiteId: normalized.platformTag !== undefined || normalized.startupUrls !== undefined
           ? undefined
@@ -517,6 +572,59 @@ export function createHandlers(deps: HandlerDeps): Handlers {
       };
     },
 
+    'profile:checkProxyChain': async (profileId) => {
+      const profile = requireProfile(profileId);
+      const route = await handlers['profile:getProxyStatus'](profileId);
+      const inspect = async (proxyId: Uuid): Promise<ProxyHealth> => {
+        try {
+          const health = await getProxyHealth(proxyId, true);
+          deps.emit('proxy:health', health);
+          return health;
+        } catch (error) {
+          const health: ProxyHealth = {
+            proxyId,
+            checkedAt: new Date().toISOString(),
+            reachable: false,
+            error: error instanceof Error ? error.message : String(error),
+          };
+          deps.emit('proxy:health', health);
+          return health;
+        }
+      };
+      // 主备串行强制实时检查，避免慢出口与并发外站请求互相抢占超时预算。
+      const primary = profile.proxyId ? await inspect(profile.proxyId) : undefined;
+      const backup = profile.backupProxyId ? await inspect(profile.backupProxyId) : undefined;
+      return {
+        profileId,
+        checkedAt: new Date().toISOString(),
+        route,
+        primary,
+        backup,
+        restartRequired: kernel.isActive(profileId) && route.active !== 'primary',
+      };
+    },
+
+    'profile:restorePrimaryProxy': async (profileId) => {
+      const profile = requireProfile(profileId);
+      if (!kernel.isActive(profileId)) {
+        throw new ShadowEdgeError('E_PROFILE_NOT_RUNNING', '环境未在运行，无需切回代理');
+      }
+      if (!profile.proxyId) {
+        throw new ShadowEdgeError('E_PROFILE_INVALID', '环境未配置主代理');
+      }
+      // 每次点击都绕过健康缓存；后台“已恢复”事件只用于展示，不能代替本次操作确认。
+      const health = await getProxyHealth(profile.proxyId, true);
+      deps.emit('proxy:health', health);
+      if (!health.reachable) {
+        throw new ShadowEdgeError('E_PROXY_UNREACHABLE', '主代理完整链路仍不可用，已保持当前路由', {
+          retryable: true,
+        });
+      }
+      const restored = kernel.restorePrimaryProxy(profileId);
+      deps.audit.record('profile:restorePrimaryProxy', 'profile', profileId);
+      return restored;
+    },
+
     'profile:launch': async (options) => {
       const profile = requireProfile(options.profileId);
       if (kernel.isActive(profile.id)) {
@@ -532,8 +640,17 @@ export function createHandlers(deps: HandlerDeps): Handlers {
       deps.profileRepo.save({ ...profile, status: 'launching' });
       deps.emit('profile:status', { profileId: profile.id, status: 'launching' });
       const hadExistingDirectory = existsSync(managedProfilePath(profilesDir, profile.id));
+      let restoredHistoryDirectory = false;
+      let launchCompleted = false;
       try {
+        const pendingState = deps.storageStateRepo.reveal(profile.id);
+        // History 必须在 Chromium 创建锁文件前恢复；已有目录则优先保留崩溃前的更新状态。
+        if (!hadExistingDirectory) {
+          await restoreProfileHistory(managedProfilePath(profilesDir, profile.id), pendingState?.history);
+          restoredHistoryDirectory = pendingState?.history !== undefined;
+        }
         const result = await kernel.launch(profile, options);
+        launchCompleted = true;
         // 同步检查避免在 await 间隙浏览器退出后，又被这里写回 running。
         if (!kernel.isActive(profile.id)) {
           throw new ShadowEdgeError('E_KERNEL_LAUNCH_FAILED', '浏览器在启动完成后立即退出', {
@@ -542,7 +659,6 @@ export function createHandlers(deps: HandlerDeps): Handlers {
         }
         if (kernel.supportsAutomationContext(profile.id)) {
           try {
-            const pendingState = deps.storageStateRepo.reveal(profile.id);
             await restoreOrCheckpointState(
               kernel,
               profile.id,
@@ -550,9 +666,25 @@ export function createHandlers(deps: HandlerDeps): Handlers {
               pendingState,
               (state) => deps.storageStateRepo.save(profile.id, state),
             );
+            const ipCheckUrl = deps.ipCheckUrl ?? STARTUP_IP_CHECK_URL;
             const startupFailures = await openStartupPages(
               kernel.getAutomationContext(profile.id),
-              profile.startupUrls,
+              [ipCheckUrl, ...profile.startupUrls.filter((url) => url !== ipCheckUrl)],
+              {
+                forceInitialNavigation: true,
+                beforeNavigate: async (page, url, index) => {
+                  if (index !== 0 || url !== ipCheckUrl || !profile.proxyId) return;
+                  try {
+                    // IP 首页检查的是环境出口，不适用普通站默认直连。
+                    await kernel.setTabProxyMode(profile.id, page, 'proxy');
+                  } catch (error) {
+                    // 旧内核/Patchright 已是全环境代理，无需伪装支持逐 Tab。
+                    if (error instanceof ShadowEdgeError
+                        && error.code === 'E_KERNEL_CAPABILITY_UNSUPPORTED') return;
+                    throw error;
+                  }
+                },
+              },
             );
             if (pendingState && !hadExistingDirectory) {
               await restoreSessionStorage(kernel.getAutomationContext(profile.id), pendingState);
@@ -586,6 +718,10 @@ export function createHandlers(deps: HandlerDeps): Handlers {
         if (!kernel.isActive(profile.id)) {
           deps.profileRepo.save({ ...profile, status: 'idle' });
           deps.emit('profile:status', { profileId: profile.id, status: 'idle' });
+          if (restoredHistoryDirectory && !launchCompleted) {
+            // 本次只 materialize 了待恢复快照，启动未成功；回滚目录，下次仍按完整快照恢复。
+            removeProfileDirectory(profilesDir, profile);
+          }
         }
         deps.audit.record('profile:launch-failed', 'profile', profile.id);
         throw error;
@@ -610,7 +746,8 @@ export function createHandlers(deps: HandlerDeps): Handlers {
         });
         if (captured) {
           try {
-            deps.storageStateRepo.save(id, captured);
+            const history = await captureProfileHistory(managedProfilePath(profilesDir, id));
+            deps.storageStateRepo.save(id, history ? { ...captured, history } : captured);
             removeProfileDirectory(profilesDir, profile);
           } catch (error) {
             throw storageStateFailure('加密快照保存或原目录清理失败，请检查磁盘后重试', error);
@@ -621,6 +758,7 @@ export function createHandlers(deps: HandlerDeps): Handlers {
         deps.sessions.end(id);
         deps.audit.record('profile:close', 'profile', id);
         deps.emit('profile:status', { profileId: id, status: 'idle' });
+        proxyRecovery.stopProfile(id);
       }
     },
 

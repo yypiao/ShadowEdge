@@ -66,6 +66,7 @@ describe.skipIf(!SMOKE)('T40 真实代理与目标站点验收', () => {
     const runtime = new KernelRuntimeService(join(dir, 'config'), {});
     runtime.configure({ executablePath, fallbackPolicy: 'require-chromium-cdp' });
     const handlers = createHandlers({
+      ipCheckUrl: 'about:blank',
       logger: createConsoleLogger({ test: 'platform-site-smoke' }),
       emit: () => undefined,
       profileRepo: new ProfileRepository(handle),

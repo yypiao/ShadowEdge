@@ -1,6 +1,6 @@
 import type { ProxyCredential, ProxyHealth } from '@shadowedge/core';
 import { ShadowEdgeError } from '@shadowedge/core';
-import { httpGetOverSocket, openTunnel, type TunnelTarget, type UpstreamHop } from './tunnel.js';
+import { createTunnelConnector, httpGetOverSocket, type TunnelTarget, type UpstreamHop } from './tunnel.js';
 import { inspectIpBlacklist } from './risk.js';
 
 /**
@@ -10,8 +10,10 @@ import { inspectIpBlacklist } from './risk.js';
 
 export interface HealthCheckOptions {
   timeoutMs?: number;
-  /** 第一跳上游（如本地翻墙代理），用于双跳链路。 */
+  /** 显式固定第一跳上游，用于历史双跳链路。 */
   upstream?: UpstreamHop;
+  /** 仅在直连代理 TCP 建连失败时使用的自动本地链路。 */
+  fallbackUpstream?: UpstreamHop;
   /** 测试注入点：替换隧道请求实现，单测用。 */
   fetchJson?: (credential: ProxyCredential, password: string | undefined, target: Endpoint) => Promise<{ status: number; body: string }>;
   /** 测试注入风险来源；生产逐个查询 DNSBL，失败来源只标记 unknown。 */
@@ -44,6 +46,19 @@ interface IpApiGeo {
   lon?: number;
 }
 
+interface IpWhoGeo {
+  success?: boolean;
+  ip?: string;
+  country?: string;
+  country_code?: string;
+  region?: string;
+  city?: string;
+  timezone?: { id?: string };
+  connection?: { asn?: number; org?: string };
+  latitude?: number;
+  longitude?: number;
+}
+
 const ENDPOINTS: Endpoint[] = [
   {
     // 地理 + 风险画像一体（免费版仅 http）
@@ -74,6 +89,30 @@ const ENDPOINTS: Endpoint[] = [
     },
   },
   {
+    // HTTPS 地理回退：ip-api 免费版被部分出口拦截时，不能退化成“有 IP 无地区”。
+    host: 'ipwho.is',
+    port: 443,
+    tls: true,
+    path: '/',
+    parse: (body) => {
+      const data = JSON.parse(body) as IpWhoGeo;
+      if (data.success !== true) return {};
+      return {
+        exitIp: data.ip,
+        geo: {
+          country: data.country ?? '',
+          countryCode: data.country_code,
+          region: data.region,
+          city: data.city,
+          timezone: data.timezone?.id,
+          asn: data.connection?.asn ? `AS${data.connection.asn} ${data.connection.org ?? ''}`.trim() : undefined,
+          latitude: data.latitude,
+          longitude: data.longitude,
+        },
+      };
+    },
+  },
+  {
     host: 'httpbin.org',
     port: 443,
     tls: true,
@@ -93,17 +132,12 @@ const ENDPOINTS: Endpoint[] = [
 ];
 
 async function defaultFetchJson(
-  credential: ProxyCredential,
-  password: string | undefined,
   endpoint: Endpoint,
   timeoutMs: number,
-  upstream?: UpstreamHop,
+  connector: ReturnType<typeof createTunnelConnector>,
 ): Promise<{ status: number; body: string }> {
-  // 隧道层只区分 TCP 上的两种握手；https/ssh/wireguard 暂按 http 语义处理（落地时单独实现）
-  const protocol: 'http' | 'socks5' = credential.protocol === 'socks5' ? 'socks5' : 'http';
-  const proxy = { host: credential.host, port: credential.port, protocol, username: credential.username, password };
   const target: TunnelTarget = { host: endpoint.host, port: endpoint.port };
-  const socket = await openTunnel(proxy, target, { timeoutMs, upstream });
+  const socket = await connector(target);
   return httpGetOverSocket(socket, { ...target, tls: endpoint.tls }, endpoint.path, {}, timeoutMs);
 }
 
@@ -115,6 +149,10 @@ export async function checkProxyHealth(
   const timeoutMs = options.timeoutMs ?? 12000;
   const started = Date.now();
   const errors: string[] = [];
+  const protocol: 'http' | 'socks5' = credential.protocol === 'socks5' ? 'socks5' : 'http';
+  const connector = createTunnelConnector({
+    host: credential.host, port: credential.port, protocol, username: credential.username, password,
+  }, { timeoutMs, upstream: options.upstream, fallbackUpstream: options.fallbackUpstream });
 
   for (const endpoint of ENDPOINTS) {
     // 住宅代理晚高峰抖动明显（T3 实测 t2 曾整组超时、数秒后恢复），每端点重试一次再回退
@@ -122,7 +160,7 @@ export async function checkProxyHealth(
       try {
         const fetcher = options.fetchJson
           ? (ep: Endpoint) => options.fetchJson!(credential, password, ep)
-        : (ep: Endpoint) => defaultFetchJson(credential, password, ep, timeoutMs, options.upstream);
+        : (ep: Endpoint) => defaultFetchJson(ep, timeoutMs, connector);
         const { status, body } = await fetcher(endpoint);
         if (status < 200 || status >= 300) throw new Error(`HTTP ${status}`);
         const parsed = endpoint.parse(body);

@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { BrowserProfile, ProfileBackupEnvelope } from '@shadowedge/core';
 import {
   CURRENT_PLATFORM_POLICY_CATALOG_VERSION,
+  LOCAL_BACKUP_PROXY_ID,
   LEGACY_PLATFORM_POLICY_CATALOG_VERSION,
 } from '@shadowedge/core';
 import { deriveKek, EnvelopeCrypto } from '@shadowedge/crypto';
@@ -182,6 +183,14 @@ describe('环境备份加密与导入', () => {
     expect(result.profile.proxyFailover).toEqual({ enabled: true });
     expect(proxies.reveal(result.profile.backupProxyId!)).toBe('backup-secret');
     expect(states.reveal(result.profile.id)?.origins[0]?.localStorage[0]?.value).toBe('local-secret');
+  });
+
+  it('内置本地备用代理解密导入后保留，不重映射成凭据', () => {
+    const local = backupWithProfile({ backupProxyId: LOCAL_BACKUP_PROXY_ID });
+    const result = importProfileBackup(deps(), { contents: local, passphrase: PASSPHRASE });
+    expect(result.profile.backupProxyId).toBe(LOCAL_BACKUP_PROXY_ID);
+    expect(proxies.get(LOCAL_BACKUP_PROXY_ID)).toBeUndefined();
+    expect(result.profile.proxyFailover).toEqual({ enabled: true });
   });
 
   it('拒绝主备相同或引用缺失备用代理的备份', () => {

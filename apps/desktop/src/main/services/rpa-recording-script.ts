@@ -1,6 +1,7 @@
 export interface RecordingScriptOptions {
   bindingName: string;
   cleanupKey: string;
+  flushKey: string;
   frameTokenKey: string;
 }
 
@@ -67,16 +68,21 @@ export function recordingScript(options: RecordingScriptOptions): void {
     document.documentElement?.setAttribute(options.frameTokenKey, frameToken);
   };
   document.addEventListener('DOMContentLoaded', publishFrameToken, { once: true });
+  const pendingDeliveries = new Set<Promise<unknown>>();
+  let eventSequence = 0;
   const emit = (payload: Record<string, unknown>): void => {
     publishFrameToken();
     // exposeFunction 与业务 init script 的执行顺序不应影响录制，事件发生时再解析绑定。
     const binding: unknown = Reflect.get(window, options.bindingName);
     if (typeof binding === 'function') {
-      void binding({
+      const delivery = Promise.resolve(binding({
         ...payload,
+        eventId: `${frameToken}:${++eventSequence}`,
         frameToken,
         topFrame: window === window.top,
-      });
+      }));
+      pendingDeliveries.add(delivery);
+      void delivery.catch(() => undefined).finally(() => pendingDeliveries.delete(delivery));
     }
   };
   // addInitScript 只序列化本函数，不携带模块闭包；事件处理器必须使用这份内部实现。
@@ -267,6 +273,9 @@ export function recordingScript(options: RecordingScriptOptions): void {
   window.addEventListener('focus', onActivate);
   // 对测试和人工操作均表示全部监听器已安装，而不是仅开始执行注入函数。
   publishFrameToken();
+  Reflect.set(window, options.flushKey, async () => {
+    while (pendingDeliveries.size > 0) await Promise.all([...pendingDeliveries]);
+  });
   Reflect.set(window, options.cleanupKey, () => {
     observer.disconnect();
     clearInterval(shadowScanInterval);
@@ -279,6 +288,7 @@ export function recordingScript(options: RecordingScriptOptions): void {
     document.removeEventListener('DOMContentLoaded', publishFrameToken);
     window.removeEventListener('focus', onActivate);
     document.documentElement?.removeAttribute(options.frameTokenKey);
+    Reflect.deleteProperty(window, options.flushKey);
     Reflect.deleteProperty(window, options.cleanupKey);
   });
 }

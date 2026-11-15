@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync } from 'node:fs';
-import { chromium, type BrowserContext } from 'patchright';
-import { createConsoleLogger, ShadowEdgeError } from '@shadowedge/core';
-import type { BrowserProfile } from '@shadowedge/core';
+import { chromium, type BrowserContext, type CDPSession, type Page } from 'patchright';
+import { createConsoleLogger, encodeShadowEdgeNetworkPolicy, ShadowEdgeError } from '@shadowedge/core';
+import type { BrowserProfile, ProfileProxyStatus, TabNetworkRouting, TabProxyMode } from '@shadowedge/core';
 import {
   buildLaunchConfig,
   findFreePort,
@@ -21,6 +21,132 @@ export interface ChromiumCdpDriverOptions {
 }
 
 const log = createConsoleLogger({ driver: 'chromium-cdp' });
+
+type NativeProxyRoute = 'primary' | 'backup' | 'partial-backup' | 'failed';
+
+interface ShadowEdgeProxyStatusSession {
+  send(
+    method: 'Browser.setShadowEdgeProxyStatus',
+    params: {
+      authorization: string;
+      active: NativeProxyRoute;
+      exitIp?: string;
+      backupExitStatus?: ProfileProxyStatus['backupExitStatus'];
+    },
+  ): Promise<{ shown: boolean }>;
+  send(
+    method: 'Browser.getShadowEdgeProxyStatus',
+    params: { authorization: string },
+  ): Promise<{ visibleCount: number; message: string }>;
+}
+
+interface ShadowEdgeNetworkRoutingSession {
+  send(
+    method: 'Page.setShadowEdgeTabProxyMode',
+    params: { authorization: string; mode: TabProxyMode },
+  ): Promise<{ mode: TabProxyMode; tabId: number }>;
+  send(
+    method: 'Page.getShadowEdgeNetworkRouting',
+    params: { authorization: string },
+  ): Promise<TabNetworkRouting>;
+}
+
+export interface NativeTabNetworkRouter {
+  set(mode: TabProxyMode): Promise<TabNetworkRouting>;
+  inspect(): Promise<TabNetworkRouting>;
+  close(): Promise<void>;
+}
+
+/** 页面 CDP 会话只由主进程持有；启动令牌不会进入页面或渲染进程。 */
+export async function createNativeTabNetworkRouter(
+  page: Page,
+  authorization: string,
+): Promise<NativeTabNetworkRouter> {
+  const session = await page.context().newCDPSession(page);
+  // SAFETY: 与代理状态会话相同，只交叉扩展自研 Page 域方法，不经过 any。
+  const nativeSession = session as CDPSession & ShadowEdgeNetworkRoutingSession;
+  let closed = false;
+  let queue = Promise.resolve();
+  const run = <T>(operation: () => Promise<T>): Promise<T> => {
+    const task = queue.then(async () => {
+      if (closed) throw new ShadowEdgeError(
+        'E_KERNEL_CAPABILITY_UNSUPPORTED', '逐 Tab 网络路由会话已关闭',
+      );
+      return operation();
+    });
+    queue = task.then(() => undefined, () => undefined);
+    return task;
+  };
+  return {
+    set: (mode) => run(async () => {
+      await nativeSession.send('Page.setShadowEdgeTabProxyMode', { authorization, mode });
+      return nativeSession.send('Page.getShadowEdgeNetworkRouting', { authorization });
+    }),
+    inspect: () => run(() => nativeSession.send(
+      'Page.getShadowEdgeNetworkRouting', { authorization },
+    )),
+    close: async () => {
+      if (closed) return;
+      closed = true;
+      await queue.catch(() => undefined);
+      await session.detach().catch(() => undefined);
+    },
+  };
+}
+
+interface NativeProxyStatusUpdater {
+  update(status: ProfileProxyStatus): Promise<boolean>;
+  inspect(): Promise<{ visibleCount: number; message: string }>;
+  close(): Promise<void>;
+}
+
+/** 独立接缝便于契约测试；业务页面永远接触不到 Browser 域 CDP 会话。 */
+export async function createNativeProxyStatusUpdater(
+  context: BrowserContext,
+  authorization: string,
+): Promise<NativeProxyStatusUpdater | undefined> {
+  const browser = context.browser();
+  if (!browser) return undefined;
+  const session = await browser.newBrowserCDPSession();
+  // SAFETY: Patchright 的协议类型只覆盖上游 CDP；此处仅扩展自研内核已实现的单一方法，
+  // 保留 CDPSession 其余类型与运行时对象，不经过 any 或双重断言。
+  const nativeSession = session as CDPSession & ShadowEdgeProxyStatusSession;
+  let closed = false;
+  let queue = Promise.resolve();
+  const update = (status: ProfileProxyStatus): Promise<boolean> => {
+    const task = queue.then(async () => {
+      if (closed) return false;
+      const active: NativeProxyRoute = status.active === 'unavailable' ? 'failed' : status.active;
+      const result = await nativeSession.send('Browser.setShadowEdgeProxyStatus', {
+        authorization,
+        active,
+        exitIp: status.routes.find((route) => route.active === 'backup' && route.backupExitIp)?.backupExitIp,
+        backupExitStatus: status.backupExitStatus,
+      });
+      return result.shown;
+    });
+    queue = task.then(() => undefined, () => undefined);
+    return task;
+  };
+  const inspect = (): Promise<{ visibleCount: number; message: string }> => {
+    const task = queue.then(async () => {
+      if (closed) return { visibleCount: 0, message: '' };
+      return nativeSession.send('Browser.getShadowEdgeProxyStatus', { authorization });
+    });
+    queue = task.then(() => undefined, () => undefined);
+    return task;
+  };
+  return {
+    update,
+    inspect,
+    close: async () => {
+      if (closed) return;
+      closed = true;
+      await queue.catch(() => undefined);
+      await session.detach().catch(() => undefined);
+    },
+  };
+}
 
 function redactLaunchError(error: Error): string {
   return error.message.replace(
@@ -90,9 +216,12 @@ export class ChromiumCdpDriver implements KernelDriver {
     try {
       context = await chromium.launchPersistentContext(userDataDir, {
         ...contextOptions,
+        // Patchright 默认禁用全部 InfoBar；自研内核必须保留浏览器进程原生代理提示。
+        ignoreDefaultArgs: ['--disable-infobars'],
         args: [
           ...contextOptions.args,
           `--shadowedge-fingerprint=${encodeFingerprintPortrait(spec)}`,
+          `--shadowedge-network-policy=${encodeShadowEdgeNetworkPolicy()}`,
           `--shadowedge-launch-token=${authorization.token}`,
           // 全 Worker 作用域的注入载体（0003/0008 在 Worker 自身脚本前求值）。
           `--shadowedge-init-script=${Buffer.from(injectionScript, 'utf8').toString('base64')}`,
@@ -112,6 +241,40 @@ export class ChromiumCdpDriver implements KernelDriver {
       return this.launchFallback(spec, `kernel launch failed: ${reason}`);
     }
     await context.addInitScript({ content: injectionScript });
+    const nativeProxyStatus = await createNativeProxyStatusUpdater(context, authorization.token)
+      .catch(() => undefined);
+    const routers = new Map<Page, NativeTabNetworkRouter>();
+    const routerFor = async (page: Page): Promise<NativeTabNetworkRouter> => {
+      const existing = routers.get(page);
+      if (existing) return existing;
+      const router = await createNativeTabNetworkRouter(page, authorization.token);
+      routers.set(page, router);
+      return router;
+    };
+    const showNativeRouting = async (page: Page): Promise<void> => {
+      await (await routerFor(page)).inspect();
+    };
+    // 原生全局 InfoBar 会覆盖后续新 Tab；这里注册事件并确保启动页立即显示。
+    const onPage = (page: Page): void => {
+      void showNativeRouting(page).catch(() => undefined);
+    };
+    context.on('page', onPage);
+    await Promise.all(context.pages().map((page) => showNativeRouting(page).catch(() => undefined)));
+    const routingError = (error: unknown): ShadowEdgeError => {
+      if (error instanceof ShadowEdgeError) return error;
+      const message = error instanceof Error ? error.message : String(error);
+      if (/wasn't found|method not found|unknown method|not supported/i.test(message)) {
+        return new ShadowEdgeError(
+          'E_KERNEL_CAPABILITY_UNSUPPORTED',
+          '当前内核不支持逐 Tab 网络路由；请升级自研内核，原全环境代理策略保持不变',
+          { cause: error },
+        );
+      }
+      return new ShadowEdgeError(
+        'E_KERNEL_NETWORK_ROUTING_FAILED', '逐 Tab 网络路由控制失败，请重试',
+        { cause: error, retryable: true },
+      );
+    };
 
     return {
       profileId: spec.profile.id,
@@ -121,7 +284,26 @@ export class ChromiumCdpDriver implements KernelDriver {
       kernelUsed: this.name,
       onExit: (listener) => context.on('close', listener),
       getContext: () => context,
+      updateNativeProxyStatus: nativeProxyStatus?.update,
+      inspectNativeProxyStatus: nativeProxyStatus?.inspect,
+      setTabProxyMode: async (page, mode) => {
+        try {
+          return await (await routerFor(page)).set(mode);
+        } catch (error) {
+          throw routingError(error);
+        }
+      },
+      inspectTabNetworkRouting: async (page) => {
+        try {
+          return await (await routerFor(page)).inspect();
+        } catch (error) {
+          throw routingError(error);
+        }
+      },
       close: async () => {
+        context.off('page', onPage);
+        await Promise.all([...routers.values()].map((router) => router.close()));
+        await nativeProxyStatus?.close();
         await context.close().catch(() => undefined);
       },
     };

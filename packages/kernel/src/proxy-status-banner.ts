@@ -4,9 +4,11 @@ import type { BrowserContext, Page } from 'patchright';
 const BANNER_KEY = '__shadowedgeProxyStatusRender__';
 const BANNER_QUERY_KEY = '__shadowedgeProxyStatusQuery__';
 
-function message(status: ProfileProxyStatus): string {
+export function proxyStatusMessage(status: ProfileProxyStatus): string {
   const route = status.routes.find((item) => item.active === 'backup' && item.backupExitIp);
-  const ip = route?.backupExitIp ? ` · 备用 IP：${route.backupExitIp}` : ' · IP 确认中';
+  const ip = route?.backupExitIp ? ` · 备用 IP：${route.backupExitIp}`
+    : status.backupExitStatus === 'retry-scheduled' ? ' · 备用 IP 暂未确认 · 后台重试中'
+      : status.backupExitStatus === 'checking' ? ' · 备用 IP 确认中' : ' · IP 确认中';
   if (status.active === 'backup') return `⚠ 主代理不可用，已启用备用代理${ip}`;
   if (status.active === 'partial-backup') {
     return `⚠ 部分资源使用备用代理 · ${status.switchedHostCount} 个主机已切换${ip}`;
@@ -60,14 +62,14 @@ export async function installProxyStatusBanner(
 ): Promise<(status: ProfileProxyStatus) => Promise<void>> {
   let current: ProfileProxyStatus | undefined;
   // 新标签页和同页导航都会执行初始化脚本；从主进程读取该 context 自己的最新状态。
-  await context.exposeFunction(BANNER_QUERY_KEY, () => current ? message(current) : '');
+  await context.exposeFunction(BANNER_QUERY_KEY, () => current ? proxyStatusMessage(current) : '');
   // Patchright 对函数参数形式的重载兼容不一致；与指纹注入一致，显式传 content。
   const content = `(${bannerInit.toString()})(${JSON.stringify(BANNER_KEY)},${JSON.stringify(BANNER_QUERY_KEY)})`;
   await context.addInitScript({ content });
 
   const paint = async (): Promise<void> => {
     if (!current) return;
-    const text = message(current);
+    const text = proxyStatusMessage(current);
     await Promise.all(context.pages().map(async (page) => {
       await page.evaluate(({ key, value }) => {
         const render: unknown = Reflect.get(window, key);
@@ -76,18 +78,24 @@ export async function installProxyStatusBanner(
       }, { key: BANNER_KEY, value: text }, undefined, false).catch(() => undefined);
     }));
   };
+  // 路由与出口探测会连续产生事件；串行绘制避免较慢的旧绘制覆盖最新状态。
+  let paintQueue = Promise.resolve();
+  const queuePaint = (): Promise<void> => {
+    paintQueue = paintQueue.then(paint, paint);
+    return paintQueue;
+  };
   const watch = (page: Page): void => {
     page.on('framenavigated', (frame) => {
-      if (frame === page.mainFrame()) void paint();
+      if (frame === page.mainFrame()) void queuePaint();
     });
   };
   for (const page of context.pages()) watch(page);
   context.on('page', (page) => {
     watch(page);
-    void paint();
+    void queuePaint();
   });
   return async (status) => {
     current = status;
-    await paint();
+    await queuePaint();
   };
 }

@@ -78,6 +78,27 @@ kernel 模式不再生成 JS Worker/Blob/URL 包装。
 - 该机制防止无 launcher 的直接浏览器启动，不等同于内核文件完整性签名，也不宣称抵御
   已控制本机账户的逆向或内存读取。分发包哈希/签名属于 T17B。
 
+### P7 原生代理状态 InfoBar（0010）
+
+- Browser 域新增 `setShadowEdgeProxyStatus`，仅接受当前实例启动令牌；C++ 再次校验路由、
+  备用出口状态和 IPv4/IPv6，固定构造提示文案，禁止网页任意文本进入浏览器框架 UI。
+- 带 ShadowEdge 启动令牌的实例创建集中式 `BrowserInfoBarManager`，注册全局、不可关闭、
+  跨导航保留的 InfoBar；主路由隐藏，备用/部分备用/失败状态更新，新标签页自动继承。
+- `getShadowEdgeProxyStatus` 使用同一鉴权读取真实原生 InfoBar 数量和文案，供多实例、
+  新标签页和主路由隐藏验收；不向渲染进程开放。
+- 驱动移除 Patchright 默认的 `--disable-infobars`；旧内核方法不存在或创建失败时，仅提示层
+  回退 Shadow DOM，网络失败分流监听保持启用。
+
+### P8 按 Tab 网络路由（0011）
+
+- `--shadowedge-network-policy` 只传版本化内置平台域名表；NetworkService 对每个请求执行 auto/proxy/direct。
+- Frame Factory 保存稳定 Tab ID 与平台分类；可信浏览器导航另外把元数据放进 `ResourceRequest`，确保共享
+  Factory 的每次重定向仍读取正确 Tab。渲染进程携带的该元数据会被清除，不能选择其他 Tab 的策略。
+- 导航按目标站重新分类；子资源继承平台 Tab，WebSocket 在浏览器入口计算直连标志。内网/环回目标始终直连。
+- Page 域方法经启动令牌鉴权；原生 InfoBar 142 提供三态切换。模式变更只影响新连接，不刷新或重放业务请求。
+- 完整内核及双观察代理真实验收已完成：跨域导航/重定向、上传、Worker、iframe、WebSocket、共享 Cookie、
+  同环境双 Tab 与多 Chromium 实例均通过，详见 `docs/NEXT_TASKS.md` T68。
+
 ## 3. 构建流水线
 
 ```bash

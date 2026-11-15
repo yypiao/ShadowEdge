@@ -1,5 +1,5 @@
-import type { BrowserProfile, LaunchOptions, Uuid } from '@shadowedge/core';
-import type { BrowserContext } from 'patchright';
+import type { BrowserProfile, LaunchOptions, ProfileProxyStatus, TabNetworkRouting, TabProxyMode, Uuid } from '@shadowedge/core';
+import type { BrowserContext, Page } from 'patchright';
 
 /** 给 Chromium 的代理配置：永远指向本机中继（T8），驱动不感知真实代理。 */
 export interface ResolvedProxy {
@@ -17,6 +17,14 @@ export interface ResolvedUpstreamProxy {
   password?: string;
   /** 双跳链路的第一跳（如本地翻墙代理）。 */
   upstream?: {
+    protocol: 'http' | 'socks5';
+    host: string;
+    port: number;
+    username?: string;
+    password?: string;
+  };
+  /** 未配置显式上级时，仅在直连代理失败后才使用的本地代理链路。 */
+  fallbackUpstream?: {
     protocol: 'http' | 'socks5';
     host: string;
     port: number;
@@ -43,6 +51,13 @@ export interface RunningInstance {
   onExit(listener: () => void): void;
   /** 主进程内自动化直接复用当前上下文，无需开放远程调试端口。 */
   getContext?: () => BrowserContext;
+  /** 自研内核的浏览器进程原生提示；旧内核或回退驱动不提供此能力。 */
+  updateNativeProxyStatus?: (status: ProfileProxyStatus) => Promise<boolean>;
+  /** 原生 InfoBar 诊断；不包含代理凭据，仅供主进程隔离验收。 */
+  inspectNativeProxyStatus?: () => Promise<{ visibleCount: number; message: string }>;
+  /** 自研内核逐 Tab 网络路由；旧内核/Patchright 不提供，调用方必须明确提示。 */
+  setTabProxyMode?: (page: Page, mode: TabProxyMode) => Promise<TabNetworkRouting>;
+  inspectTabNetworkRouting?: (page: Page) => Promise<TabNetworkRouting>;
   close(): Promise<void>;
 }
 

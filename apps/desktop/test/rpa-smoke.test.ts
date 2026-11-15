@@ -55,6 +55,7 @@ describe.skipIf(!SMOKE)('RPA 真实 Chromium 端到端', () => {
     runtime.configure({ executablePath, fallbackPolicy: 'require-chromium-cdp' });
     const progress: IpcEvents['rpa:progress'][] = [];
     const handlers = createHandlers({
+      ipCheckUrl: 'about:blank',
       logger: createConsoleLogger({ test: 'rpa-smoke' }),
       emit: (event, payload) => {
         if (event === 'rpa:progress') progress.push(payload);

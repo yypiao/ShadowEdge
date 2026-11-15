@@ -97,11 +97,11 @@ fi
 # 5. 生成构建目录
 if [[ "$MODE" == dev ]]; then
   OUT=out/ShadowEdge-dev
-  GN_ARGS='is_debug=false is_component_build=true symbol_level=0 dcheck_always_on=false enable_nacl=false target_cpu="arm64"'
+  GN_ARGS='is_debug=false is_component_build=true symbol_level=0 dcheck_always_on=false enable_nacl=false proprietary_codecs=true ffmpeg_branding="Chrome" target_cpu="arm64"'
   DEFAULT_JOBS=6
 else
   OUT=out/ShadowEdge
-  GN_ARGS='is_debug=false is_component_build=false symbol_level=0 blink_symbol_level=0 enable_nacl=false target_cpu="arm64"'
+  GN_ARGS='is_debug=false is_component_build=false symbol_level=0 blink_symbol_level=0 enable_nacl=false proprietary_codecs=true ffmpeg_branding="Chrome" target_cpu="arm64"'
   DEFAULT_JOBS=4
 fi
 gn gen "$OUT" --args="$GN_ARGS"

@@ -1,0 +1,30 @@
+{
+  "startedAt": "2026-11-11T12:07:42.476Z",
+  "finishedAt": "2026-11-11T12:07:43.307Z",
+  "checks": [
+    {
+      "id": "old-kernel-fallback-shows-verified-ip",
+      "passed": true
+    },
+    {
+      "id": "network-failover-still-active",
+      "passed": true
+    },
+    {
+      "id": "fallback-survives-navigation",
+      "passed": true
+    },
+    {
+      "id": "fallback-restore-hides-existing-tabs",
+      "passed": true
+    },
+    {
+      "id": "fallback-new-tab-inherits-status",
+      "passed": true
+    }
+  ],
+  "summary": {
+    "ok": true,
+    "passed": 5
+  }
+}

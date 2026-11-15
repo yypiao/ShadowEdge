@@ -103,7 +103,7 @@ export function ProxiesPage() {
         <h2 style={{ marginTop: 0 }}>代理管理</h2>
         <button type="button" onClick={() => setEditor('new')}>新建代理</button>
       </div>
-      <p style={{ color: '#64748b', fontSize: 12 }}>只需填写出口地址和凭据，系统自动使用本地中转，无需配置链式关系。</p>
+      <p style={{ color: '#64748b', fontSize: 12 }}>只需填写出口地址和凭据，优先直连代理；直连不可用时自动尝试本地代理，无需配置链式关系。</p>
 
       <div
         style={{

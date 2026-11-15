@@ -61,6 +61,7 @@ describe('按环境固定内核版本与升级灰度', () => {
         : distribution.getStatus().executablePath,
     );
     handlers = createHandlers({
+      ipCheckUrl: 'about:blank',
       logger: createConsoleLogger({ test: 'kernel-upgrade' }), emit: () => undefined,
       profileRepo: profiles, groupRepo: new GroupRepository(handle),
       proxyRepo: new ProxyRepository(handle, crypto), accountRepo: new AccountRepository(handle, crypto),

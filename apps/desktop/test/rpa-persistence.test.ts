@@ -29,6 +29,7 @@ describe('RPA 工作流与运行历史持久化', () => {
     repository = new RpaRepository(handle);
     opened = [];
     handlers = createHandlers({
+      ipCheckUrl: 'about:blank',
       logger: createConsoleLogger({ test: 'rpa-persistence' }),
       emit: () => undefined,
       profileRepo: new ProfileRepository(handle),

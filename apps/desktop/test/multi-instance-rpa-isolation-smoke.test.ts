@@ -35,6 +35,7 @@ describe.skipIf(!SMOKE)('多 Chromium 实例 RPA 并行隔离', () => {
     const runtime = new KernelRuntimeService(join(dir, 'config'), {});
     runtime.configure({ executablePath, fallbackPolicy: 'require-chromium-cdp' });
     const handlers = createHandlers({
+      ipCheckUrl: 'about:blank',
       logger: createConsoleLogger({ test: 'multi-instance-rpa-isolation-smoke' }),
       emit: () => undefined,
       profileRepo: new ProfileRepository(handle),
@@ -119,8 +120,6 @@ describe.skipIf(!SMOKE)('多 Chromium 实例 RPA 并行隔离', () => {
         await tabs.get(profile.id)!.close();
         await mainPages.get(profile.id)!.locator('#shared-input').fill(`final-${OWNERS[index]}`);
       }));
-      // 等待 exposeBinding 已接收最后的页面事件；stop 本身会等待各环境自己的事件队列。
-      await Promise.all(profiles.map((profile) => mainPages.get(profile.id)!.waitForTimeout(150)));
       const recorded = await Promise.all(profiles.map((profile) =>
         handlers['rpa:stopRecording'](profile.id)));
 

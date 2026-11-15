@@ -61,7 +61,11 @@ describe.skipIf(!SMOKE)('Electron 退出与异常状态恢复', () => {
       const card = page.locator('article').filter({ hasText: 'lifecycle-quit' });
       await card.waitFor();
       await card.getByRole('button', { name: '启动', exact: true }).click();
-      await card.getByText('● 运行中', { exact: true }).waitFor();
+      try {
+        await card.getByText('● 运行中', { exact: true }).waitFor();
+      } catch (error) {
+        throw new Error(`环境未进入运行状态：\n${await page.locator('body').innerText()}`, { cause: error });
+      }
       const firstPid = readLatestPid();
 
       await electronApp.close();

@@ -20,6 +20,7 @@ import type {
   PlatformPolicyCatalog,
   ProfileSiteSwitchResult,
   ProfileProxyStatus,
+  ProfileProxyChainStatus,
   ProxyCredential,
   ProxyHealth,
   RpaRun,
@@ -57,6 +58,9 @@ export interface IpcApi {
   'profile:switchSite': (input: { profileId: Uuid; siteId: string }) => ProfileSiteSwitchResult;
   'profile:launch': (options: LaunchOptions) => LaunchResult;
   'profile:getProxyStatus': (profileId: Uuid) => ProfileProxyStatus;
+  'profile:checkProxyChain': (profileId: Uuid) => ProfileProxyChainStatus;
+  /** 用户明确操作且主链路实时健康后，仅让后续新连接切回主代理。 */
+  'profile:restorePrimaryProxy': (profileId: Uuid) => ProfileProxyStatus;
   'profile:launchMany': (input: {
     items: LaunchOptions[];
   }) => Array<Result<LaunchResult, ErrorPayload>>;
@@ -155,6 +159,8 @@ export const IPC_CHANNELS: IpcChannel[] = [
   'profile:switchSite',
   'profile:launch',
   'profile:getProxyStatus',
+  'profile:checkProxyChain',
+  'profile:restorePrimaryProxy',
   'profile:launchMany',
   'profile:close',
   'profile:closeMany',

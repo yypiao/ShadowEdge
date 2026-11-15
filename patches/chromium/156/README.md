@@ -33,6 +33,8 @@
 | 0007 | 0007-network-user-agent-metadata.patch | 浏览器进程从同一画像生成原生 `UserAgentMetadata`，覆盖导航、子资源与 Worker 的 `Accept-CH` 高低熵协商 | 首次请求不偷发高熵头；协商后完整版本、品牌、平台、架构等与画像一致，不泄露真实二进制版本 |
 | 0008 | 0008-all-worker-init-script.patch | 将 0003 的 ServiceWorker 原生求值扩展到所有 classic/module Worker 全局作用域；同一脚本在 Worker 自身代码前执行，覆盖 Dedicated、Shared 与嵌套 Worker；注入统一经 Blink `ClassicScript` 生命周期执行，不再直接调用底层 `v8::Script::Run()` | 五类真实 Worker 场景画像一致；Release .73/.91 最小/完整注入均通过；内核模式不再包装 Worker/Blob/URL，也不携带自引用注入源码 |
 | 0009 | 0009-launch-token.patch | 浏览器进程原生校验 `EnvelopeCrypto` 的 `auth-token` 信封；每次启动随机 KEK 仅经环境传递，60 秒过期（协议上限），校验后清除环境 | 无令牌、错 KEK、篡改或过期均拒启；桌面驱动合法令牌正常启动 |
+| 0010 | 0010-native-proxy-status-infobar.patch | 自定义 Browser 域 `setShadowEdgeProxyStatus`；启动令牌鉴权、路由/备用状态/IP 白名单校验，C++ 固定文案构造全局不可关闭 InfoBar；主路由隐藏，新标签页继承 | 错令牌及非法参数拒绝；备用状态更新、新标签页、多实例、原生 InfoBar 状态读取与关闭回收；旧内核回退 Shadow DOM |
+| 0011 | 0011-tab-network-routing.patch | NetworkService 按稳定 Tab ID 执行 auto/proxy/direct；可信导航元数据、逐跳重定向、子资源/Worker/WebSocket 路由及原生三态 InfoBar | 双观察代理覆盖导航、上传、iframe、Worker、WebSocket、共享 Cookie、双 Tab 与多实例；切换不重放在途请求，错误授权拒绝 |
 
 **0005 关键教训**：加噪必须放在带 `ExceptionState` 的 IDL 入口重载，而非无异常版——
 内部 C++ 路径（如 OfflineAudioContext 渲染结果拷贝）走无异常版，若在空 buffer 上

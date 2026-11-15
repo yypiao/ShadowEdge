@@ -85,6 +85,7 @@ describe.skipIf(!SMOKE)('桌面配置到自研内核的真实启动链路', () =
     runtime.configure({ executablePath, fallbackPolicy: 'require-chromium-cdp' });
     const events: Array<{ event: IpcEventName; payload: IpcEvents[IpcEventName] }> = [];
     const handlers = createHandlers({
+      ipCheckUrl: 'about:blank',
       logger: createConsoleLogger({ test: 'kernel-lifecycle' }),
       emit: (event, payload) => events.push({ event, payload }),
       profileRepo: profiles,

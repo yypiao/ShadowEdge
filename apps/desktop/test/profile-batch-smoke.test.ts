@@ -27,6 +27,7 @@ describe.skipIf(!SMOKE)('真实 Chromium 批量环境生命周期', () => {
     const runtime = new KernelRuntimeService(join(dir, 'config'), {});
     runtime.configure({ executablePath, fallbackPolicy: 'require-chromium-cdp' });
     const handlers = createHandlers({
+      ipCheckUrl: 'about:blank',
       logger: createConsoleLogger({ test: 'profile-batch-smoke' }),
       emit: () => undefined,
       profileRepo: profiles,

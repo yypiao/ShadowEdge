@@ -84,6 +84,36 @@ describe('启动前闸门（T4）', () => {
     });
   });
 
+  it('TikTok 允许已知国内主代理与匹配地区备用代理，其他平台不放宽', async () => {
+    const profile: BrowserProfile = {
+      ...makeProfile('Asia/Shanghai'),
+      platformTag: 'tiktok', platformSiteId: 'tiktok-uk', backupProxyId: 'backup-uk',
+      proxyFailover: { enabled: true }, startupUrls: ['https://www.tiktok.com/?region=GB'],
+    };
+    const checked: string[] = [];
+    await expect(runLaunchGate({ profile }, {
+      checkProxy: async (proxyId) => {
+        checked.push(proxyId);
+        return proxyId === 'px1'
+          ? { ...healthyCn, geo: { country: 'China', countryCode: 'CN', timezone: 'Asia/Shanghai' } }
+          : { ...healthyCn, proxyId, geo: { country: 'United Kingdom', countryCode: 'GB', timezone: 'Europe/London' } };
+      },
+    })).resolves.toBeUndefined();
+    expect(checked).toEqual(['px1', 'backup-uk']);
+
+    await expect(runLaunchGate({
+      profile: { ...profile, platformTag: 'amazon', platformSiteId: 'amazon-us' },
+    }, {
+      checkProxy: async (proxyId) => proxyId === 'px1'
+        ? { ...healthyCn, geo: { country: 'China', countryCode: 'CN', timezone: 'Asia/Shanghai' } }
+        : { ...healthyCn, proxyId, geo: { country: 'United States', countryCode: 'US', timezone: 'America/New_York' } },
+    })).rejects.toMatchObject({ code: 'E_PROXY_GEO_MISMATCH' });
+
+    await expect(runLaunchGate({ profile }, {
+      checkProxy: async () => healthyCn,
+    })).rejects.toMatchObject({ code: 'E_PROXY_GEO_MISMATCH' });
+  });
+
   it('ignoreProxyCheck 跳过代理两项检查，但指纹检查仍执行', async () => {
     let called = false;
     await expect(

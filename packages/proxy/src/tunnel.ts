@@ -1,18 +1,14 @@
 import { connect as netConnect, isIPv4, isIPv6, type Socket } from 'node:net';
 import { connect as tlsConnect, type TLSSocket } from 'node:tls';
 import { ShadowEdgeError } from '@shadowedge/core';
+import type { ProxyTunnelTarget } from '@shadowedge/core';
 
 /**
  * 最小隧道客户端：SOCKS5（RFC 1928 用户名密码认证）与 HTTP CONNECT。
  * 不引第三方依赖——健康检查与未来 Xray 网关拨测都建立在这 100 行上。
  */
 
-export interface TunnelTarget {
-  host: string;
-  port: number;
-  /** 仅用于路由隔离；隧道协议本身不感知目标 URL scheme。 */
-  scheme?: 'http' | 'https';
-}
+export type TunnelTarget = ProxyTunnelTarget;
 
 export interface TunnelOptions {
   timeoutMs?: number;
@@ -73,6 +69,7 @@ async function socks5HandshakeOver(
         socket.on('data', onData);
         socket.once('error', onErr);
         socket.write(payload);
+        socket.resume();
       }),
       timeoutMs,
       label,
@@ -174,13 +171,18 @@ async function httpConnectOver(
 
   const response = await withTimeout(
     new Promise<string>((resolve, reject) => {
-      let buf = '';
+      let buf = Buffer.alloc(0);
       const onData = (chunk: Buffer) => {
-        buf += chunk.toString('latin1');
-        if (buf.includes('\r\n\r\n')) {
-          socket.off('data', onData);
-          resolve(buf);
-        }
+        buf = Buffer.concat([buf, chunk]);
+        const end = buf.indexOf('\r\n\r\n');
+        if (end < 0) return;
+        socket.off('data', onData);
+        socket.pause();
+        // WebSocket 等服务可在 CONNECT 响应后立即发送握手或二进制帧。
+        // 保留同批及随后到达的字节，交给隧道调用方，而不是在代理解析阶段丢弃。
+        const remainder = buf.subarray(end + 4);
+        if (remainder.length > 0) socket.unshift(remainder);
+        resolve(buf.subarray(0, end + 4).toString('latin1'));
       };
       socket.on('data', onData);
       socket.once('error', reject);
@@ -263,6 +265,56 @@ export async function openTunnel(
   }
 }
 
+/**
+ * 为一个中继会话选择固定出口拓扑。自动本地链路只在直连代理的 TCP 建连失败时启用；
+ * 已连上代理后的认证、目标握手或应用错误绝不换路重放。
+ */
+export function createTunnelConnector(
+  proxy: TunnelTarget & { protocol: 'http' | 'socks5'; username?: string; password?: string },
+  options: TunnelOptions & { upstream?: UpstreamHop; fallbackUpstream?: UpstreamHop } = {},
+): (target: TunnelTarget) => Promise<Socket> {
+  const timeoutMs = options.timeoutMs ?? 10000;
+  let fallbackRequired = false;
+  let pendingDecision: Promise<void> | undefined;
+  const openSelected = (target: TunnelTarget): Promise<Socket> => openTunnel(proxy, target, {
+    timeoutMs,
+    upstream: options.upstream ?? (fallbackRequired ? options.fallbackUpstream : undefined),
+  });
+
+  return async (target) => {
+    if (options.upstream || !options.fallbackUpstream || fallbackRequired) return openSelected(target);
+    if (pendingDecision) {
+      await pendingDecision;
+      return openSelected(target);
+    }
+
+    const attempt = (async (): Promise<Socket> => {
+      let socket: Socket;
+      try {
+        socket = await connectTcp(proxy, timeoutMs, '代理连接');
+      } catch {
+        fallbackRequired = true;
+        return openSelected(target);
+      }
+      try {
+        return proxy.protocol === 'socks5'
+          ? await socks5HandshakeOver(socket, proxy, target, timeoutMs)
+          : await httpConnectOver(socket, proxy, target, timeoutMs);
+      } catch (error) {
+        socket.destroy();
+        throw error;
+      }
+    })();
+    const decision = attempt.then(() => undefined, () => undefined);
+    pendingDecision = decision;
+    try {
+      return await attempt;
+    } finally {
+      if (pendingDecision === decision) pendingDecision = undefined;
+    }
+  };
+}
+
 /** 在隧道上发起一次 HTTP(S) GET，返回状态码与 body（Connection: close，支持 chunked）。 */
 export async function httpGetOverSocket(
   socket: Socket,
@@ -295,6 +347,7 @@ export async function httpGetOverSocket(
       stream.once('end', () => resolve(Buffer.concat(chunks)));
       stream.once('close', () => resolve(Buffer.concat(chunks)));
       stream.once('error', reject);
+      stream.resume();
     }),
     timeoutMs,
     'HTTP 响应',

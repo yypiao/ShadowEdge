@@ -1,9 +1,12 @@
 import { useEffect, useState } from 'react';
 import type { BrowserProfile, PlatformPolicy } from '@shadowedge/core';
+import { LOCAL_BACKUP_PROXY_ID } from '@shadowedge/core/proxy';
 import { CreateProfileDialog } from '../components/CreateProfileDialog.js';
 import { KernelUpgradeDialog } from '../components/KernelUpgradeDialog.js';
 import { EditProfileDialog } from '../components/EditProfileDialog.js';
 import { ProfileBackupDialog } from '../components/ProfileBackupDialog.js';
+import { ProxyChainPanel } from '../components/ProxyChainPanel.js';
+import { presentProxyRoute } from '../components/proxy-route-presentation.js';
 import { toastError, useStore } from '../store.js';
 
 const STATUS_LABEL: Record<string, string> = {
@@ -14,7 +17,7 @@ const STATUS_COLOR: Record<string, string> = {
 };
 
 export function ProfilesPage() {
-  const { profiles, groups, proxies, proxyRoutes, setProfiles, setGroups } = useStore();
+  const { profiles, groups, proxies, proxyHealth, proxyRoutes, setProfiles, setGroups } = useStore();
   const [creating, setCreating] = useState(false);
   const [kernels, setKernels] = useState<Record<string, string | undefined>>({});
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
@@ -105,6 +108,16 @@ export function ProfilesPage() {
     }
   };
 
+  const restart = async (profileId: string) => {
+    // 不用会吞错的卡片启动/停止包装；只有两步都成功才允许提示“已重新选路”。
+    await window.shadowedge.api['profile:close'](profileId);
+    const result = await window.shadowedge.api['profile:launch']({ profileId });
+    setKernels((current) => ({ ...current, [profileId]: result.kernelUsed }));
+    if (result.kernelUsed === 'patchright-chromium') {
+      useStore.getState().toast('warn', '自研内核不可用，本次已明确回退 Patchright');
+    }
+  };
+
   const switchSite = async (profileId: string, siteId: string) => {
     if (!siteId) return;
     try {
@@ -192,7 +205,8 @@ export function ProfilesPage() {
     });
   };
 
-  const proxyLabel = (proxyId?: string) => proxies.find((p) => p.id === proxyId)?.label;
+  const proxyLabel = (proxyId?: string) => proxyId === LOCAL_BACKUP_PROXY_ID
+    ? '本地代理' : proxies.find((p) => p.id === proxyId)?.label;
 
   return (
     <div>
@@ -257,6 +271,10 @@ export function ProfilesPage() {
           <div style={{ display: 'grid', gap: 12, gridTemplateColumns: 'repeat(auto-fill, minmax(280px, 1fr))' }}>
             {visibleProfiles.map((profile) => {
               const selected = selectedIds.has(profile.id);
+              const route = proxyRoutes[profile.id];
+              const routePresentation = route
+                ? presentProxyRoute(route, profile.proxyId ? proxyHealth[profile.proxyId] : undefined)
+                : undefined;
               return (
                 <article key={profile.id} style={{ padding: 16, borderRadius: 8, border: `1px solid ${selected ? '#1976d2' : '#e5e7eb'}`, background: selected ? '#f5f9ff' : '#fff' }}>
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
@@ -279,10 +297,19 @@ export function ProfilesPage() {
                     {profile.kernelUpgradeSourceId && <span> · 灰度克隆</span>}
                     {kernels[profile.id] && <span> · 实际驱动：{kernels[profile.id]}</span>}
                     {profile.backupProxyId && <span> · 备用：{proxyLabel(profile.backupProxyId)}</span>}
-                    {proxyRoutes[profile.id] && proxyRoutes[profile.id].active !== 'primary' && (
-                      <div style={{ color: '#9a3412', marginTop: 4 }}>⚠ {proxyRoutes[profile.id].active === 'partial-backup' ? '部分资源使用备用代理' : proxyRoutes[profile.id].active === 'backup' ? '已启用备用代理' : '主备代理均不可用'}</div>
+                    {routePresentation?.label && (
+                      <div style={{ color: routePresentation.tone === 'recovery' ? '#166534' : '#9a3412', marginTop: 4 }}>
+                        {routePresentation.tone === 'warning' ? '⚠ ' : ''}{routePresentation.label}
+                      </div>
                     )}
                   </div>
+                  <ProxyChainPanel
+                    profile={profile}
+                    proxies={proxies}
+                    health={proxyHealth}
+                    route={proxyRoutes[profile.id]}
+                    onRestart={() => restart(profile.id)}
+                  />
                   <div style={{ fontSize: 11, color: '#999', marginTop: 6, wordBreak: 'break-all' }}>
                     {profile.fingerprint.userAgent}
                   </div>

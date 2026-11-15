@@ -1,9 +1,11 @@
 import { describe, expect, it, afterEach } from 'vitest';
 import { createServer, connect as netConnect, type Server, type Socket } from 'node:net';
-import { connectViaHttp, connectViaSocks5, httpGetOverSocket, openTunnel } from '../src/tunnel.js';
+import { connectViaHttp, connectViaSocks5, createTunnelConnector, httpGetOverSocket, openTunnel } from '../src/tunnel.js';
 
 /** 微型 HTTP CONNECT 上游：真实拨号到 CONNECT 目标并双向转发。 */
-function fakeHttpUpstream(): { server: Server; port: () => number; targets: string[] } {
+function fakeHttpUpstream(
+  dial: (host: string, port: number) => Socket = (host, port) => netConnect(port, host),
+): { server: Server; port: () => number; targets: string[] } {
   const targets: string[] = [];
   const server = createServer((socket: Socket) => {
     let buf = '';
@@ -15,7 +17,8 @@ function fakeHttpUpstream(): { server: Server; port: () => number; targets: stri
         targets.push(targetLine);
         const authority = new URL(`http://${targetLine.split(' ')[1] ?? ''}`);
         const host = authority.hostname.replace(/^\[|\]$/g, '');
-        const onward = netConnect(Number(authority.port), host, () => {
+        const onward = dial(host, Number(authority.port));
+        onward.once('connect', () => {
           socket.write('HTTP/1.1 200 Connection established\r\n\r\n');
           socket.pipe(onward).pipe(socket);
         });
@@ -149,6 +152,51 @@ describe('SOCKS5 隧道', () => {
   });
 });
 
+describe('HTTP CONNECT 隧道', () => {
+  it('保留与 CONNECT 响应同批到达的 WebSocket 握手和二进制帧', async () => {
+    const earlyPayload = Buffer.from([
+      ...Buffer.from('HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n\r\n', 'latin1'),
+      0x81, 0x02, 0x6f, 0x6b, 0x00, 0xff,
+    ]);
+    const server = createServer((upstream) => {
+      openSockets.add(upstream);
+      upstream.once('close', () => openSockets.delete(upstream));
+      upstream.once('data', () => {
+        upstream.write(Buffer.concat([
+          Buffer.from('HTTP/1.1 200 Connection established\r\n\r\n', 'latin1'),
+          earlyPayload,
+        ]));
+      });
+    });
+    servers.push(server);
+    server.listen(0, '127.0.0.1');
+    await new Promise((resolve) => server.once('listening', resolve));
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new Error('测试代理未监听');
+
+    const socket = await connectViaHttp(
+      { host: '127.0.0.1', port: address.port },
+      { host: 'socket.example', port: 80 },
+    );
+    const received = await new Promise<Buffer>((resolve, reject) => {
+      const chunks: Buffer[] = [];
+      socket.on('data', (chunk: Buffer) => {
+        chunks.push(chunk);
+        const combined = Buffer.concat(chunks);
+        if (combined.length >= earlyPayload.length) {
+          socket.pause();
+          resolve(combined.subarray(0, earlyPayload.length));
+        }
+      });
+      socket.once('error', reject);
+      socket.resume();
+    });
+
+    expect(received.equals(earlyPayload)).toBe(true);
+    socket.destroy();
+  });
+});
+
 describe('双跳链路（上游 → 第二跳代理）', () => {
   it('HTTP CONNECT 上游 → SOCKS5 第二跳：先 CONNECT 到第二跳端口，再完成 SOCKS5 握手', async () => {
     const upstream = fakeHttpUpstream();
@@ -202,6 +250,71 @@ describe('双跳链路（上游 → 第二跳代理）', () => {
         { upstream: { protocol: 'http', host: '127.0.0.1', port: upstream.port() } },
       ),
     ).rejects.toThrow('SOCKS5 认证失败');
+  });
+});
+
+describe('自动本地链路', () => {
+  it('代理可直连时不触碰本地代理，后续连接保持直连', async () => {
+    const secondHop = fakeSocks5(null);
+    const local = fakeHttpUpstream();
+    servers.push(secondHop.server, local.server);
+    await Promise.all([
+      new Promise((r) => secondHop.server.once('listening', r)),
+      new Promise((r) => local.server.once('listening', r)),
+    ]);
+    const connect = createTunnelConnector(
+      { protocol: 'socks5', host: '127.0.0.1', port: secondHop.port() },
+      { fallbackUpstream: { protocol: 'http', host: '127.0.0.1', port: local.port() } },
+    );
+
+    for (const host of ['first.example', 'second.example']) {
+      const socket = await connect({ host, port: 80 });
+      const response = await httpGetOverSocket(socket, { host, port: 80, tls: false }, '/ip');
+      expect(response.status).toBe(200);
+      expect(response.body).toContain(host);
+    }
+    expect(local.targets).toEqual([]);
+  });
+
+  it('只有直连代理 TCP 失败才使用本地链路，并在会话内保持该选择', async () => {
+    const secondHop = fakeSocks5(null);
+    const local = fakeHttpUpstream(() => netConnect(secondHop.port(), '127.0.0.1'));
+    servers.push(secondHop.server, local.server);
+    await Promise.all([
+      new Promise((r) => secondHop.server.once('listening', r)),
+      new Promise((r) => local.server.once('listening', r)),
+    ]);
+    const connect = createTunnelConnector(
+      { protocol: 'socks5', host: '127.0.0.1', port: 1 },
+      { fallbackUpstream: { protocol: 'http', host: '127.0.0.1', port: local.port() } },
+    );
+
+    for (const host of ['first.example', 'second.example']) {
+      const socket = await connect({ host, port: 80 });
+      const response = await httpGetOverSocket(socket, { host, port: 80, tls: false }, '/ip');
+      expect(response.status).toBe(200);
+    }
+    expect(local.targets).toEqual([
+      'CONNECT 127.0.0.1:1 HTTP/1.1',
+      'CONNECT 127.0.0.1:1 HTTP/1.1',
+    ]);
+  });
+
+  it('代理已连接但认证失败时不换路、不重放', async () => {
+    const secondHop = fakeSocks5({ user: 'right', pass: 'pass' });
+    const local = fakeHttpUpstream();
+    servers.push(secondHop.server, local.server);
+    await Promise.all([
+      new Promise((r) => secondHop.server.once('listening', r)),
+      new Promise((r) => local.server.once('listening', r)),
+    ]);
+    const connect = createTunnelConnector(
+      { protocol: 'socks5', host: '127.0.0.1', port: secondHop.port(), username: 'wrong', password: 'pass' },
+      { fallbackUpstream: { protocol: 'http', host: '127.0.0.1', port: local.port() } },
+    );
+
+    await expect(connect({ host: 'example.com', port: 80 })).rejects.toThrow('SOCKS5 认证失败');
+    expect(local.targets).toEqual([]);
   });
 });
 

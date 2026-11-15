@@ -14,6 +14,10 @@
     "./ipc": {
       "types": "./dist/ipc.d.ts",
       "import": "./dist/ipc.js"
+    },
+    "./proxy": {
+      "types": "./dist/proxy.d.ts",
+      "import": "./dist/proxy.js"
     }
   },
   "scripts": {

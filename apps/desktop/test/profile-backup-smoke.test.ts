@@ -60,6 +60,7 @@ describe.skipIf(!SMOKE)('真实 Chromium 环境加密迁移', () => {
     });
     let contents = '';
     const handlers: Handlers = createHandlers({
+      ipCheckUrl: 'about:blank',
       logger: createConsoleLogger({ test: 'profile-backup-smoke' }),
       emit: () => undefined,
       profileRepo: profiles,
@@ -189,6 +190,7 @@ describe.skipIf(!SMOKE)('真实 Chromium 环境加密迁移', () => {
       });
       expect(imported.imported).toBe(true);
       const importedProfile = imported.profile!;
+      expect(importedProfile.startupUrls).toEqual([origin, origin]);
       importedId = importedProfile.id;
       expect(importedProfile.id).not.toBe(source.id);
       expect(importedProfile.fingerprint).toEqual(source.fingerprint);
@@ -212,8 +214,9 @@ describe.skipIf(!SMOKE)('真实 Chromium 环境加密迁移', () => {
       await handlers['profile:launch']({ profileId: importedProfile.id });
       expect(storageStates.reveal(importedProfile.id)?.cookies[0]?.value).toBe('cookie-secret');
       const importedContext = kernel.getAutomationContext(importedProfile.id);
-      const importedPage = importedContext.pages()[0] ?? await importedContext.newPage();
-      await importedPage.goto(origin);
+      expect(importedContext.pages().map((item) => item.url())).toEqual(['about:blank', `${origin}/`, `${origin}/`]);
+      const importedPage = importedContext.pages().find((item) => item.url().startsWith(origin))
+        ?? await importedContext.newPage();
       expect(await importedPage.evaluate(() => localStorage.getItem('login-state'))).toBe(
         'local-storage-secret',
       );

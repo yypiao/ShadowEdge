@@ -4,6 +4,7 @@ import { isAbsolute, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   createConsoleLogger,
+  ShadowEdgeError,
   CURRENT_PLATFORM_POLICY_CATALOG_VERSION,
   LEGACY_PLATFORM_POLICY_CATALOG_VERSION,
   type BrowserProfile,
@@ -29,6 +30,7 @@ describe('环境分组、编辑与删除', () => {
   let groups: GroupRepository;
   let handlers: Handlers;
   let kernel: BrowserKernel;
+  let proxyProbeFailure: boolean;
 
   beforeEach(() => {
     dir = mkdtempSync(join(tmpdir(), 'shadowedge-profile-management-'));
@@ -43,7 +45,9 @@ describe('环境分组、编辑与删除', () => {
       }),
     };
     kernel = new BrowserKernel({ drivers: [driver] });
+    proxyProbeFailure = false;
     handlers = createHandlers({
+      ipCheckUrl: 'about:blank',
       logger: createConsoleLogger({ test: 'profile-management' }), emit: () => undefined,
       profileRepo: profiles, groupRepo: groups,
       proxyRepo: new ProxyRepository(handle, crypto), accountRepo: new AccountRepository(handle, crypto),
@@ -51,6 +55,15 @@ describe('环境分组、编辑与删除', () => {
       audit: new AuditLog(handle), sessions: new SessionRepository(handle),
       kernelRuntime: new KernelRuntimeService(join(dir, 'config'), {}), kernel,
       profilesDir: join(dir, 'profiles'),
+      probeProxyHealth: async (proxyId) => {
+        if (proxyProbeFailure) {
+          throw new ShadowEdgeError('E_PROXY_UNREACHABLE', 'test proxy unavailable', { retryable: true });
+        }
+        return {
+          proxyId, checkedAt: new Date().toISOString(), reachable: true, exitIp: '101.226.10.86',
+          geo: { country: 'China', countryCode: 'CN', timezone: 'Asia/Shanghai', latitude: 31.23, longitude: 121.47 },
+        };
+      },
     });
   });
 
@@ -84,6 +97,38 @@ describe('环境分组、编辑与删除', () => {
     await expect(handlers['profile:update']({
       id: profile.id, patch: { startupUrls: ['file:///etc/passwd'] },
     })).rejects.toMatchObject({ code: 'E_PROFILE_INVALID' });
+  });
+
+  it('仅未使用环境在编辑代理时跟随出口画像，已有使用记录不发生身份漂移', async () => {
+    await handlers['proxy:upsert']({
+      id: 'cn-proxy', orgId: 'local', label: '中国主代理', protocol: 'socks5',
+      host: '127.0.0.1', port: 1080, password: 'secret', tags: [],
+    });
+    const profile = await handlers['profile:create']({ name: 'geo-follow-on-edit' });
+    const updated = await handlers['profile:update']({ id: profile.id, patch: { proxyId: 'cn-proxy' } });
+    expect(updated.fingerprint.timezone).toBe('Asia/Shanghai');
+    expect(updated.fingerprint.languages).toEqual(['zh-CN', 'zh']);
+    expect(updated.fingerprint.seed).toBe(profile.fingerprint.seed);
+
+    const aligned = updated.fingerprint;
+    profiles.save({ ...updated, lastUsedAt: new Date().toISOString() });
+    const unchanged = await handlers['profile:update']({ id: profile.id, patch: { proxyId: 'cn-proxy' } });
+    expect(unchanged.fingerprint).toEqual(aligned);
+  });
+
+  it('代理暂不可达仍允许保存配置，且保持已有指纹等待启动闸门复检', async () => {
+    await handlers['proxy:upsert']({
+      id: 'offline-proxy', orgId: 'local', label: '离线代理', protocol: 'socks5',
+      host: '127.0.0.1', port: 1080, password: 'secret', tags: [],
+    });
+    const profile = await handlers['profile:create']({ name: 'offline-proxy-edit' });
+    proxyProbeFailure = true;
+    const updated = await handlers['profile:update']({
+      id: profile.id, patch: { proxyId: 'offline-proxy', notes: '稍后检查链路' },
+    });
+    expect(updated.proxyId).toBe('offline-proxy');
+    expect(updated.notes).toBe('稍后检查链路');
+    expect(updated.fingerprint).toEqual(profile.fingerprint);
   });
 
   it('删除分组只解绑环境，删除环境同时清理账号、快照和目录', async () => {

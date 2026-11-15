@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import type { FingerprintProfile, PlatformPolicy } from '@shadowedge/core';
+import { LOCAL_BACKUP_PROXY_ID } from '@shadowedge/core/proxy';
 import { toastError, useStore } from '../store.js';
 
 const FP_PLATFORMS = [
@@ -228,6 +229,7 @@ export function CreateProfileDialog({ onClose, onCreated }: Props) {
         <span style={label}>备用代理（主代理无法连接时自动使用）</span>
         <select aria-label="备用代理" style={input} value={backupProxyId} onChange={(e) => setBackupProxyId(e.target.value)}>
           <option value="">不配置备用代理</option>
+          <option value={LOCAL_BACKUP_PROXY_ID}>本地代理（系统自动发现）</option>
           {proxies.filter((proxy) => proxy.id !== proxyId).map((proxy) => (
             <option key={proxy.id} value={proxy.id}>{proxy.label} · {proxy.host}:{proxy.port}</option>
           ))}
@@ -235,7 +237,11 @@ export function CreateProfileDialog({ onClose, onCreated }: Props) {
         {backupProxyId && (
           <label style={{ display: 'block', marginTop: 8, fontSize: 12, color: '#475569' }}>
             <input type="checkbox" checked={autoFailover} onChange={(e) => setAutoFailover(e.target.checked)} /> 自动故障切换
-            <div style={{ marginTop: 5, color: '#1976d2' }}>系统本地中转自动生效，无需配置定向分流或中转代理。</div>
+            <div style={{ marginTop: 5, color: '#1976d2' }}>
+              {backupProxyId === LOCAL_BACKUP_PROXY_ID
+                ? '主代理失败时经本机代理访问，不会直连，无需填写地址。'
+                : '优先直连备用代理，直连失败时自动尝试本地代理，无需额外配置。'}
+            </div>
           </label>
         )}
 

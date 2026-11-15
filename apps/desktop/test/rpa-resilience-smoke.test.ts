@@ -34,6 +34,7 @@ describe.skipIf(!SMOKE)('RPA 定位韧性真实 Chromium 链路', () => {
     runtime.configure({ executablePath, fallbackPolicy: 'require-chromium-cdp' });
     const openedArtifacts: string[] = [];
     const handlers = createHandlers({
+      ipCheckUrl: 'about:blank',
       logger: createConsoleLogger({ test: 'rpa-resilience-smoke' }),
       emit: () => undefined,
       profileRepo: new ProfileRepository(handle),

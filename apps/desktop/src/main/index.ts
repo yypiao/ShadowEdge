@@ -35,6 +35,7 @@ let activeProfiles: ProfileRepository | undefined;
 let activeSessions: SessionRepository | undefined;
 let closeActiveProfiles: (() => Promise<void>) | undefined;
 let closeActiveRpaScheduler: (() => Promise<void>) | undefined;
+let closeActiveProxyRecovery: (() => void) | undefined;
 let shutdownStarted = false;
 
 // file:// 下 ES module 受 CORS 限制无法加载，注册特权自定义协议作为渲染层 origin。
@@ -161,6 +162,9 @@ function registerIpc(): void {
       closeActiveRpaScheduler = () => scheduler.stop();
       scheduler.start();
     },
+    onProxyRecovery: (monitor) => {
+      closeActiveProxyRecovery = () => monitor.close();
+    },
   };
   activeKernel = createDesktopKernel(deps);
   activeDatabase = handle;
@@ -219,6 +223,7 @@ app.on('before-quit', (event) => {
   shutdownStarted = true;
   void (async () => {
     try {
+      closeActiveProxyRecovery?.();
       await closeActiveRpaScheduler?.();
     } catch (error) {
       logger.error('退出时停止 RPA 定时调度失败', { error: String(error) });

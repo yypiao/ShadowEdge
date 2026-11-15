@@ -35,6 +35,7 @@ describe.skipIf(!SMOKE)('RPA 定时任务真实 Chromium 链路', () => {
     runtime.configure({ executablePath, fallbackPolicy: 'require-chromium-cdp' });
     let scheduler: RpaScheduler | undefined;
     const handlers = createHandlers({
+      ipCheckUrl: 'about:blank',
       logger: createConsoleLogger({ test: 'rpa-scheduler-smoke' }),
       emit: () => undefined,
       profileRepo: new ProfileRepository(handle),

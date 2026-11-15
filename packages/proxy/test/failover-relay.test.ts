@@ -20,9 +20,10 @@ interface ProxyServer {
   requests: string[];
   port(): number;
   setMode(mode: ProxyMode): void;
+  releaseDelayed(): void;
 }
 
-type ProxyMode = 'allow' | 'deny-video' | 'deny-all' | 'auth-error' | 'drop-after-connect';
+type ProxyMode = 'allow' | 'deny-video' | 'deny-all' | 'auth-error' | 'drop-after-connect' | 'delayed-deny-video';
 
 function webServer(onRequest?: () => void): Server {
   return track(createServer((socket) => {
@@ -43,6 +44,7 @@ function httpProxy(
   let currentMode = mode;
   const targets: string[] = [];
   const requests: string[] = [];
+  const delayed: Array<() => void> = [];
   const server = track(createServer((client) => {
     let head = '';
     const onData = (chunk: Buffer): void => {
@@ -51,6 +53,10 @@ function httpProxy(
       client.off('data', onData);
       const target = head.split(' ')[1] ?? '';
       targets.push(target);
+      if (currentMode === 'delayed-deny-video' && target.startsWith('video.test:')) {
+        delayed.push(() => client.end('HTTP/1.1 503 Denied\r\nContent-Length: 0\r\nConnection: close\r\n\r\n'));
+        return;
+      }
       const deny = currentMode === 'deny-all' || currentMode === 'auth-error' ||
         (currentMode === 'deny-video' && target.startsWith('video.test:'));
       if (deny) {
@@ -75,6 +81,7 @@ function httpProxy(
     server, targets, requests,
     port: () => (server.address() as { port: number }).port,
     setMode: (next) => { currentMode = next; },
+    releaseDelayed: () => { for (const release of delayed.splice(0)) release(); },
   };
 }
 
@@ -100,6 +107,27 @@ function request(port: number, host: string, targetPort: number, method = 'GET')
     });
     socket.once('error', (error) => { clearTimeout(timer); reject(error); });
     socket.once('close', () => { clearTimeout(timer); reject(new Error('relay socket closed')); });
+  });
+}
+
+function openTunnel(port: number, host: string, targetPort: number): Promise<Socket> {
+  return new Promise((resolve, reject) => {
+    const socket = netConnect(port, '127.0.0.1');
+    openSockets.add(socket);
+    socket.once('close', () => openSockets.delete(socket));
+    const timer = setTimeout(() => { socket.destroy(); reject(new Error('tunnel timeout')); }, 3000);
+    let buffer = '';
+    socket.once('connect', () => socket.write(`CONNECT ${host}:${targetPort} HTTP/1.1\r\nHost: ${host}\r\n\r\n`));
+    const onData = (chunk: Buffer): void => {
+      buffer += chunk.toString('latin1');
+      if (!buffer.includes('\r\n\r\n')) return;
+      clearTimeout(timer);
+      socket.off('data', onData);
+      if (buffer.startsWith('HTTP/1.1 200')) resolve(socket);
+      else { socket.destroy(); reject(new Error('tunnel was not established')); }
+    };
+    socket.on('data', onData);
+    socket.once('error', (error) => { clearTimeout(timer); reject(error); });
   });
 }
 
@@ -143,7 +171,7 @@ afterEach(async () => {
 let profileSequence = 0;
 async function setup(
   mode: ProxyMode = 'deny-video',
-  backupMode: 'allow' | 'deny-all' = 'allow',
+  backupMode: ProxyMode = 'allow',
 ) {
   const web = webServer();
   cleanup.push(web);
@@ -205,6 +233,100 @@ describe('主备代理自动故障分流', () => {
     expect(await request(relay.port, 'seller.test', port)).toContain('ok');
     expect(primary.targets).toEqual([`video.test:${port}`, `seller.test:${port}`]);
     expect(backup.targets).toEqual([`video.test:${port}`, `video.test:${port}`]);
+  });
+
+  it('明确切回后仅新连接使用主代理，既有备用连接继续传流且不被重放', async () => {
+    const { relay, web, primary, backup, events } = await setup('deny-video');
+    const port = portOf(web);
+    const existing = await openTunnel(relay.port, 'video.test', port);
+    relay.updateBackupExit('203.0.113.8', new Date().toISOString());
+    expect(relay.getStatus()).toMatchObject({ active: 'partial-backup', backupExitStatus: 'verified' });
+
+    primary.setMode('allow');
+    expect(relay.restorePrimary()).toMatchObject({
+      active: 'primary', switchedHostCount: 0, routes: [], backupExitStatus: undefined,
+    });
+    relay.updateBackupExit('203.0.113.99', new Date().toISOString());
+    relay.updateBackupExitStatus('retry-scheduled');
+    expect(relay.getStatus()).toMatchObject({ active: 'primary', backupExitStatus: undefined });
+
+    const oldResponse = new Promise<string>((resolve, reject) => {
+      let buffer = '';
+      existing.on('data', (chunk) => {
+        buffer += chunk.toString('latin1');
+        if (buffer.endsWith('ok')) resolve(buffer);
+      });
+      existing.once('error', reject);
+    });
+    existing.write('GET / HTTP/1.1\r\nHost: video.test\r\nContent-Length: 4\r\nConnection: close\r\n\r\nbody');
+    expect(await oldResponse).toContain('ok');
+    expect(await request(relay.port, 'video.test', port, 'POST')).toContain('ok');
+    expect(primary.targets).toEqual([`video.test:${port}`, `video.test:${port}`]);
+    expect(backup.targets).toEqual([`video.test:${port}`]);
+    expect(backup.requests.join('').match(/body/g)).toHaveLength(1);
+    expect(events.at(-1)).toMatchObject({ active: 'primary', routes: [] });
+    existing.destroy();
+  });
+
+  it('切回前已在途的旧建连晚完成时，不得覆盖新的主路由状态', async () => {
+    const { relay, web, primary, backup } = await setup('delayed-deny-video');
+    const port = portOf(web);
+    const oldRequest = request(relay.port, 'video.test', port);
+    await expect.poll(() => primary.targets.length).toBe(1);
+    relay.restorePrimary();
+    primary.setMode('allow');
+    const newRequest = request(relay.port, 'video.test', port);
+    primary.releaseDelayed();
+    expect(await oldRequest).toContain('ok');
+    expect(relay.getStatus()).toMatchObject({ active: 'primary', routes: [] });
+
+    expect(await newRequest).toContain('ok');
+    expect(primary.targets).toHaveLength(2);
+    expect(backup.targets).toHaveLength(1);
+    expect(relay.getStatus()).toMatchObject({ active: 'primary', routes: [] });
+  });
+
+  it('切回前已在途的旧备用连接晚失败时，不得写入不可用状态', async () => {
+    const { relay, web, primary, backup } = await setup('deny-video');
+    const port = portOf(web);
+    expect(await request(relay.port, 'video.test', port)).toContain('ok');
+    backup.setMode('delayed-deny-video');
+    const oldBackupRequest = request(relay.port, 'video.test', port);
+    await expect.poll(() => backup.targets.length).toBe(2);
+
+    primary.setMode('allow');
+    relay.restorePrimary();
+    backup.releaseDelayed();
+    expect(await oldBackupRequest).toContain('502');
+    expect(relay.getStatus()).toMatchObject({ active: 'primary', routes: [] });
+    expect(await request(relay.port, 'video.test', port)).toContain('ok');
+    expect(primary.targets).toHaveLength(2);
+    expect(relay.getStatus()).toMatchObject({ active: 'primary', routes: [] });
+  });
+
+  it('CDP 在途请求只可按发起世代上报，旧请求失败不改变切回后的主路由', async () => {
+    const { relay } = await setup('allow');
+    const target = { host: 'video.test', port: 443, scheme: 'https' as const };
+    const oldGeneration = relay.getDecisionGeneration();
+    relay.restorePrimary();
+    relay.reportPrimaryStreamFailure(target, oldGeneration);
+    expect(relay.getStatus()).toMatchObject({ active: 'primary', routes: [] });
+    relay.reportPrimaryStreamFailure(target, relay.getDecisionGeneration());
+    expect(relay.getStatus()).toMatchObject({ active: 'partial-backup', switchedHostCount: 1 });
+  });
+
+  it('主备均失败的固定决策也可在明确切回后恢复，无需重启中继', async () => {
+    const { relay, web, primary, backup } = await setup('deny-all', 'deny-all');
+    const port = portOf(web);
+    expect(await request(relay.port, 'seller.test', port)).toContain('502');
+    expect(relay.getStatus().active).toBe('unavailable');
+    primary.setMode('allow');
+    backup.setMode('allow');
+    relay.restorePrimary();
+    expect(await request(relay.port, 'seller.test', port)).toContain('ok');
+    expect(primary.targets).toHaveLength(2);
+    expect(backup.targets).toHaveLength(1);
+    expect(relay.getStatus()).toMatchObject({ active: 'primary', routes: [] });
   });
 
   it('同主机并发只执行一次主到备决策，每个连接仍使用独立隧道', async () => {
@@ -281,7 +403,7 @@ describe('主备代理自动故障分流', () => {
     ]);
   });
 
-  it('主备均失败不会直连，已建立隧道后也不会换代理重放', async () => {
+  it('主备均失败不会直连，建连前只在备用写入一次应用数据', async () => {
     const failed = await setup('deny-all', 'deny-all');
     let directRequests = 0;
     const web = webServer(() => { directRequests += 1; });
@@ -291,18 +413,9 @@ describe('主备代理自动故障分流', () => {
     expect(response).toContain('502');
     expect(directRequests).toBe(0);
     expect(failed.relay.getStatus().active).toBe('unavailable');
-
-    const established = await setup('drop-after-connect');
-    await expect(request(established.relay.port, 'seller.test', portOf(established.web), 'POST'))
-      .rejects.toThrow('relay socket closed');
-    expect(established.primary.targets).toHaveLength(1);
-    expect(established.backup.targets).toHaveLength(0);
-
-    const plain = await setup('drop-after-connect');
-    await expect(plainHttpRequest(plain.relay.port, 'seller.test', portOf(plain.web), 'POST'))
-      .rejects.toThrow('relay socket closed');
-    expect(plain.primary.targets).toHaveLength(1);
-    expect(plain.backup.targets).toHaveLength(0);
+    failed.relay.reportPrimaryStreamFailure({ host: 'seller.test', port: portOf(web), scheme: 'https' });
+    expect(failed.relay.getStatus().active).toBe('unavailable');
+    expect(failed.relay.getStatus().routes[0]?.reason).toBe('BACKUP_PROXY_FAILED');
 
     const beforeWrite = await setup('deny-all');
     expect(await plainHttpRequest(beforeWrite.relay.port, 'seller.test', portOf(beforeWrite.web), 'POST'))
@@ -310,5 +423,54 @@ describe('主备代理自动故障分流', () => {
     expect(beforeWrite.primary.targets).toHaveLength(1);
     expect(beforeWrite.backup.targets).toHaveLength(1);
     expect(beforeWrite.backup.requests.join('').match(/body/g)).toHaveLength(1);
+  });
+
+  it('安全预检只重发无正文 OPTIONS，主链路断流后真实请求直接使用备用', async () => {
+    const established = await setup('drop-after-connect');
+    const port = portOf(established.web);
+    await established.relay.preflightTarget(
+      { host: 'upload.test', port, scheme: 'http' }, '/ApplyUploadInner',
+    );
+    expect(established.primary.targets).toEqual([`upload.test:${port}`]);
+    expect(established.backup.targets).toEqual([`upload.test:${port}`]);
+    expect(established.primary.requests.join('')).toContain('OPTIONS /ApplyUploadInner HTTP/1.1');
+    expect(established.backup.requests.join('')).toContain('OPTIONS /ApplyUploadInner HTTP/1.1');
+    expect(established.primary.requests.join('')).not.toContain('POST');
+    expect(established.backup.requests.join('')).not.toContain('POST');
+
+    expect(await plainHttpRequest(established.relay.port, 'upload.test', port, 'POST')).toContain('ok');
+    expect(established.primary.targets).toHaveLength(1);
+    expect(established.backup.targets).toHaveLength(2);
+    expect(established.relay.getStatus().routes[0]).toMatchObject({
+      host: 'upload.test', active: 'backup', reason: 'PRIMARY_TARGET_STREAM_FAILED', pinnedForSession: true,
+    });
+  });
+
+  it('Chromium 确认建连后断流时不重放当前 POST，后续新连接才使用备用', async () => {
+    const established = await setup('drop-after-connect');
+    const port = portOf(established.web);
+    await expect(request(established.relay.port, 'upload.test', port, 'POST'))
+      .rejects.toThrow('relay socket closed');
+    expect(established.primary.targets).toHaveLength(1);
+    expect(established.backup.targets).toHaveLength(0);
+
+    established.relay.reportPrimaryStreamFailure({ host: 'UPLOAD.test.', port, scheme: 'https' });
+    established.relay.reportPrimaryStreamFailure({ host: 'upload.test', port, scheme: 'https' });
+    expect(await request(established.relay.port, 'upload.test', port, 'POST')).toContain('ok');
+    expect(established.primary.targets).toHaveLength(1);
+    expect(established.backup.targets).toEqual([`upload.test:${port}`]);
+    expect(established.relay.getStatus().routes[0]).toMatchObject({
+      host: 'upload.test', active: 'backup', reason: 'PRIMARY_TARGET_STREAM_FAILED', pinnedForSession: true,
+    });
+    expect(established.backup.requests.join('').match(/body/g)).toHaveLength(1);
+
+    const plain = await setup('drop-after-connect');
+    await expect(plainHttpRequest(plain.relay.port, 'upload.test', portOf(plain.web), 'POST'))
+      .rejects.toThrow('relay socket closed');
+    plain.relay.reportPrimaryStreamFailure({ host: 'upload.test', port: portOf(plain.web), scheme: 'http' });
+    expect(await plainHttpRequest(plain.relay.port, 'upload.test', portOf(plain.web), 'POST')).toContain('ok');
+    expect(plain.primary.targets).toHaveLength(1);
+    expect(plain.backup.targets).toHaveLength(1);
+    expect(plain.backup.requests.join('').match(/body/g)).toHaveLength(1);
   });
 });

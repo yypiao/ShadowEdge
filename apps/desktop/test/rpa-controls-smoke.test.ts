@@ -90,6 +90,7 @@ describe.skipIf(!SMOKE)('T42 RPA 复杂控件真实 Chromium 验收', () => {
     const runtime = new KernelRuntimeService(join(dir, 'config'), {});
     runtime.configure({ executablePath, fallbackPolicy: 'require-chromium-cdp' });
     const handlers = createHandlers({
+      ipCheckUrl: 'about:blank',
       logger: createConsoleLogger({ test: 'rpa-controls-smoke' }),
       emit: () => undefined,
       profileRepo: new ProfileRepository(handle),

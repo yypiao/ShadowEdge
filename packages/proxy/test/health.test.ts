@@ -55,15 +55,36 @@ describe('代理健康检查', () => {
       riskInspector,
       fetchJson: async (_c, _p, ep) => {
         calls += 1;
-        if (ep.host === 'ip-api.com') throw new Error('超时');
+        if (ep.host === 'ip-api.com' || ep.host === 'ipwho.is') throw new Error('超时');
         return { status: 200, body: JSON.stringify({ origin: '9.9.9.9' }) };
       },
     });
     expect(health.exitIp).toBe('9.9.9.9');
-    expect(calls).toBe(3);
+    expect(calls).toBe(5);
     expect(health.risk).toMatchObject({ status: 'unknown', blacklistStatus: 'clear' });
     expect(health.risk?.score).toBeUndefined();
     expect(health.risk?.isDatacenter).toBeUndefined();
+  });
+
+  it('首选地理端点失败时使用 HTTPS 地理回退，不退化为缺少国家', async () => {
+    const health = await checkProxyHealth(cred, 'pw', {
+      riskInspector,
+      fetchJson: async (_c, _p, ep) => {
+        if (ep.host === 'ip-api.com') throw new Error('blocked');
+        return {
+          status: 200,
+          body: JSON.stringify({
+            success: true, ip: '86.53.64.158', country: 'United Kingdom', country_code: 'GB',
+            timezone: { id: 'Europe/London' }, connection: { asn: 123, org: 'Example' },
+          }),
+        };
+      },
+    });
+    expect(health).toMatchObject({
+      reachable: true,
+      exitIp: '86.53.64.158',
+      geo: { countryCode: 'GB', timezone: 'Europe/London', asn: 'AS123 Example' },
+    });
   });
 
   it('任一 DNSBL 命中即为高风险，不能被地理分类稀释', async () => {

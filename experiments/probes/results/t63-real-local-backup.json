@@ -1,0 +1,164 @@
+{
+  "format": "shadowedge-t63-real-local-backup",
+  "version": 1,
+  "startedAt": "2026-11-11T14:49:51.036Z",
+  "finishedAt": "2026-11-11T14:50:59.688Z",
+  "config": {
+    "primaryId": "t3",
+    "backupId": "builtin:local-proxy",
+    "cycles": 1,
+    "upstream": "loopback",
+    "catalogVersion": "156.0.8078.91"
+  },
+  "summary": {
+    "ok": true,
+    "passed": 17,
+    "failed": 0,
+    "skipped": 1
+  },
+  "checks": [
+    {
+      "id": "primary-real-health",
+      "passed": true,
+      "details": {
+        "proxyId": "t3",
+        "exitIp": "101.226.10.86",
+        "countryCode": "CN"
+      }
+    },
+    {
+      "id": "local-backup-real-health",
+      "passed": true,
+      "details": {
+        "proxyId": "builtin:local-proxy",
+        "exitIp": "103.62.49.178",
+        "countryCode": "JP"
+      }
+    },
+    {
+      "id": "primary-browser-exit",
+      "passed": true,
+      "details": {
+        "actual": "101.226.10.86",
+        "expected": "101.226.10.86"
+      }
+    },
+    {
+      "id": "primary-banner-hidden",
+      "passed": true
+    },
+    {
+      "id": "backup-browser-exit-cycle-1",
+      "passed": true,
+      "details": {
+        "actual": "103.62.49.178",
+        "expected": "103.62.49.178",
+        "cycle": 1
+      }
+    },
+    {
+      "id": "backup-route-state",
+      "passed": true
+    },
+    {
+      "id": "backup-banner-real-ip",
+      "passed": true,
+      "details": {
+        "mode": "native-infobar",
+        "exitIp": "103.62.49.178"
+      }
+    },
+    {
+      "id": "backup-decision-pinned",
+      "passed": true,
+      "details": {
+        "primaryAttempts": 1,
+        "cycles": 1
+      }
+    },
+    {
+      "id": "restore-requires-fresh-primary-health",
+      "passed": true,
+      "details": {
+        "proxyId": "t3",
+        "exitIp": "101.226.10.86"
+      }
+    },
+    {
+      "id": "manual-restored-route-state",
+      "passed": true
+    },
+    {
+      "id": "new-connection-uses-real-primary-exit",
+      "passed": true,
+      "details": {
+        "actual": "101.226.10.86",
+        "expected": "101.226.10.86"
+      }
+    },
+    {
+      "id": "original-backup-page-not-replayed",
+      "passed": true
+    },
+    {
+      "id": "primary-received-post-restore-connection",
+      "passed": true
+    },
+    {
+      "id": "native-infobar-hidden-after-restore",
+      "passed": true,
+      "details": {
+        "visibleCount": 0,
+        "message": ""
+      }
+    },
+    {
+      "id": "domain-resolution-delegated",
+      "passed": true,
+      "details": {
+        "primaryTargets": [
+          "www.google.com:443",
+          "accounts.google.com:443",
+          "update.googleapis.com:443",
+          "httpbin.org:443",
+          "accounts.google.com:443",
+          "httpbin.org:443",
+          "www.google.com:443",
+          "api.ip.sb:443",
+          "update.googleapis.com:443",
+          "accounts.google.com:443",
+          "httpbin.org:443",
+          "www.google.com:443",
+          "update.googleapis.com:443",
+          "accounts.google.com:443",
+          "accounts.google.com:443",
+          "accounts.google.com:443",
+          "www.google.com:443",
+          "api.ip.sb:443",
+          "accounts.google.com:443",
+          "www.google.com:443"
+        ],
+        "localBackup": "loopback-auto-discovery"
+      }
+    },
+    {
+      "id": "webrtc-no-unexpected-public-ip",
+      "passed": true,
+      "details": {
+        "candidates": [],
+        "sdpCandidates": [],
+        "candidateAddresses": [],
+        "publicCandidates": []
+      }
+    },
+    {
+      "id": "tiktok-content-and-account",
+      "skipped": true,
+      "reason": "需要匹配地区的真实账号和人工样本；本探针不使用账号或绕过验证码"
+    },
+    {
+      "id": "kernel-status-reclaimed",
+      "passed": true
+    }
+  ]
+}

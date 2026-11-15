@@ -33,6 +33,7 @@ describe.skipIf(!SMOKE)('RPA 录制回放真实 Chromium 链路', () => {
     const runtime = new KernelRuntimeService(join(dir, 'config'), {});
     runtime.configure({ executablePath, fallbackPolicy: 'require-chromium-cdp' });
     const handlers = createHandlers({
+      ipCheckUrl: 'about:blank',
       logger: createConsoleLogger({ test: 'rpa-recording-smoke' }),
       emit: () => undefined,
       profileRepo: new ProfileRepository(handle),
@@ -83,7 +84,6 @@ describe.skipIf(!SMOKE)('RPA 录制回放真实 Chromium 链路', () => {
       await page.locator('#password').fill('do-not-record-this-password');
       await page.getByRole('button', { name: 'Submit' }).click();
       await expect.poll(() => page.locator('#result').textContent()).toBe('Hello Ada');
-      await page.waitForTimeout(50);
       const recorded = await handlers['rpa:stopRecording'](profile.id);
       expect(Object.values(recorded.graph.nodes).map((node) => node.kind)).toEqual([
         'navigate', 'type', 'click',

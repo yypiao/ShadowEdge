@@ -1,7 +1,7 @@
 import type { BrowserProfile, ProxyHealth } from '@shadowedge/core';
 import { ShadowEdgeError } from '@shadowedge/core';
 import { auditFingerprint } from '@shadowedge/fingerprint';
-import { checkPlatformRegion } from './platform-policies.js';
+import { checkPlatformRegion, siteForProfile } from './platform-policies.js';
 
 /**
  * 启动前闸门（T4）：指纹一致 → 代理可达 → 地理对齐，任一不过拒绝启动。
@@ -83,5 +83,16 @@ export async function runLaunchGate(ctx: GateContext, deps: GateDeps): Promise<v
 
   // 第三检：地理对齐，并校验平台站点要求的出口国家/地区。
   checkGeoAlignment(ctx.profile, health);
-  checkPlatformRegion(ctx.profile, health);
+  try {
+    checkPlatformRegion(ctx.profile, health);
+  } catch (error) {
+    const selected = siteForProfile(ctx.profile);
+    const backupProxyId = ctx.profile.backupProxyId && ctx.profile.proxyFailover?.enabled !== false
+      ? ctx.profile.backupProxyId : undefined;
+    // TikTok 卖家后台允许主代理留在国内，视频等无法连接的资源走匹配地区的备用代理。
+    // 主代理国家必须已知，不能用“未知地区”绕过平台闸门；其他平台仍维持原严格策略。
+    if (selected?.platformTag !== 'tiktok' || !health.geo?.countryCode || !backupProxyId) throw error;
+    const backupHealth = await deps.checkProxy(backupProxyId);
+    checkPlatformRegion(ctx.profile, backupHealth);
+  }
 }

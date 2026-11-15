@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import type { BrowserProfile, ProfileProxyStatus } from '@shadowedge/core';
+import { LOCAL_BACKUP_PROXY_ID, type BrowserProfile, type ProfileProxyStatus } from '@shadowedge/core';
 import { generateFingerprint } from '@shadowedge/fingerprint';
+import type { Page } from 'patchright';
 import { BrowserKernel } from '../src/index.js';
 import type { KernelDriver, RunningInstance } from '../src/driver.js';
 
@@ -61,6 +62,34 @@ describe('BrowserKernel 生命周期', () => {
     };
     await kernel.launch(profile, { profileId: profile.id });
     expect(events).toContainEqual(expect.objectContaining({ profileId: profile.id, active: 'primary' }));
+    await kernel.close(profile.id);
+  });
+
+  it('内置本地备用由独立解析器提供，不查询代理凭据仓储', async () => {
+    const driver = makeDriver('local-backup').driver;
+    const credentialLookups: string[] = [];
+    let localResolutions = 0;
+    const kernel = new BrowserKernel({
+      drivers: [driver],
+      resolveProxy: async (proxyId) => {
+        credentialLookups.push(proxyId);
+        return { protocol: 'http', host: '127.0.0.1', port: 1 };
+      },
+      resolveLocalBackup: () => {
+        localResolutions += 1;
+        return { protocol: 'http', host: '127.0.0.1', port: 2 };
+      },
+    });
+    const profile: BrowserProfile = {
+      ...makeProfile('local-backup'), proxyId: 'primary', backupProxyId: LOCAL_BACKUP_PROXY_ID,
+      proxyFailover: { enabled: true },
+    };
+    await kernel.launch(profile, { profileId: profile.id });
+    expect(credentialLookups).toEqual(['primary']);
+    expect(localResolutions).toBe(1);
+    expect(kernel.getProxyStatus(profile.id)).toMatchObject({
+      active: 'primary', backupProxyId: LOCAL_BACKUP_PROXY_ID,
+    });
     await kernel.close(profile.id);
   });
 
@@ -181,6 +210,22 @@ describe('BrowserKernel 生命周期', () => {
     await closing;
     expect(closeCalls).toBe(1);
     expect(kernel.isActive(profile.id)).toBe(false);
+  });
+
+  it('旧内核明确拒绝逐 Tab 路由并保持既有全环境代理行为', async () => {
+    const profile = makeProfile('legacy-tab-routing');
+    const driver = makeDriver(profile.id).driver;
+    const kernel = new BrowserKernel({ drivers: [driver] });
+    await kernel.launch(profile, { profileId: profile.id });
+    // SAFETY: 旧驱动在检查能力后就会抛错，不会读取 Page 的任何属性。
+    const page = {} as Page;
+    await expect(kernel.setTabProxyMode(profile.id, page, 'direct')).rejects.toMatchObject({
+      code: 'E_KERNEL_CAPABILITY_UNSUPPORTED',
+    });
+    await expect(kernel.inspectTabNetworkRouting(profile.id, page)).rejects.toMatchObject({
+      code: 'E_KERNEL_CAPABILITY_UNSUPPORTED',
+    });
+    await kernel.close(profile.id);
   });
 
   it('closeAll 回收全部运行实例', async () => {

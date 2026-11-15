@@ -33,6 +33,7 @@ describe.skipIf(!SMOKE)('RPA 高级录制真实 Chromium 链路', () => {
     const runtime = new KernelRuntimeService(join(dir, 'config'), {});
     runtime.configure({ executablePath, fallbackPolicy: 'require-chromium-cdp' });
     const handlers = createHandlers({
+      ipCheckUrl: 'about:blank',
       logger: createConsoleLogger({ test: 'rpa-advanced-recording-smoke' }),
       emit: () => undefined,
       profileRepo: new ProfileRepository(handle),

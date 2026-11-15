@@ -81,8 +81,8 @@ export function ProxyEditorDialog({ proxy, onClose, onSaved }: Props) {
           <input aria-label="代理密码" type="text" style={input} value={password} onChange={(event) => setPassword(event.target.value)} autoComplete="off" />
         </label>
         <div style={{ marginTop: 16, padding: 12, background: '#eff6ff', borderRadius: 8, color: '#1d4ed8', fontSize: 12 }}>
-          自动链路：系统本地中转 → {host.trim() || '静态代理'}:{port} → 目标网站<br />
-          无需配置中转；本地中转不可用时不会静默直连。
+          智能链路：优先 {host.trim() || '静态代理'}:{port} → 目标网站<br />
+          直连代理失败时才尝试系统本地代理；不会重放已发送的请求。
         </div>
         <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 20 }}>
           <button type="button" onClick={onClose} disabled={busy}>取消</button>

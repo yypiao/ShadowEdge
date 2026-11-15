@@ -56,14 +56,19 @@ export function buildLaunchConfig(
 
   const contextOptions = {
     headless: false,
+    // Patchright 默认追加 --no-sandbox；桌面业务浏览器必须保留 Chromium 进程沙箱。
+    chromiumSandbox: true,
     args,
     userAgent: fp.userAgent,
     // HTTP Client Hints 不受 addInitScript 影响，必须与画像同步覆盖。
     extraHTTPHeaders: buildClientHintHeaders(fp),
     locale: fp.languages[0] ?? 'en-US',
     timezoneId: fp.timezone,
-    viewport: { width: fp.viewport.width, height: fp.viewport.height },
-    deviceScaleFactor: fp.screen.pixelRatio,
+    // 禁用固定 viewport 仿真：窗口缩放和全屏必须产生真实的 innerWidth/innerHeight。
+    // 初始窗口仍由 --window-size 按画像设置；screen 继续由内核保持稳定。
+    viewport: null,
+    // null viewport 不允许同时设置设备指标仿真；DPR 继续由主世界注入保持稳定。
+    deviceScaleFactor: undefined,
     geolocation: fp.geolocation
       ? {
           latitude: fp.geolocation.latitude,

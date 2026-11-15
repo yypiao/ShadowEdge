@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import type { BrowserProfile } from '@shadowedge/core';
+import { LOCAL_BACKUP_PROXY_ID } from '@shadowedge/core/proxy';
 import { toastError, useStore } from '../store.js';
 
 interface Props {
@@ -79,12 +80,17 @@ export function EditProfileDialog({ profile, onClose, onSaved }: Props) {
         <label style={label}>备用代理（下次启动生效）
           <select aria-label="编辑备用代理" style={input} value={backupProxyId} onChange={(event) => setBackupProxyId(event.target.value)}>
             <option value="">不配置备用代理</option>
+            <option value={LOCAL_BACKUP_PROXY_ID}>本地代理（系统自动发现）</option>
             {proxies.filter((proxy) => proxy.id !== proxyId).map((proxy) => <option key={proxy.id} value={proxy.id}>{proxy.label} · {proxy.host}:{proxy.port}</option>)}
           </select>
         </label>
         {backupProxyId && <label style={{ display: 'block', marginTop: 10, fontSize: 12, color: '#475569' }}>
           <input type="checkbox" checked={autoFailover} onChange={(event) => setAutoFailover(event.target.checked)} /> 主代理无法连接时自动切换
-          <div style={{ marginTop: 5, color: '#1976d2' }}>系统本地中转自动生效，备用时浏览器顶部会显示出口 IP。</div>
+          <div style={{ marginTop: 5, color: '#1976d2' }}>
+            {backupProxyId === LOCAL_BACKUP_PROXY_ID
+              ? '主代理失败时经本机代理访问，不会直连，无需填写地址；顶部显示出口 IP。'
+              : '优先直连备用代理，直连失败时自动尝试本地代理；顶部显示出口 IP。'}
+          </div>
         </label>}
         <label style={label}>启动页面（每行一个）
           <textarea aria-label="编辑启动页面" style={{ ...input, minHeight: 84, resize: 'vertical' }} value={startupUrls} onChange={(event) => setStartupUrls(event.target.value)} />

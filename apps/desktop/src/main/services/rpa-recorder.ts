@@ -10,22 +10,29 @@ import type { BrowserKernel } from '@shadowedge/kernel';
 import { buildRecordedGraph } from '@shadowedge/rpa';
 import type { BrowserContext, Disposable, Frame, Page } from 'patchright';
 import { recordingScript, stableElementSelector } from './rpa-recording-script.js';
+import { observeBindingCalls, type RecordingTransport } from './rpa-recording-transport.js';
 
 const MAX_ACTIONS = 500;
 const MAX_SELECTOR_LENGTH = 2048;
 const MAX_TEXT_LENGTH = 10000;
 const MAX_SELECT_VALUES = 100;
+const MAX_RECENT_EVENT_IDS = 2048;
+const MAX_CACHED_FRAME_PATHS = 256;
 
 interface RecordingPage {
   page: Page;
   onFrameNavigated: (frame: Frame) => void;
   onClose: () => void;
+  transport?: RecordingTransport;
+  framePaths: Map<string, string[]>;
+  closeAction?: Extract<RpaRecordedAction, { kind: 'closeTab' }>;
 }
 
 interface RecordingSession {
   context: BrowserContext;
   bindingName: string;
   cleanupKey: string;
+  flushKey: string;
   frameTokenKey: string;
   binding?: Disposable;
   initScript?: Disposable;
@@ -37,8 +44,11 @@ interface RecordingSession {
   ignoredPasswordSelectors: Set<string>;
   droppedActions: number;
   active: boolean;
+  stopping: boolean;
   queue: Promise<void>;
   onContextPage: (page: Page) => void;
+  seenEventIds: Set<string>;
+  seenEventOrder: string[];
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -107,6 +117,7 @@ export class RpaRecorder {
       context,
       bindingName: randomKey('record'),
       cleanupKey: randomKey('cleanup'),
+      flushKey: randomKey('flush'),
       frameTokenKey: randomKey('frame'),
       currentPage: page,
       pages: new Map(),
@@ -115,11 +126,14 @@ export class RpaRecorder {
       ignoredPasswordSelectors: new Set(),
       droppedActions: 0,
       active: false,
+      stopping: false,
       queue: Promise.resolve(),
       onContextPage: () => undefined,
+      seenEventIds: new Set(),
+      seenEventOrder: [],
     };
     session.onContextPage = (created) => {
-      if (!session.active || session.pages.has(created)) return;
+      if (!session.active || session.stopping || session.pages.has(created)) return;
       session.queue = session.queue.then(() => this.adoptPage(session, created));
     };
     // 先占用环境再执行异步浏览器调用，rpa:run 会在同一事件循环中看到录制状态。
@@ -132,6 +146,7 @@ export class RpaRecorder {
       session.initScript = await context.addInitScript(recordingScript, {
         bindingName: session.bindingName,
         cleanupKey: session.cleanupKey,
+        flushKey: session.flushKey,
         frameTokenKey: session.frameTokenKey,
       });
       // 录制前已经存在的标签页也纳入索引，否则关闭或切回这些页面无法准确回放。
@@ -151,18 +166,34 @@ export class RpaRecorder {
     if (!session) {
       throw new ShadowEdgeError('E_RPA_RECORDING_NOT_FOUND', `环境 ${profileId} 没有进行中的录制`);
     }
-    session.active = false;
     this.sessions.delete(profileId);
+    session.stopping = true;
     try {
+      await this.flushPages(session);
       await session.queue;
+      session.active = false;
       return {
         graph: buildRecordedGraph(session.actions),
         ignoredPasswordFields: session.ignoredPasswordSelectors.size,
         droppedActions: session.droppedActions,
       };
     } finally {
+      session.active = false;
       await this.cleanup(session);
     }
+  }
+
+  private claimEvent(session: RecordingSession, payload: Record<string, unknown>): boolean {
+    if (payload.eventId === undefined) return true;
+    if (typeof payload.eventId !== 'string' || payload.eventId.length > 80) return false;
+    if (session.seenEventIds.has(payload.eventId)) return false;
+    session.seenEventIds.add(payload.eventId);
+    session.seenEventOrder.push(payload.eventId);
+    if (session.seenEventOrder.length > MAX_RECENT_EVENT_IDS) {
+      const oldest = session.seenEventOrder.shift();
+      if (oldest) session.seenEventIds.delete(oldest);
+    }
+    return true;
   }
 
   private append(session: RecordingSession, action: RpaRecordedAction): void {
@@ -211,6 +242,7 @@ export class RpaRecorder {
       page,
       onFrameNavigated: () => undefined,
       onClose: () => undefined,
+      framePaths: new Map(),
     };
     record.onFrameNavigated = (frame) => {
       if (!session.active || frame !== page.mainFrame() || session.currentPage !== page) return;
@@ -233,9 +265,16 @@ export class RpaRecorder {
         await page.evaluate(recordingScript, {
           bindingName: session.bindingName,
           cleanupKey: session.cleanupKey,
+          flushKey: session.flushKey,
           frameTokenKey: session.frameTokenKey,
         });
       }
+      record.transport = await observeBindingCalls(
+        session.context,
+        page,
+        session.bindingName,
+        (payload) => this.receiveFromTransport(session, record, payload),
+      ).catch(() => undefined);
     } catch (error) {
       page.off('close', record.onClose);
       page.off('framenavigated', record.onFrameNavigated);
@@ -245,7 +284,8 @@ export class RpaRecorder {
   }
 
   private async adoptPage(session: RecordingSession, page: Page): Promise<void> {
-    if (!session.active || page.isClosed() || session.pages.has(page)) return;
+    // 页面可能在异步纳管前已经关闭；binding 中的关闭前操作仍需建成 tombstone。
+    if (!session.active || session.pages.has(page)) return;
     session.pageOrder.push(page);
     const index = session.pageOrder.length - 1;
     const opener = await page.opener().catch(() => null);
@@ -257,14 +297,17 @@ export class RpaRecorder {
     if (/^https?:\/\//.test(url) && !(previous?.kind === 'navigate' && previous.url === url)) {
       this.append(session, { kind: 'navigate', url });
     }
+    const record = session.pages.get(page);
+    if (page.isClosed() && record) this.closePage(session, record);
   }
 
   private closePage(session: RecordingSession, record: RecordingPage): void {
-    if (!session.pages.has(record.page)) return;
+    if (!session.pages.has(record.page) || record.closeAction) return;
     const index = session.pageOrder.indexOf(record.page);
     if (index < 0) return;
-    this.append(session, { kind: 'closeTab', index });
-    session.pages.delete(record.page);
+    record.closeAction = { kind: 'closeTab', index };
+    this.append(session, record.closeAction);
+    // 保留 tombstone，关闭后才到达的 CDP 事件仍能插入 closeTab 之前。
     session.pageOrder.splice(index, 1);
     if (session.currentPage === record.page && session.pageOrder.length > 0) {
       // 与 closeTab 执行器一致：优先同索引，否则使用最后一个剩余页面。
@@ -278,6 +321,8 @@ export class RpaRecorder {
     token: unknown,
   ): Promise<string[] | undefined> {
     if (typeof token !== 'string' || token.length !== 32) return undefined;
+    const cached = record.framePaths.get(token);
+    if (cached) return cached;
     for (const frame of record.page.frames()) {
       const actual = await frame.evaluate((key) =>
         document.documentElement?.getAttribute(key), session.frameTokenKey).catch(() => undefined);
@@ -296,6 +341,11 @@ export class RpaRecorder {
         }
         current = current.parentFrame();
       }
+      record.framePaths.set(token, selectors);
+      if (record.framePaths.size > MAX_CACHED_FRAME_PATHS) {
+        const oldest = record.framePaths.keys().next().value;
+        if (typeof oldest === 'string') record.framePaths.delete(oldest);
+      }
       return selectors;
     }
     return undefined;
@@ -303,7 +353,8 @@ export class RpaRecorder {
 
   private receiveFromContext(session: RecordingSession, page: Page, payload: unknown): void {
     // close 事件可能先于 binding 回调到达；已纳管页面的关闭前事件仍需进入同一队列。
-    if (!session.active || !isRecord(payload)) return;
+    if (!isRecord(payload)) return;
+    if (!session.active || !this.claimEvent(session, payload)) return;
     session.queue = session.queue.then(async () => {
       if (!session.pages.has(page)) await this.adoptPage(session, page);
       const record = session.pages.get(page);
@@ -311,9 +362,20 @@ export class RpaRecorder {
     });
   }
 
+  private receiveFromTransport(
+    session: RecordingSession,
+    record: RecordingPage,
+    payload: unknown,
+  ): void {
+    if (!isRecord(payload)) return;
+    if (!session.active || !this.claimEvent(session, payload)) return;
+    session.queue = session.queue.then(() => this.receive(session, record, payload));
+  }
+
   private async receive(session: RecordingSession, record: RecordingPage, payload: unknown): Promise<void> {
     if (!isRecord(payload)) return;
     if (payload.kind === 'activate') {
+      if (record.closeAction) return;
       this.ensureCurrentPage(session, record.page);
       return;
     }
@@ -340,16 +402,36 @@ export class RpaRecorder {
       return;
     }
     this.ensureCurrentPage(session, record.page);
-    if (payload.kind === 'click') {
-      this.append(session, { kind: 'click', ...target });
-    } else if (payload.kind === 'type' && validText(payload.value)) {
-      this.append(session, { kind: 'type', ...target, text: payload.value });
+    let action: RpaRecordedAction | undefined;
+    if (payload.kind === 'click') action = { kind: 'click', ...target };
+    else if (payload.kind === 'type' && validText(payload.value)) {
+      action = { kind: 'type', ...target, text: payload.value };
     } else if (payload.kind === 'select' && validText(payload.value)) {
-      this.append(session, { kind: 'select', ...target, value: payload.value });
+      action = { kind: 'select', ...target, value: payload.value };
     } else if (payload.kind === 'select' && validSelectValues(payload.values)) {
-      this.append(session, { kind: 'select', ...target, values: [...payload.values] });
+      action = { kind: 'select', ...target, values: [...payload.values] };
     } else if (payload.kind === 'check' && typeof payload.checked === 'boolean') {
-      this.append(session, { kind: 'check', ...target, checked: payload.checked });
+      action = { kind: 'check', ...target, checked: payload.checked };
+    }
+    if (!action) return;
+    if (record.closeAction) {
+      const closeIndex = session.actions.indexOf(record.closeAction);
+      if (closeIndex >= 0) {
+        if (session.actions.length >= MAX_ACTIONS) session.droppedActions += 1;
+        else session.actions.splice(closeIndex, 0, action);
+        return;
+      }
+    }
+    this.append(session, action);
+  }
+
+  private async flushPages(session: RecordingSession): Promise<void> {
+    for (const record of session.pages.values()) {
+      if (record.page.isClosed()) continue;
+      await record.page.evaluate(async (key) => {
+        const flush: unknown = Reflect.get(window, key);
+        if (typeof flush === 'function') await flush();
+      }, session.flushKey).catch(() => undefined);
     }
   }
 
@@ -358,6 +440,7 @@ export class RpaRecorder {
     for (const record of session.pages.values()) {
       record.page.off('close', record.onClose);
       record.page.off('framenavigated', record.onFrameNavigated);
+      await record.transport?.dispose();
       if (!record.page.isClosed()) {
         await record.page.evaluate((key) => {
           const cleanup: unknown = Reflect.get(window, key);

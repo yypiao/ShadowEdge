@@ -1,0 +1,210 @@
+{
+  "format": "shadowedge-t51-real-failover",
+  "version": 1,
+  "startedAt": "2026-11-08T01:47:42.982Z",
+  "finishedAt": "2026-11-08T01:48:39.066Z",
+  "config": {
+    "primaryId": "t1",
+    "backupId": "os1",
+    "cycles": 10,
+    "upstream": "loopback",
+    "catalogVersion": "156.0.8078.91"
+  },
+  "summary": {
+    "ok": true,
+    "passed": 20,
+    "failed": 0,
+    "skipped": 1
+  },
+  "checks": [
+    {
+      "id": "primary-real-health",
+      "passed": true,
+      "details": {
+        "proxyId": "t1",
+        "exitIp": "42.202.173.92",
+        "countryCode": "CN"
+      }
+    },
+    {
+      "id": "backup-real-health",
+      "passed": true,
+      "details": {
+        "proxyId": "os1",
+        "exitIp": "82.198.243.159",
+        "countryCode": "DE"
+      }
+    },
+    {
+      "id": "primary-browser-exit",
+      "passed": true,
+      "details": {
+        "actual": "42.202.173.92",
+        "expected": "42.202.173.92"
+      }
+    },
+    {
+      "id": "primary-banner-hidden",
+      "passed": true
+    },
+    {
+      "id": "backup-browser-exit-cycle-1",
+      "passed": true,
+      "details": {
+        "actual": "82.198.243.159",
+        "expected": "82.198.243.159",
+        "cycle": 1
+      }
+    },
+    {
+      "id": "backup-route-state",
+      "passed": true
+    },
+    {
+      "id": "backup-browser-exit-cycle-2",
+      "passed": true,
+      "details": {
+        "actual": "82.198.243.159",
+        "expected": "82.198.243.159",
+        "cycle": 2
+      }
+    },
+    {
+      "id": "backup-browser-exit-cycle-3",
+      "passed": true,
+      "details": {
+        "actual": "82.198.243.159",
+        "expected": "82.198.243.159",
+        "cycle": 3
+      }
+    },
+    {
+      "id": "backup-browser-exit-cycle-4",
+      "passed": true,
+      "details": {
+        "actual": "82.198.243.159",
+        "expected": "82.198.243.159",
+        "cycle": 4
+      }
+    },
+    {
+      "id": "backup-browser-exit-cycle-5",
+      "passed": true,
+      "details": {
+        "actual": "82.198.243.159",
+        "expected": "82.198.243.159",
+        "cycle": 5
+      }
+    },
+    {
+      "id": "backup-browser-exit-cycle-6",
+      "passed": true,
+      "details": {
+        "actual": "82.198.243.159",
+        "expected": "82.198.243.159",
+        "cycle": 6
+      }
+    },
+    {
+      "id": "backup-browser-exit-cycle-7",
+      "passed": true,
+      "details": {
+        "actual": "82.198.243.159",
+        "expected": "82.198.243.159",
+        "cycle": 7
+      }
+    },
+    {
+      "id": "backup-browser-exit-cycle-8",
+      "passed": true,
+      "details": {
+        "actual": "82.198.243.159",
+        "expected": "82.198.243.159",
+        "cycle": 8
+      }
+    },
+    {
+      "id": "backup-browser-exit-cycle-9",
+      "passed": true,
+      "details": {
+        "actual": "82.198.243.159",
+        "expected": "82.198.243.159",
+        "cycle": 9
+      }
+    },
+    {
+      "id": "backup-browser-exit-cycle-10",
+      "passed": true,
+      "details": {
+        "actual": "82.198.243.159",
+        "expected": "82.198.243.159",
+        "cycle": 10
+      }
+    },
+    {
+      "id": "backup-banner-real-ip",
+      "passed": true,
+      "details": {
+        "actualBackupIp": "82.198.243.159"
+      }
+    },
+    {
+      "id": "backup-decision-pinned",
+      "passed": true,
+      "details": {
+        "primaryAttempts": 1,
+        "backupConnections": 2,
+        "cycles": 10
+      }
+    },
+    {
+      "id": "domain-resolution-delegated",
+      "passed": true,
+      "details": {
+        "primaryTargets": [
+          "www.google.com:443",
+          "accounts.google.com:443",
+          "update.googleapis.com:443",
+          "httpbin.org:443",
+          "httpbin.org:443",
+          "dl.google.com:443",
+          "www.google.com:443",
+          "api.ip.sb:443",
+          "accounts.google.com:443",
+          "httpbin.org:443",
+          "www.google.com:443",
+          "accounts.google.com:443",
+          "accounts.google.com:443",
+          "accounts.google.com:443",
+          "www.google.com:443",
+          "accounts.google.com:443",
+          "www.google.com:443",
+          "www.google.com:443"
+        ],
+        "backupTargets": [
+          "api.ip.sb:443",
+          "api.ip.sb:443"
+        ]
+      }
+    },
+    {
+      "id": "webrtc-no-unexpected-public-ip",
+      "passed": true,
+      "details": {
+        "candidates": [],
+        "sdpCandidates": [],
+        "candidateAddresses": [],
+        "publicCandidates": []
+      }
+    },
+    {
+      "id": "tiktok-content-and-account",
+      "skipped": true,
+      "reason": "需要匹配地区的真实账号和人工样本；本探针不使用账号或绕过验证码"
+    },
+    {
+      "id": "kernel-status-reclaimed",
+      "passed": true
+    }
+  ]
+}

@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -47,7 +47,9 @@ describe('桌面环境启动生命周期', () => {
       },
     }] });
     const statuses: Array<{ event: IpcEventName; payload: IpcEvents[IpcEventName] }> = [];
+    const states = new StorageStateRepository(handle, new EnvelopeCrypto('00'.repeat(32)));
     const handlers = createHandlers({
+      ipCheckUrl: 'about:blank',
       logger: createConsoleLogger({ test: 'launch-failure' }),
       emit: (event, payload) => statuses.push({ event, payload }),
       profileRepo: profiles,
@@ -55,20 +57,27 @@ describe('桌面环境启动生命周期', () => {
       proxyRepo: new ProxyRepository(handle, new EnvelopeCrypto('00'.repeat(32))),
       accountRepo: new AccountRepository(handle, new EnvelopeCrypto('00'.repeat(32))),
       rpaRepo: new RpaRepository(handle),
-      storageStateRepo: new StorageStateRepository(handle, new EnvelopeCrypto('00'.repeat(32))),
+      storageStateRepo: states,
       audit: new AuditLog(handle),
       sessions: new SessionRepository(handle),
       kernelRuntime: runtime, kernel,
+      profilesDir: join(dir, 'profiles'),
     });
     const profile = await handlers['profile:create']({
       name: 'launch-failure',
       platform: 'host',
       fingerprintSeed: 'launch-failure',
     });
+    states.save(profile.id, {
+      cookies: [], origins: [],
+      history: { database: Buffer.concat([Buffer.from('SQLite format 3\0'), Buffer.alloc(32)]).toString('base64') },
+    });
 
     await expect(handlers['profile:launch']({ profileId: profile.id })).rejects.toMatchObject({
       code: 'E_KERNEL_LAUNCH_FAILED',
     });
+    expect(existsSync(profile.storage.userDataDir)).toBe(false);
+    expect(states.reveal(profile.id)?.history).toBeDefined();
     expect(profiles.get(profile.id)).toMatchObject({
       status: 'idle',
     } satisfies Partial<BrowserProfile>);
@@ -95,6 +104,7 @@ describe('桌面环境启动生命周期', () => {
     const driver: KernelDriver = { name: 'delayed', launch: async () => pending };
     const kernel = new BrowserKernel({ drivers: [driver] });
     const handlers = createHandlers({
+      ipCheckUrl: 'about:blank',
       logger: createConsoleLogger({ test: 'launch-concurrency' }),
       emit: () => undefined,
       profileRepo: profiles,

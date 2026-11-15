@@ -1,4 +1,5 @@
 import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -7,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createConsoleLogger } from '@shadowedge/core';
 import { EnvelopeCrypto } from '@shadowedge/crypto';
 import { BrowserKernel, ChromiumCdpDriver } from '@shadowedge/kernel';
+import type { BrowserContext } from 'patchright';
 import { createHandlers, type Handlers } from '../src/main/handlers.js';
 import { AccountRepository } from '../src/main/services/account-repository.js';
 import { openDatabase, type ShadowEdgeDb } from '../src/main/services/db.js';
@@ -97,6 +99,7 @@ describe.skipIf(!SMOKE)('真实 Chromium 加密快照与崩溃恢复', () => {
       drivers: [new ChromiumCdpDriver({ executablePath, fallbackToPatchright: false })],
     });
     const handlers: Handlers = createHandlers({
+      ipCheckUrl: `${origin}/ip`,
       logger: createConsoleLogger({ test: 'profile-state-smoke' }), emit: () => undefined,
       profileRepo: profiles, groupRepo: new GroupRepository(handle),
       proxyRepo: new ProxyRepository(handle, crypto), accountRepo: new AccountRepository(handle, crypto),
@@ -106,12 +109,17 @@ describe.skipIf(!SMOKE)('真实 Chromium 加密快照与崩溃恢复', () => {
       profilesDir: join(dir, 'profiles'), rpaArtifactsDir: join(dir, 'artifacts'),
     });
     const profile = await handlers['profile:create']({
-      name: 'state-smoke', fingerprintSeed: 'state-smoke', startupUrls: [`${origin}/start`],
+      name: 'state-smoke', fingerprintSeed: 'state-smoke',
+      // 即使用户启动页重复包含检查地址，也只能保留第一个 IP Tab。
+      startupUrls: [`${origin}/ip`, `${origin}/start`],
     });
+    const expectStartupTabs = (context: BrowserContext) => {
+      expect(context.pages().map((page) => page.url())).toEqual([`${origin}/ip`, `${origin}/start`]);
+    };
     try {
       await handlers['profile:launch']({ profileId: profile.id });
       const context = kernel.getAutomationContext(profile.id);
-      expect(context.pages().some((page) => page.url() === `${origin}/start`)).toBe(true);
+      expectStartupTabs(context);
       const page = context.pages().find((item) => item.url() === `${origin}/start`)!;
       await page.goto(origin);
       await page.evaluate(writeState, { localValue: 'local-before-close', indexedValue: 'indexed-before-close' });
@@ -130,6 +138,7 @@ describe.skipIf(!SMOKE)('真实 Chromium 加密快照与崩溃恢复', () => {
 
       await handlers['profile:launch']({ profileId: profile.id });
       const retryContext = kernel.getAutomationContext(profile.id);
+      expectStartupTabs(retryContext);
       const retryPage = retryContext.pages().find((item) => item.url() === `${origin}/start`)!;
       await retryPage.goto(origin);
       expect(await retryPage.evaluate(readIndexedToken)).toBe('indexed-before-close');
@@ -139,6 +148,7 @@ describe.skipIf(!SMOKE)('真实 Chromium 加密快照与崩溃恢复', () => {
       }]);
       await handlers['profile:close'](profile.id);
       expect(existsSync(profile.storage.userDataDir)).toBe(false);
+      expect(states.reveal(profile.id)?.history?.database).toBeDefined();
       expect(states.reveal(profile.id)?.origins[0]?.indexedDB?.[0]?.name).toBe('session-db');
       expect(states.reveal(profile.id)?.origins[0]?.opfs?.[0]?.path).toBe('session.txt');
       const encryptedRow = handle.db.prepare(
@@ -149,6 +159,12 @@ describe.skipIf(!SMOKE)('真实 Chromium 加密快照与崩溃恢复', () => {
 
       const secondLaunch = await handlers['profile:launch']({ profileId: profile.id });
       const restored = kernel.getAutomationContext(profile.id);
+      expectStartupTabs(restored);
+      const history = new DatabaseSync(join(profile.storage.userDataDir, 'Default', 'History'), { readOnly: true });
+      const historyUrls = history.prepare('SELECT url FROM urls').all() as Array<{ url: string }>;
+      history.close();
+      expect(historyUrls.some((item) => item.url === `${origin}/start`)).toBe(true);
+      expect(historyUrls.some((item) => item.url === `${origin}/`)).toBe(true);
       const restoredPage = restored.pages().find((item) => item.url() === `${origin}/start`)!;
       await restoredPage.goto(origin);
       expect(await restoredPage.evaluate(() => localStorage.getItem('login-state'))).toBe('local-before-close');
@@ -169,6 +185,7 @@ describe.skipIf(!SMOKE)('真实 Chromium 加密快照与崩溃恢复', () => {
 
       await handlers['profile:launch']({ profileId: profile.id });
       const recovered = kernel.getAutomationContext(profile.id);
+      expectStartupTabs(recovered);
       const recoveredPage = recovered.pages().find((item) => item.url() === `${origin}/start`)!;
       await recoveredPage.goto(origin);
       expect(await recoveredPage.evaluate(() => localStorage.getItem('login-state'))).toBe('local-after-crash');
