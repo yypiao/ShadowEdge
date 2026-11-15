@@ -1539,3 +1539,27 @@ symbol_level=0 dcheck_always_on=false`。组件构建把单一巨型链接拆成
 > 压力验收：8 实例 × 3 轮及 16 实例 × 2 轮均通过；证据目录 `experiments/probes/results/t70-stress/`。
 > 完整真实串行回归 29 个文件全部通过，共 37 passed / 1 skipped（唯一跳过为真实代理出口人工配置项），
 > 日志位于 `experiments/probes/results/t70-full-smoke/full-smoke-final.log`。
+
+---
+
+## T71 — 真实业务站点公开页验收（部分完成，2026-11-15）
+
+> 新增 `apps/desktop/test/tiktok-site-smoke.test.ts`，使用真实补丁 Chromium、主备代理和独立临时环境，
+> 只访问公开页面并写入无敏感信息的 LocalStorage 标记，不填账号、不处理验证码、不发布。
+> 覆盖 TikTok Shop 卖家公开登录页、平台 Tab 自动代理、普通站自动直连、手动强制代理后的出口差异、
+> MP4/H.264 能力以及关闭重开后的存储连续性；出口报告仅写入调用者指定的本地路径，不纳入版本库。
+>
+> 实测 `t3` 主代理、`t2` 备用时完整通过：卖家页返回 `TikTok Shop Seller Log In | Cross Border`，
+> 路由为主代理，H.264 为 `probably`，普通站与强制代理出口不同，重启后 LocalStorage 标记保留。
+> 证据为本地 `/tmp/shadowedge-t71-tiktok.json`，其中不包含代理凭据或账号信息。
+>
+> 交换为 `t2` 主代理、`t3` 备用时不能记为通过：首轮卖家页、出口差异及存储写入成功，但卖家状态为
+> `partial-backup`，且关闭重开后的 TikTok 导航在 60 秒超时；测试未自动重放该请求。
+> 证据为 `/tmp/shadowedge-t71-tiktok-reversed.json`。清理 hook 单独放宽至 30 秒，导航断言未放宽。
+> 随后独立复测时，`t2` 连首次卖家页导航也在 60 秒超时，证据为
+> `/tmp/shadowedge-t71-tiktok-reversed-recheck.json`；清理 hook 正常结束。说明它不是可稳定复现的“重开后
+> 内核状态损坏”单点，而是 `t2 → TikTok` 链路不稳定，暂不作为 TikTok 通过性基准，也不延长业务导航超时。
+>
+> Amazon 德国站因 `os1` 当前不可用而阻塞，未伪造成功结论。登录态和真实视频上传到草稿仍需在用户的
+> 已登录“英国2”环境中人工协同验收；最终发布始终由用户操作。后续取得有效海外代理后继续 Amazon
+> 与海外主备代理测试；TikTok 公开页回归使用已完整通过的 `t3` 主代理作为基准。
