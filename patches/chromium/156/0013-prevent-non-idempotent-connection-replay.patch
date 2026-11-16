@@ -1,0 +1,137 @@
+diff --git a/net/http/http_network_transaction.cc b/net/http/http_network_transaction.cc
+index c1719e1120..7f87333b1a 100644
+--- a/net/http/http_network_transaction.cc
++++ b/net/http/http_network_transaction.cc
+@@ -2386,6 +2386,19 @@ HttpResponseHeaders* HttpNetworkTransaction::GetResponseHeaders() const {
+ }
+ 
+ bool HttpNetworkTransaction::ShouldResendRequest() const {
++  // ShadowEdge: a reused socket failing mid-request is not proof that a
++  // non-idempotent operation was never processed. Return the original error
++  // and let the caller decide whether to retry instead of duplicating uploads
++  // or seller operations. Explicit caller idempotency still opts into the
++  // standard Chromium retry behavior.
++  const bool is_idempotent =
++      request_->idempotency == IDEMPOTENT ||
++      (request_->idempotency == DEFAULT_IDEMPOTENCY &&
++       HttpUtil::IsMethodIdempotent(request_->method));
++  if (!is_idempotent) {
++    return false;
++  }
++
+   bool connection_is_proven = stream_->IsConnectionReused();
+   bool has_received_headers = GetResponseHeaders() != nullptr;
+ 
+diff --git a/net/http/http_network_transaction_unittest.cc b/net/http/http_network_transaction_unittest.cc
+index 5b3967216b..18dace9c33 100644
+--- a/net/http/http_network_transaction_unittest.cc
++++ b/net/http/http_network_transaction_unittest.cc
+@@ -14624,7 +14624,7 @@ TEST_P(HttpNetworkTransactionTest, RecycleSocketAfterZeroContentLength) {
+   EXPECT_EQ(1, GetIdleSocketCountInTransportSocketPool(session.get()));
+ }
+ 
+-TEST_P(HttpNetworkTransactionTest, ResendRequestOnWriteBodyError) {
++TEST_P(HttpNetworkTransactionTest, ResendExplicitlyIdempotentRequestOnWriteBodyError) {
+   std::vector<std::unique_ptr<UploadElementReader>> element_readers;
+   element_readers.push_back(std::make_unique<UploadBytesElementReader>(
+       base::byte_span_from_cstring("foo")));
+@@ -14638,11 +14638,11 @@ TEST_P(HttpNetworkTransactionTest, ResendRequestOnWriteBodyError) {
+   request[0].load_flags = 0;
+   request[0].traffic_annotation =
+       MutableNetworkTrafficAnnotationTag(TRAFFIC_ANNOTATION_FOR_TESTS);
+-  // Transaction 2: a POST request.  Reuses the socket kept alive from
+-  // transaction 1.  The first attempts fails when writing the POST data.
+-  // This causes the transaction to retry with a new socket.  The second
+-  // attempt succeeds.
++  // Transaction 2 explicitly opts into retry. It reuses the socket kept
++  // alive from transaction 1 and succeeds on a new socket after the write
++  // failure.
+   request[1].method = "POST";
++  request[1].idempotency = IDEMPOTENT;
+   request[1].url = GURL("http://www.google.com/login.cgi");
+   request[1].upload_data_stream = &upload_data_stream;
+   request[1].load_flags = 0;
+@@ -14719,6 +14719,83 @@ TEST_P(HttpNetworkTransactionTest, ResendRequestOnWriteBodyError) {
+   histogram_tester_.ExpectTotalCount(kStreamRequestH3SuccessHistogram, 2);
+ }
+ 
++TEST_P(HttpNetworkTransactionTest, DoNotResendNonIdempotentRequestOnWriteBodyError) {
++  std::vector<std::unique_ptr<UploadElementReader>> element_readers;
++  element_readers.push_back(std::make_unique<UploadBytesElementReader>(
++      base::byte_span_from_cstring("foo")));
++  ElementsUploadDataStream upload_data_stream(std::move(element_readers), 0);
++
++  std::array<HttpRequestInfo, 2> request;
++  // Transaction 1: a GET request that succeeds.  The socket is recycled
++  // after use.
++  request[0].method = "GET";
++  request[0].url = GURL("http://www.google.com/");
++  request[0].load_flags = 0;
++  request[0].traffic_annotation =
++      MutableNetworkTrafficAnnotationTag(TRAFFIC_ANNOTATION_FOR_TESTS);
++  // Transaction 2: a POST request. Reuses the socket kept alive from
++  // transaction 1. The write failure must reach the caller without an
++  // automatic retry because the server may already have consumed the body.
++  request[1].method = "POST";
++  request[1].url = GURL("http://www.google.com/login.cgi");
++  request[1].upload_data_stream = &upload_data_stream;
++  request[1].load_flags = 0;
++  request[1].traffic_annotation =
++      MutableNetworkTrafficAnnotationTag(TRAFFIC_ANNOTATION_FOR_TESTS);
++
++  std::unique_ptr<HttpNetworkSession> session(CreateSession(&session_deps_));
++
++  // The first socket is used for transaction 1 and the first attempt of
++  // transaction 2.
++
++  // The response of transaction 1.
++  MockRead data_reads1[] = {
++      MockRead("HTTP/1.1 200 OK\r\nContent-Length: 11\r\n\r\n"),
++      MockRead("hello world"),
++      MockRead(SYNCHRONOUS, OK),
++  };
++  // The mock write results of transaction 1 and the first attempt of
++  // transaction 2.
++  MockWrite data_writes1[] = {
++      MockWrite(SYNCHRONOUS, 64),                      // GET
++      MockWrite(SYNCHRONOUS, 93),                      // POST
++      MockWrite(SYNCHRONOUS, ERR_CONNECTION_ABORTED),  // POST data
++  };
++  StaticSocketDataProvider data1(data_reads1, data_writes1);
++
++  session_deps_.socket_factory->AddSocketDataProvider(&data1);
++
++  for (int i = 0; i < 2; ++i) {
++    HttpNetworkTransaction trans(DEFAULT_PRIORITY, session.get());
++
++    TestCompletionCallback callback;
++
++    int rv = trans.Start(&request[i], callback.callback(), NetLogWithSource());
++    EXPECT_THAT(rv, IsError(ERR_IO_PENDING));
++
++    rv = callback.WaitForResult();
++    if (i == 1) {
++      EXPECT_THAT(rv, IsError(ERR_CONNECTION_ABORTED));
++      continue;
++    }
++    EXPECT_THAT(rv, IsOk());
++
++    const HttpResponseInfo* response = trans.GetResponseInfo();
++    ASSERT_TRUE(response);
++
++    EXPECT_TRUE(response->headers);
++    EXPECT_EQ("HTTP/1.1 200 OK", response->headers->GetStatusLine());
++
++    std::string response_data;
++    rv = ReadTransaction(&trans, &response_data);
++    EXPECT_THAT(rv, IsOk());
++    EXPECT_EQ("hello world", response_data);
++  }
++
++  // Both initial stream establishments succeeded; no retry was attempted.
++  histogram_tester_.ExpectTotalCount(kStreamRequestH3SuccessHistogram, 2);
++}
++
+ // Test the request-challenge-retry sequence for basic auth when there is
+ // an identity in the URL. The request should be sent as normal, but when
+ // it fails the identity from the URL is used to answer the challenge.

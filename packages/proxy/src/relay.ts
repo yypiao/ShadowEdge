@@ -55,11 +55,13 @@ function parseConnectAuthority(authority: string): TunnelTarget {
   let portText = '443';
   if (authority.startsWith('[')) {
     const closing = authority.indexOf(']');
-    if (closing < 0) throw new ShadowEdgeError('E_PROXY_UNREACHABLE', 'CONNECT IPv6 地址缺少右括号');
+    if (closing < 0)
+      throw new ShadowEdgeError('E_PROXY_UNREACHABLE', 'CONNECT IPv6 地址缺少右括号');
     host = authority.slice(1, closing);
     const suffix = authority.slice(closing + 1);
     if (suffix) {
-      if (!suffix.startsWith(':')) throw new ShadowEdgeError('E_PROXY_UNREACHABLE', 'CONNECT 地址格式无效');
+      if (!suffix.startsWith(':'))
+        throw new ShadowEdgeError('E_PROXY_UNREACHABLE', 'CONNECT 地址格式无效');
       portText = suffix.slice(1);
     }
   } else {
@@ -87,6 +89,9 @@ function readHead(socket: Socket): Promise<ParsedHead> {
       const sep = buf.indexOf('\r\n\r\n');
       if (sep !== -1) {
         socket.off('data', onData);
+        // 上游建连期间若继续保持 flowing，稍后到达的正文会在没有监听器时丢失。
+        // head.rest 只保留与头部同批到达的字节，其余数据由 pipe 建立后恢复读取。
+        socket.pause();
         const raw = buf.subarray(0, sep + 4).toString('latin1');
         const [method = '', target = ''] = raw.split('\r\n')[0]!.split(' ');
         resolve({ method, target, raw, rest: buf.subarray(sep + 4) });
@@ -99,14 +104,20 @@ function readHead(socket: Socket): Promise<ParsedHead> {
   });
 }
 
-export async function startRelay(proxy: RelayProxy, options: RelayOptions = {}): Promise<RelayHandle> {
+export async function startRelay(
+  proxy: RelayProxy,
+  options: RelayOptions = {},
+): Promise<RelayHandle> {
   const timeoutMs = options.timeoutMs ?? 30000;
 
-  const tunnel = createTunnelConnector({ ...proxy }, {
-    timeoutMs,
-    upstream: options.upstream,
-    fallbackUpstream: options.fallbackUpstream,
-  });
+  const tunnel = createTunnelConnector(
+    { ...proxy },
+    {
+      timeoutMs,
+      upstream: options.upstream,
+      fallbackUpstream: options.fallbackUpstream,
+    },
+  );
   const openUpstream = (target: TunnelTarget): Promise<Socket> =>
     isDirectHost(target.host)
       ? new Promise((resolve, reject) => {
@@ -145,12 +156,14 @@ export async function startRelay(proxy: RelayProxy, options: RelayOptions = {}):
           client.write('HTTP/1.1 200 Connection established\r\n\r\n');
           if (head.rest.length > 0) upstream.write(head.rest);
           client.pipe(upstream).pipe(client);
+          client.resume();
           return;
         }
 
         // 普通 HTTP 请求：request-line 是绝对 URI，转 origin-form 后转发到 80 端口
         const url = new URL(head.target);
-        if (url.protocol !== 'http:') throw new ShadowEdgeError('E_PROXY_UNREACHABLE', '普通代理请求仅支持 HTTP');
+        if (url.protocol !== 'http:')
+          throw new ShadowEdgeError('E_PROXY_UNREACHABLE', '普通代理请求仅支持 HTTP');
         const port = Number(url.port || 80);
         const host = url.hostname.replace(/^\[|\]$/g, '');
         const upstream = await openUpstream({ host, port, scheme: 'http' });
@@ -162,9 +175,12 @@ export async function startRelay(proxy: RelayProxy, options: RelayOptions = {}):
         upstream.write(rewritten);
         if (head.rest.length > 0) upstream.write(head.rest);
         client.pipe(upstream).pipe(client);
+        client.resume();
       } catch (error) {
         if (!client.destroyed) {
-          client.write(`HTTP/1.1 502 Bad Gateway\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\nrelay: ${(error as Error).message}`);
+          client.write(
+            `HTTP/1.1 502 Bad Gateway\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\nrelay: ${(error as Error).message}`,
+          );
           client.end();
         }
       }

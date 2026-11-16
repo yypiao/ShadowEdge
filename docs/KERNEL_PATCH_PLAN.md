@@ -100,6 +100,12 @@ kernel 模式不再生成 JS Worker/Blob/URL 包装。
 - 完整内核及双观察代理真实验收已完成：跨域导航/重定向、上传、Dedicated/Shared/Service Worker、iframe、
   WebSocket、共享 Cookie、同环境双 Tab 与多 Chromium 实例均通过，详见 `docs/NEXT_TASKS.md` T68/T69。
 
+### P9 非幂等请求连接失败防重放（0013）
+
+- `HttpNetworkTransaction::ShouldResendRequest()` 对默认幂等性的 POST、上传及其他非幂等方法不再因复用连接写正文失败而自动换连接重发；原错误返回调用方，由产品决定后续新连接路由或等待用户显式重试。
+- 显式 `IDEMPOTENT` 请求以及按 HTTP 方法判定为幂等的默认请求保留 Chromium 原生重试行为，不扩大禁用范围。
+- 原生参数化测试同时覆盖“显式幂等 POST 写失败后重试成功”和“普通 POST 写失败只返回原错误”，真实 Chromium 另以 16MiB multipart 验证中断不重复接收、显式重试才经备用上传。
+
 ## 3. 构建流水线
 
 ```bash
