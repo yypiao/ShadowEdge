@@ -103,6 +103,26 @@ HTTPS 中继只能看到 CONNECT 的协议、主机名和端口，看不到 URL 
 
 ## 账号与个人配置云同步
 
+### 服务器安装与部署
+
+Ubuntu/Debian 服务器可使用根目录的一键脚本；macOS 也可用于本地部署。首次安装：
+
+```bash
+chmod +x .start.sh
+./.start.sh install
+```
+
+安装完成后编辑 `.env`，填写真实的 MySQL `DATABASE_URL`。需要邮箱验证或找回密码时，再配置 `SMTP_URL` 和 `MAIL_FROM`。MySQL 8 数据库需要提前准备好，首次启动会自动建表和迁移。
+
+```bash
+./.start.sh          # 构建、部署并启动，默认端口 8787
+./.start.sh status   # 查看运行状态
+./.start.sh logs     # 查看实时日志
+./.start.sh stop     # 停止服务
+```
+
+脚本通过 `nohup` 保持服务运行，PID 和日志保存在已忽略的 `data/server/`。重启服务器后需要重新执行 `./.start.sh`；公网部署应在服务前增加 HTTPS 反向代理，不要直接暴露明文 HTTP。
+
 1. 在仓库根目录 `.env` 配置 MySQL `DATABASE_URL` 和至少 32 位随机 `JWT_SECRET`；需要邮件验证/找回密码时再配置 `SMTP_URL`。
 2. 执行 `pnpm dev:server`，首次启动会自动执行 MySQL migration。
 3. 打开桌面端“设置 → 账号与个人配置云同步”，确认账号服务主机地址并点击“保存并测试连接”；其他电脑填写主机的局域网地址，例如 `http://192.168.50.83:8787`，而不是新电脑自己的 `127.0.0.1`。HTTP 仅用于可信局域网。
