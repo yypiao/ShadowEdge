@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { BrowserOpfsEntrySnapshot, BrowserStorageState } from '@shadowedge/core';
-import { countOpfsFiles, withinOpfsBudget } from '../src/main/services/profile-state.js';
+import { countOpfsFiles, ensureContextHasPage, resolveStartupUrls, withinOpfsBudget } from '../src/main/services/profile-state.js';
 
 function stateWithOpfs(...origins: BrowserOpfsEntrySnapshot[][]): BrowserStorageState {
   return {
@@ -31,5 +31,51 @@ describe('OPFS 快照安全预算', () => {
     ];
     expect(withinOpfsBudget(stateWithOpfs(entries))).toBe(true);
     expect(countOpfsFiles(stateWithOpfs(entries))).toBe(1);
+  });
+});
+
+
+describe('上次标签页恢复', () => {
+  const state = (openTabs?: string[]): BrowserStorageState => ({
+    cookies: [], origins: [], ...(openTabs === undefined ? {} : { openTabs }),
+  });
+
+  it('旧快照沿用预设启动页，新快照优先恢复实际上次标签页', () => {
+    expect(resolveStartupUrls('https://ip.example/', ['https://preset.example/'], state())).toEqual([
+      'https://ip.example/', 'https://preset.example/',
+    ]);
+    expect(resolveStartupUrls(
+      'https://ip.example/',
+      ['https://preset.example/'],
+      state(['https://ip.example/', 'https://shop.example/orders', 'https://shop.example/orders']),
+    )).toEqual(['https://ip.example/', 'https://shop.example/orders', 'https://shop.example/orders']);
+  });
+
+  it('记住用户清空业务标签页的选择，并忽略不可恢复地址', () => {
+    expect(resolveStartupUrls('https://ip.example/', ['https://preset.example/'], state([])))
+      .toEqual(['https://ip.example/']);
+    expect(resolveStartupUrls(
+      'https://ip.example/', [], state(['file:///etc/passwd', 'not-a-url', 'https://safe.example/']),
+    )).toEqual(['https://ip.example/', 'https://safe.example/']);
+  });
+});
+
+
+describe('持久化浏览器状态恢复', () => {
+  it('临时恢复页创建前保留真实页面，避免关闭最后一页时退出浏览器', async () => {
+    const pages: object[] = [];
+    const context = {
+      pages: () => pages,
+      newPage: async () => {
+        const page = {};
+        pages.push(page);
+        return page;
+      },
+    };
+
+    await ensureContextHasPage(context);
+    await ensureContextHasPage(context);
+
+    expect(pages).toHaveLength(1);
   });
 });

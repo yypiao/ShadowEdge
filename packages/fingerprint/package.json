@@ -20,6 +20,7 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "@photostructure/tz-lookup": "11.8.0",
     "@shadowedge/core": "workspace:*"
   }
 }

@@ -2,14 +2,14 @@
   "name": "@shadowedge/desktop",
   "version": "0.1.0",
   "private": true,
-  "description": "ShadowEdge 桌面客户端（Electron + React）",
+  "description": "钧界 JUNJIE 桌面客户端（Electron + React）",
   "main": "dist/main/index.js",
   "scripts": {
     "dev": "electron-vite dev",
     "build": "electron-vite build",
     "typecheck": "tsc --noEmit -p tsconfig.json",
-    "package": "electron-builder --dir",
-    "dist": "electron-builder"
+    "package": "pnpm build && node scripts/package.mjs --dir",
+    "dist": "pnpm build && node scripts/package.mjs"
   },
   "dependencies": {
     "@shadowedge/core": "workspace:*",
@@ -31,5 +31,6 @@
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
     "zustand": "^5.0.2"
-  }
+  },
+  "author": "JUNJIE"
 }

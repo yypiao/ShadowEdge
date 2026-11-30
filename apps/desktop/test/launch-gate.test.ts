@@ -84,6 +84,40 @@ describe('启动前闸门（T4）', () => {
     });
   });
 
+  it('指纹坐标与代理出口过远 → E_PROXY_GEO_MISMATCH', async () => {
+    const profile = makeProfile('America/New_York');
+    profile.fingerprint.geolocation = { latitude: 40.7128, longitude: -74.006, accuracy: 50 };
+    const miamiExit: ProxyHealth = {
+      ...healthyCn,
+      geo: {
+        country: 'United States', countryCode: 'US', timezone: 'America/New_York',
+        latitude: 25.7617, longitude: -80.1918,
+      },
+    };
+    await expect(runLaunchGate({ profile }, { checkProxy: async () => miamiExit }))
+      .rejects.toMatchObject({
+        code: 'E_PROXY_GEO_MISMATCH',
+        details: {
+          fingerprintGeolocation: { latitude: 40.7128, longitude: -74.006, accuracy: 50 },
+          exitGeolocation: { latitude: 25.7617, longitude: -80.1918 },
+          maxDistanceKm: 1000,
+        },
+      });
+  });
+
+  it('同一时区不同城市且距离在容差内 → 放行', async () => {
+    const profile = makeProfile('Europe/Berlin');
+    profile.fingerprint.geolocation = { latitude: 52.52, longitude: 13.405, accuracy: 50 };
+    const frankfurtExit: ProxyHealth = {
+      ...healthyCn,
+      geo: {
+        country: 'Germany', countryCode: 'DE', timezone: 'Europe/Berlin',
+        latitude: 50.1109, longitude: 8.6821,
+      },
+    };
+    await expect(runLaunchGate({ profile }, { checkProxy: async () => frankfurtExit })).resolves.toBeUndefined();
+  });
+
   it('TikTok 允许已知国内主代理与匹配地区备用代理，其他平台不放宽', async () => {
     const profile: BrowserProfile = {
       ...makeProfile('Asia/Shanghai'),

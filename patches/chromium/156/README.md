@@ -37,6 +37,8 @@
 | 0011 | 0011-tab-network-routing.patch | NetworkService 按稳定 Tab ID 执行 auto/proxy/direct；可信导航元数据、逐跳重定向、子资源/Worker/WebSocket 路由及原生三态 InfoBar | 双观察代理覆盖导航、上传、iframe、Worker、WebSocket、共享 Cookie、双 Tab 与多实例；切换不重放在途请求，错误授权拒绝 |
 | 0012 | 0012-preserve-tab-routing-load-flags.patch | 在完整 `ConfigureUrlRequest()` 后应用 Tab 直连标记，避免普通子资源与 CORS 预检的 `LOAD_BYPASS_PROXY` 被后续配置覆盖 | 跨域子资源、预检、Worker 与 WebSocket 均按所属 Tab 路由；完整真实回归通过 |
 | 0013 | 0013-prevent-non-idempotent-connection-replay.patch | 复用连接写正文失败时，默认非幂等请求不再由网络事务自动换连接重放；显式幂等请求保留原生重试 | 原生参数化测试覆盖显式幂等 POST 可重试与普通 POST 不重试；真实 16MiB 上传中断不重复接收 |
+| 0014 | 0014-window-name-label.patch | 将环境名接入原生 `--window-name`，在 macOS 标签栏左侧显示固定名称，160px 超长省略；补齐路由测试桩 | 多实例名称启动配置隔离；原生测试覆盖默认隐藏、长名称、水平顺序和垂直居中 |
+| 0015 | 0015-consolidate-proxy-status.patch | 将备用/部分备用/失败状态合并进现有路由 InfoBar；清除旧独立状态条，详细出口与失败域名留在主应用 | 真实双实例探针 24 项通过；覆盖新 Tab、主路由隐藏、参数鉴权与实例隔离 |
 
 **0005 关键教训**：加噪必须放在带 `ExceptionState` 的 IDL 入口重载，而非无异常版——
 内部 C++ 路径（如 OfflineAudioContext 渲染结果拷贝）走无异常版，若在空 buffer 上

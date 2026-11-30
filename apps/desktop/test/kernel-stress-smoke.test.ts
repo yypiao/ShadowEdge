@@ -153,7 +153,7 @@ describe.skipIf(!SMOKE)('T70 多 Chromium 实例压力与隔离', () => {
     );
     kernel = new BrowserKernel({
       drivers: [new ChromiumCdpDriver({ executablePath, fallbackToPatchright: false })],
-      resolveProxy: async (proxyId) => {
+      resolveProxy: async (_profileId, proxyId) => {
         const proxy = proxyById.get(proxyId);
         if (!proxy) throw new Error('未知压力测试代理');
         return { protocol: 'http', host: '127.0.0.1', port: portOf(proxy.server) };

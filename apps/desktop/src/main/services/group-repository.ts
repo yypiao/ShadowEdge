@@ -4,6 +4,7 @@ import { allRows, getRow, type ShadowEdgeDb } from './db.js';
 
 interface GroupRow {
   id: string;
+  workspace_id: string | null;
   org_id: string;
   name: string;
   color: string | null;
@@ -14,6 +15,7 @@ interface GroupRow {
 function toGroup(row: GroupRow): ProfileGroup {
   return {
     id: row.id,
+    workspaceId: row.workspace_id ?? undefined,
     orgId: row.org_id,
     name: row.name,
     color: row.color ?? undefined,
@@ -46,6 +48,7 @@ export class GroupRepository {
     const now = new Date().toISOString();
     const group: ProfileGroup = {
       id,
+      workspaceId: existing?.workspaceId ?? getRow<{ value: string }>(this.handle.db, "SELECT value FROM meta WHERE key='local_workspace_id'")?.value,
       orgId: 'local',
       name,
       color: input.color,
@@ -54,11 +57,11 @@ export class GroupRepository {
     };
     try {
       this.handle.db.prepare(
-        `INSERT INTO profile_groups (id, org_id, name, color, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?)
-         ON CONFLICT(id) DO UPDATE SET name=excluded.name, color=excluded.color,
+        `INSERT INTO profile_groups (id, workspace_id, org_id, name, color, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET workspace_id=excluded.workspace_id, name=excluded.name, color=excluded.color,
            updated_at=excluded.updated_at`,
-      ).run(group.id, group.orgId, group.name, group.color ?? null, group.createdAt, group.updatedAt);
+      ).run(group.id, group.workspaceId ?? null, group.orgId, group.name, group.color ?? null, group.createdAt, group.updatedAt);
     } catch (error) {
       throw new ShadowEdgeError('E_PROFILE_INVALID', '分组名称已存在或无法保存', { cause: error });
     }

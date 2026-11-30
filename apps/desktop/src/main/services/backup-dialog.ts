@@ -14,7 +14,7 @@ export async function saveProfileBackupDialog(
   }
   const result = await dialog.showSaveDialog({
     defaultPath: fileName,
-    filters: [{ name: 'ShadowEdge 加密环境备份', extensions: ['sebackup'] }],
+    filters: [{ name: '钧界 加密环境备份', extensions: ['sebackup'] }],
   });
   if (result.canceled || !result.filePath) return undefined;
   writeFileSync(result.filePath, contents, { encoding: 'utf8', mode: 0o600 });
@@ -24,7 +24,7 @@ export async function saveProfileBackupDialog(
 export async function readProfileBackupDialog(): Promise<string | undefined> {
   const result = await dialog.showOpenDialog({
     properties: ['openFile'],
-    filters: [{ name: 'ShadowEdge 加密环境备份', extensions: ['sebackup'] }],
+    filters: [{ name: '钧界 加密环境备份', extensions: ['sebackup'] }],
   });
   const path = result.filePaths[0];
   if (result.canceled || !path) return undefined;

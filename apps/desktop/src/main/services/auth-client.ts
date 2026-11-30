@@ -1,0 +1,192 @@
+import { hostname } from 'node:os';
+import { ShadowEdgeError } from '@shadowedge/core';
+import type {
+  AuthForgotPasswordInput, AuthLoginInput, AuthMailRequestResult, AuthRegisterInput, AuthRegisterResult,
+  AuthResendVerificationInput, AuthResetPasswordInput, AuthResetPasswordResult, AuthSessionInfo,
+  AuthVerifyEmailInput, AuthVerifyEmailResult, AuthServerConfig, AuthServerHealth, ErrorCode, Platform,
+} from '@shadowedge/core';
+import type { SecureJsonStore } from './secure-store.js';
+
+interface StoredAuth { session: AuthSessionInfo; accessToken: string; refreshToken: string }
+
+export function normalizeAuthServerUrl(value: string): string {
+  let url: URL;
+  try {
+    url = new URL(value.trim());
+  } catch (error) {
+    throw new ShadowEdgeError('E_AUTH_INVALID_INPUT', '主机地址必须是完整 HTTP(S) URL，例如 http://192.168.1.10:8787', { cause: error });
+  }
+  if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password ||
+    url.pathname !== '/' || url.search || url.hash) {
+    throw new ShadowEdgeError('E_AUTH_INVALID_INPUT', '主机地址仅允许不含路径、参数和凭据的 HTTP(S) URL');
+  }
+  return url.origin;
+}
+
+function storedServerConfig(value: unknown): AuthServerConfig {
+  if (typeof value !== 'object' || value === null) throw new Error('主机配置格式无效');
+  const config = value as Record<string, unknown>;
+  if (typeof config.url !== 'string' || !['default', 'environment', 'custom'].includes(String(config.source))) {
+    throw new Error('主机配置格式无效');
+  }
+  return { url: normalizeAuthServerUrl(config.url), source: config.source as AuthServerConfig['source'] };
+}
+type TokenResponse = StoredAuth;
+
+function isSession(value: unknown): value is AuthSessionInfo {
+  if (typeof value !== 'object' || value === null) return false;
+  const session = value as Record<string, unknown>;
+  return typeof session.deviceId === 'string' && typeof session.accessExpiresAt === 'string' &&
+    typeof session.user === 'object' && session.user !== null && typeof session.workspace === 'object' && session.workspace !== null;
+}
+function storedAuth(value: unknown): StoredAuth {
+  if (typeof value !== 'object' || value === null) throw new Error('登录存储格式无效');
+  const auth = value as Record<string, unknown>;
+  if (!isSession(auth.session) || typeof auth.accessToken !== 'string' || typeof auth.refreshToken !== 'string') throw new Error('登录存储格式无效');
+  return { session: auth.session, accessToken: auth.accessToken, refreshToken: auth.refreshToken };
+}
+function tokenResponse(value: unknown): TokenResponse {
+  const parsed = storedAuth(value);
+  return parsed;
+}
+function platform(): Platform { return process.platform === 'darwin' ? 'macos' : process.platform === 'win32' ? 'windows' : 'linux' }
+
+export class AuthClient {
+  private baseUrl: string;
+  private serverSource: AuthServerConfig['source'];
+
+  constructor(
+    private readonly store: SecureJsonStore,
+    private readonly deviceId: () => string,
+    baseUrl?: string,
+  ) {
+    const saved = store.read('server', storedServerConfig);
+    const environmentUrl = baseUrl ?? process.env.SHADOWEDGE_SERVER_URL;
+    this.baseUrl = saved?.url ?? normalizeAuthServerUrl(environmentUrl ?? 'http://127.0.0.1:8787');
+    this.serverSource = saved?.source ?? (environmentUrl ? 'environment' : 'default');
+  }
+
+  getServerConfig(): AuthServerConfig { return { url: this.baseUrl, source: this.serverSource } }
+
+  setServerConfig(input: { url: string }): AuthServerConfig {
+    const url = normalizeAuthServerUrl(input.url);
+    if (url !== this.baseUrl) {
+      // 旧主机签发的令牌绝不能被转发到用户刚配置的另一台主机。
+      this.store.delete('session');
+    }
+    this.baseUrl = url;
+    this.serverSource = 'custom';
+    this.store.write('server', this.getServerConfig());
+    return this.getServerConfig();
+  }
+
+  async checkServer(): Promise<AuthServerHealth> {
+    const health = await this.request<{ status?: unknown }>('/healthz', {});
+    if (health.status !== 'ok') {
+      throw new ShadowEdgeError('E_AUTH_SERVICE_UNAVAILABLE', '目标地址不是可用的 ShadowEdge 主机', { retryable: true });
+    }
+    return { url: this.baseUrl, status: 'ok' };
+  }
+
+  getSession(): AuthSessionInfo | undefined { return this.read()?.session }
+  getDeviceId(): string | undefined { return this.read()?.session.deviceId }
+
+  async register(input: AuthRegisterInput): Promise<AuthRegisterResult> {
+    return this.request<AuthRegisterResult>('/v1/auth/register', { method: 'POST', body: input });
+  }
+  async verifyEmail(input: AuthVerifyEmailInput): Promise<AuthVerifyEmailResult> {
+    return this.request<AuthVerifyEmailResult>('/v1/auth/verify-email', { method: 'POST', body: input });
+  }
+  async resendVerification(input: AuthResendVerificationInput): Promise<AuthMailRequestResult> {
+    return this.request<AuthMailRequestResult>('/v1/auth/resend-verification', { method: 'POST', body: input });
+  }
+  async forgotPassword(input: AuthForgotPasswordInput): Promise<AuthMailRequestResult> {
+    return this.request<AuthMailRequestResult>('/v1/auth/password/forgot', { method: 'POST', body: input });
+  }
+  async resetPassword(input: AuthResetPasswordInput): Promise<AuthResetPasswordResult> {
+    return this.request<AuthResetPasswordResult>('/v1/auth/password/reset', { method: 'POST', body: input });
+  }
+
+  async login(input: AuthLoginInput): Promise<AuthSessionInfo> {
+    const result = await this.request<unknown>('/v1/auth/login', {
+      method: 'POST', body: { ...input, device: { deviceId: this.deviceId(), name: hostname(), platform: platform() } },
+    });
+    const tokens = tokenResponse(result);
+    this.store.write('session', tokens);
+    return tokens.session;
+  }
+
+  async logout(): Promise<void> {
+    try { await this.authorized<void>('/v1/auth/logout', { method: 'POST' }); }
+    catch { /* 离线退出只撤销本地凭据，不阻断本地功能。 */ }
+    finally { this.store.delete('session'); }
+  }
+
+  async authorized<T>(path: string, options: { method?: string; body?: unknown; query?: Record<string, string> } = {}, retry = true): Promise<T> {
+    let auth = this.read();
+    if (!auth) throw new ShadowEdgeError('E_AUTH_REQUIRED', '请先登录账号');
+    if (Date.parse(auth.session.accessExpiresAt) <= Date.now() + 15_000) auth = await this.refresh(auth.refreshToken);
+    try {
+      return await this.request<T>(path, { ...options, accessToken: auth.accessToken });
+    } catch (error) {
+      if (retry && error instanceof ShadowEdgeError && (error.code === 'E_AUTH_SESSION_EXPIRED' || error.code === 'E_AUTH_REQUIRED')) {
+        auth = await this.refresh(auth.refreshToken);
+        return this.request<T>(path, { ...options, accessToken: auth.accessToken });
+      }
+      throw error;
+    }
+  }
+
+  private async refresh(refreshToken: string): Promise<StoredAuth> {
+    try {
+      const next = tokenResponse(await this.request<unknown>('/v1/auth/refresh', { method: 'POST', body: { refreshToken } }));
+      this.store.write('session', next);
+      return next;
+    } catch (error) {
+      if (error instanceof ShadowEdgeError && (error.code === 'E_AUTH_SESSION_EXPIRED' || error.code === 'E_AUTH_REQUIRED')) this.store.delete('session');
+      throw error;
+    }
+  }
+  private read(): StoredAuth | undefined { return this.store.read('session', storedAuth) }
+
+  private async request<T>(path: string, options: {
+    method?: string; body?: unknown; accessToken?: string; query?: Record<string, string>;
+  }): Promise<T> {
+    const url = new URL(path, this.baseUrl);
+    for (const [key, value] of Object.entries(options.query ?? {})) url.searchParams.set(key, value);
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 10_000);
+    try {
+      const response = await fetch(url, {
+        method: options.method ?? 'GET',
+        headers: {
+          accept: 'application/json',
+          ...(options.body !== undefined ? { 'content-type': 'application/json' } : {}),
+          ...(options.accessToken ? { authorization: `Bearer ${options.accessToken}` } : {}),
+        },
+        body: options.body === undefined ? undefined : JSON.stringify(options.body), signal: controller.signal,
+      });
+      const value: unknown = await response.json().catch(() => undefined);
+      if (!response.ok) throw serverError(response.status, value);
+      return value as T;
+    } catch (error) {
+      if (error instanceof ShadowEdgeError) throw error;
+      throw new ShadowEdgeError('E_AUTH_SERVICE_UNAVAILABLE', '无法连接账号与同步服务；本地配置和离线功能不受影响', {
+        retryable: true, cause: error,
+      });
+    } finally { clearTimeout(timer); }
+  }
+}
+
+function serverError(status: number, value: unknown): ShadowEdgeError {
+  if (typeof value === 'object' && value !== null) {
+    const payload = value as Record<string, unknown>;
+    if (typeof payload.code === 'string' && typeof payload.message === 'string') {
+      return new ShadowEdgeError(payload.code as ErrorCode, payload.message, {
+        retryable: payload.retryable === true,
+        details: typeof payload.details === 'object' && payload.details !== null ? payload.details as Record<string, unknown> : undefined,
+      });
+    }
+  }
+  return new ShadowEdgeError(status === 401 ? 'E_AUTH_SESSION_EXPIRED' : 'E_AUTH_SERVICE_UNAVAILABLE', `账号服务请求失败（HTTP ${status}）`, { retryable: status >= 500 });
+}

@@ -6,7 +6,7 @@ interface CacheEntry {
   expiresAt: number;
 }
 
-/** 按代理隔离 TTL 与在途请求；失败不会复活过期缓存，也不会污染其他代理。 */
+/** 按代理 + 环境前置隔离 TTL 与在途请求；同一出口的不同链路不得共用检测结果。 */
 export class ProxyHealthCache {
   private readonly entries = new Map<Uuid, CacheEntry>();
   private readonly pending = new Map<Uuid, Promise<ProxyHealth>>();
@@ -19,20 +19,24 @@ export class ProxyHealthCache {
   }
 
   invalidate(proxyId: Uuid): void {
-    this.entries.delete(proxyId);
+    for (const key of this.entries.keys()) {
+      if (key === proxyId || key.startsWith(`${proxyId}\0`)) this.entries.delete(key);
+    }
   }
 
   async get(
     proxyId: Uuid,
     loader: () => Promise<ProxyHealth>,
     forceRefresh = false,
+    upstreamId?: Uuid,
   ): Promise<ProxyHealth> {
+    const key = upstreamId ? `${proxyId}\0${upstreamId}` : proxyId;
     const at = this.now();
-    const cached = this.entries.get(proxyId);
+    const cached = this.entries.get(key);
     if (!forceRefresh && cached && at < cached.expiresAt) {
       return this.decorate(cached, true);
     }
-    const existing = this.pending.get(proxyId);
+    const existing = this.pending.get(key);
     if (existing) return existing;
     const request = (async () => {
       const health = await loader();
@@ -42,14 +46,14 @@ export class ProxyHealthCache {
         cachedAt,
         expiresAt: cachedAt + this.ttlMs,
       };
-      this.entries.set(proxyId, entry);
+      this.entries.set(key, entry);
       return this.decorate(entry, false);
     })();
-    this.pending.set(proxyId, request);
+    this.pending.set(key, request);
     try {
       return await request;
     } finally {
-      if (this.pending.get(proxyId) === request) this.pending.delete(proxyId);
+      if (this.pending.get(key) === request) this.pending.delete(key);
     }
   }
 

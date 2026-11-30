@@ -424,3 +424,8 @@ export {
 } from './catalog-store.js';
 export { deriveGeoOverrides } from './geo-follow.js';
 export type { GeoInput } from './geo-follow.js';
+export {
+  findGeolocationTimezoneIssue,
+  geoDistanceKm,
+  MAX_PROXY_GEO_DISTANCE_KM,
+} from './geo-consistency.js';

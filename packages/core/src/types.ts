@@ -1,4 +1,5 @@
 import type { ErrorCode } from './errors.js';
+import type { ProfileAppearance } from './profile-appearance.js';
 /** ShadowEdge 核心领域契约。所有跨包数据结构以此为唯一事实来源。 */
 
 export type Uuid = string;
@@ -59,6 +60,11 @@ export interface Member {
 
 export type NoiseMode = 'off' | 'noise' | 'block' | 'real';
 
+export interface GeoCoordinates {
+  latitude: number;
+  longitude: number;
+}
+
 export interface FingerprintProfile {
   /** 生成此画像的不可变 UA/UA-CH 素材快照版本，审计必须加载同一版本。 */
   catalogVersion: string;
@@ -89,7 +95,7 @@ export interface FingerprintProfile {
   languages: string[];
   timezone: string;
   /** 由代理出口 IP 推导，与 timezone/languages 必须自洽。 */
-  geolocation?: { latitude: number; longitude: number; accuracy: number };
+  geolocation?: GeoCoordinates & { accuracy: number };
   hardware: {
     deviceMemoryGb: number;
     hardwareConcurrency: number;
@@ -118,8 +124,15 @@ export interface FingerprintProfile {
 
 export type ProxyProtocol = 'http' | 'https' | 'socks5' | 'ssh' | 'wireguard';
 
+export interface ClashVergeNode {
+  name: string;
+  type: string;
+}
+
 export interface ProxyCredential {
   id: Uuid;
+  /** 本地工作区归属；可选仅用于兼容 U1.4 之前的持久化记录。 */
+  workspaceId?: Uuid;
   orgId: Uuid;
   label: string;
   protocol: ProxyProtocol;
@@ -130,8 +143,13 @@ export interface ProxyCredential {
   secretRef?: string;
   /** 动态住宅代理的会话保持参数。 */
   stickySession?: { key: string; ttlSeconds: number };
-  /** 上游代理链，用于住宅 + 中转的双跳出口。 */
+  /** 可选前置代理，用于“本地代理 → 国外静态出口”固定双跳链路。 */
+  /** @deprecated 仅用于读取和迁移旧代理链；新配置保存在 BrowserProfile。 */
   upstreamId?: Uuid;
+  /** manual 为普通代理；clash-verge 仅保存节点引用，不保存订阅凭据。 */
+  provider?: 'manual' | 'clash-verge';
+  /** Clash Verge 节点名称；启动时从用户当前配置解析最新节点参数。 */
+  externalRef?: string;
   tags: string[];
 }
 
@@ -175,8 +193,12 @@ export interface ProxyHealth {
 
 export interface BrowserProfile {
   id: Uuid;
+  /** 本地工作区归属；可选仅用于兼容 U1.4 之前的持久化记录。 */
+  workspaceId?: Uuid;
   orgId: Uuid;
   name: string;
+  /** 本地实例图标与任务栏短名称，不属于浏览器指纹。 */
+  appearance?: ProfileAppearance;
   /** 业务平台标识，如 amazon / shopee / tiktok，用于加载平台专用策略。 */
   platformTag?: string;
   /** 已选择的内置站点；独立持久化，不能靠可能被编辑的启动 URL 猜测。 */
@@ -191,8 +213,12 @@ export interface BrowserProfile {
   kernelUpgradeSourceId?: Uuid;
   fingerprint: FingerprintProfile;
   proxyId?: Uuid;
-  /** 主代理无法建连时的备用出口；可为代理库 ID 或 LOCAL_BACKUP_PROXY_ID，路由决策不持久化。 */
+  /** 环境级主代理前置；不再跟随代理节点共享。 */
+  proxyUpstreamId?: Uuid;
+  /** 主代理无法建连时的备用出口；临时决策不持久化，固定资源规则独立保存。 */
   backupProxyId?: Uuid;
+  /** 环境级备用代理前置，可与主代理前置不同。 */
+  backupProxyUpstreamId?: Uuid;
   proxyFailover?: ProxyFailoverPolicy;
   /** 环境归属人；转让需走审计流程。 */
   ownerId: Uuid;
@@ -224,23 +250,57 @@ export interface ProxyTunnelTarget {
   scheme?: 'http' | 'https';
 }
 
+export type ProxyResourceRouteSource = 'manual' | 'learned';
+
+/** 已确认只能经备用出口访问的按主机资源规则；不包含 URL 路径、query 或凭据。 */
+export interface ProxyResourceRoute {
+  profileId: Uuid;
+  host: string;
+  port: number;
+  scheme: 'http' | 'https';
+  mode: 'backup-only';
+  source: ProxyResourceRouteSource;
+  evidenceCount: number;
+  lastEvidenceAt?: IsoDateTime;
+  createdAt: IsoDateTime;
+  updatedAt: IsoDateTime;
+}
+
+export interface ProxyResourceRouteInput {
+  profileId: Uuid;
+  host: string;
+  port?: number;
+  scheme?: 'http' | 'https';
+}
+
+export type ProxyRouteKind = 'fixed-resource' | 'temporary-host' | 'temporary-profile';
+
 export type ProxyRouteReason =
   | 'PRIMARY_PROXY_CONNECT_FAILED'
   | 'PRIMARY_PROXY_AUTH_FAILED'
+  | 'PRIMARY_PROXY_GLOBAL_OUTAGE'
   | 'PRIMARY_TARGET_CONNECT_FAILED'
   | 'PRIMARY_TARGET_STREAM_FAILED'
   | 'PRIMARY_TARGET_TIMEOUT'
+  | 'RESOURCE_REQUIRES_BACKUP'
   | 'BACKUP_PROXY_FAILED';
 
 export interface ProxyRouteState {
   profileId: Uuid;
   scope: 'host' | 'profile';
   host?: string;
+  port?: number;
+  scheme?: 'http' | 'https';
   active: 'primary' | 'backup' | 'unavailable';
   backupProxyId?: Uuid;
   reason?: ProxyRouteReason;
   changedAt: IsoDateTime;
+  /** 固定资源规则与临时故障决策严格分离，批量恢复只清除后者。 */
+  kind: ProxyRouteKind;
+  /** 仅固定资源规则为 true；临时备用允许冷却结束后重新尝试主链路。 */
   pinnedForSession: boolean;
+  retryPrimaryAt?: IsoDateTime;
+  resourceRouteSource?: ProxyResourceRouteSource;
   backupExitIp?: string;
   backupExitIpCheckedAt?: IsoDateTime;
 }
@@ -252,6 +312,8 @@ export interface ProfileProxyStatus {
   backupProxyId?: Uuid;
   /** 备用已生效不代表出口探测成功；失败后必须披露后台重试，不能永久伪装成首次确认中。 */
   backupExitStatus?: 'checking' | 'verified' | 'retry-scheduled';
+  /** 全局故障后台恢复进度；固定资源分流不会触发该状态。 */
+  primaryRecovery?: { consecutiveSuccesses: number; nextProbeAt?: IsoDateTime };
   switchedHostCount: number;
   routes: ProxyRouteState[];
 }
@@ -329,6 +391,8 @@ export interface BrowserStorageState {
   }>;
   /** v1 旧备份可缺省；按标签页保存，避免同 origin 页面互相覆盖。 */
   sessionStorage?: BrowserSessionStorageSnapshot[];
+  /** 上次会话的 HTTP(S) 标签页地址，按窗口顺序保存；随整个状态信封加密。 */
+  openTabs?: string[];
   /** 旧环境可缺省；用于重启后恢复历史记录和地址栏自动补全。 */
   history?: BrowserHistorySnapshot;
 }
@@ -358,13 +422,22 @@ export interface ProfileBackupImportResult {
   opfsFileCount: number;
 }
 
+/** 允许用户纠偏的地理指纹；种子、UA、硬件与噪声核心始终由主进程锁定。 */
+export type FingerprintEnvironmentOverrides = Partial<Pick<
+  FingerprintProfile,
+  'timezone' | 'languages' | 'geolocation'
+>>;
+
 export interface ProfileCreateInput {
   name: string;
+  appearance?: ProfileAppearance;
   platformTag?: string;
   platformSiteId?: string;
   groupId?: Uuid;
   proxyId?: Uuid;
+  proxyUpstreamId?: Uuid;
   backupProxyId?: Uuid;
+  backupProxyUpstreamId?: Uuid;
   proxyFailover?: ProxyFailoverPolicy;
   startupUrls?: string[];
   notes?: string;
@@ -376,6 +449,8 @@ export interface ProfileCreateInput {
 
 export interface ProfileGroup {
   id: Uuid;
+  /** 本地工作区归属；可选仅用于兼容 U1.4 之前的持久化记录。 */
+  workspaceId?: Uuid;
   orgId: Uuid;
   name: string;
   color?: string;
@@ -389,16 +464,21 @@ export interface ProfileGroupInput {
   color?: string;
 }
 
-/** 渲染层只能修改这些业务字段，画像、状态和本地路径由主进程独占。 */
+/** 渲染层只能修改白名单业务字段与地理纠偏项，核心画像、状态和本地路径由主进程独占。 */
 export interface ProfileUpdateInput {
   name?: string;
+  appearance?: ProfileAppearance;
   platformTag?: string;
   groupId?: Uuid;
   proxyId?: Uuid;
+  proxyUpstreamId?: Uuid;
   backupProxyId?: Uuid;
+  backupProxyUpstreamId?: Uuid;
   proxyFailover?: ProxyFailoverPolicy;
   startupUrls?: string[];
   notes?: string;
+  /** 手动地理纠偏；显式值优先于代理自动跟随，undefined 的 geolocation 表示清除坐标。 */
+  fingerprintOverrides?: FingerprintEnvironmentOverrides;
 }
 
 export interface PlatformSitePolicy {
@@ -508,6 +588,15 @@ export interface LaunchResult {
   kernelUsed?: string;
 }
 
+/** 浏览器未经应用主动关闭而退出时的诊断信息；手动关窗与进程崩溃均属于此类。 */
+export interface BrowserProcessExit {
+  profileId: Uuid;
+  pid?: number;
+  startedAt: IsoDateTime;
+  kernelUsed: string;
+  reason: 'unexpected';
+}
+
 // ---------------------------------------------------------------------------
 // RPA
 // ---------------------------------------------------------------------------
@@ -553,6 +642,8 @@ export interface RpaGraph {
 
 export interface RpaWorkflow {
   id: Uuid;
+  /** 本地工作区归属；可选仅用于兼容 U1.4 之前的持久化记录。 */
+  workspaceId?: Uuid;
   orgId: Uuid;
   name: string;
   version: number;

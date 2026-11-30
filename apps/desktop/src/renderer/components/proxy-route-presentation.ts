@@ -7,8 +7,7 @@ export interface ProxyRoutePresentation {
 }
 
 /**
- * 健康探测与固定路由是两条时间线：只有更新的主代理探测才能推翻旧故障的展示结论，
- * 但不能在这里修改路由，否则会把“可切回”误做成自动重放或换路。
+ * 健康探测与临时故障是两条时间线；固定资源规则不产生“可切回”提示。
  */
 export function presentProxyRoute(
   route: ProfileProxyStatus,
@@ -16,8 +15,13 @@ export function presentProxyRoute(
 ): ProxyRoutePresentation {
   if (route.active === 'primary') return { primaryRecovered: false, tone: 'warning' };
 
+  const temporaryRoutes = route.routes.filter((item) => item.kind !== 'fixed-resource');
+  if (route.routes.length > 0 && temporaryRoutes.length === 0) {
+    return { primaryRecovered: false, label: '部分固定资源使用备用代理', tone: 'warning' };
+  }
+
   const checkedAt = primaryHealth ? Date.parse(primaryHealth.checkedAt) : Number.NaN;
-  const latestRouteChange = route.routes.reduce((latest, item) => {
+  const latestRouteChange = temporaryRoutes.reduce((latest, item) => {
     const changedAt = Date.parse(item.changedAt);
     return Number.isFinite(changedAt) ? Math.max(latest, changedAt) : latest;
   }, 0);

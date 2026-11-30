@@ -198,7 +198,7 @@ describe.skipIf(!SMOKE)('真实 Chromium 大文件上传韧性', () => {
     await Promise.all([web, primary.server, backup.server].map(listen));
     kernel = new BrowserKernel({
       drivers: [new ChromiumCdpDriver({ executablePath, fallbackToPatchright: false })],
-      resolveProxy: async (proxyId) => {
+      resolveProxy: async (_profileId, proxyId) => {
         const server = proxyId === 'upload-primary' ? primary.server : backup.server;
         return { protocol: 'http', host: '127.0.0.1', port: portOf(server) };
       },

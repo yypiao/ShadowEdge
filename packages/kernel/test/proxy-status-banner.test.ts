@@ -1,28 +1,32 @@
 import { describe, expect, it } from 'vitest';
 import type { ProfileProxyStatus } from '@shadowedge/core';
-import { proxyStatusMessage } from '../src/proxy-status-banner.js';
+import { proxyStatusTitle } from '../src/proxy-status-banner.js';
 
-function status(backupExitStatus?: ProfileProxyStatus['backupExitStatus'], exitIp?: string): ProfileProxyStatus {
+function status(active: ProfileProxyStatus['active']): ProfileProxyStatus {
   return {
-    profileId: 'profile', active: 'partial-backup', primaryProxyId: 'primary', backupProxyId: 'backup',
-    backupExitStatus, switchedHostCount: 1,
-    routes: [{
+    profileId: 'profile', active, primaryProxyId: 'primary', backupProxyId: 'backup',
+    backupExitStatus: 'verified', switchedHostCount: active === 'primary' ? 0 : 1,
+    routes: active === 'primary' ? [] : [{
       profileId: 'profile', scope: 'host', host: 'video.test', active: 'backup', backupProxyId: 'backup',
-      changedAt: new Date().toISOString(), pinnedForSession: true, backupExitIp: exitIp,
+      changedAt: new Date().toISOString(), kind: 'temporary-host', pinnedForSession: false,
+      backupExitIp: '198.51.100.20',
     }],
   };
 }
 
-describe('代理顶部状态文案', () => {
-  it('区分检查中、失败后台重试和已验证出口', () => {
-    expect(proxyStatusMessage(status('checking'))).toContain('备用 IP 确认中');
-    expect(proxyStatusMessage(status('retry-scheduled'))).toContain('备用 IP 暂未确认 · 后台重试中');
-    expect(proxyStatusMessage(status('retry-scheduled'))).not.toContain('IP 确认中');
-    expect(proxyStatusMessage(status('verified', '198.51.100.20'))).toContain('备用 IP：198.51.100.20');
+describe('代理标签页状态', () => {
+  it('整体备用与主备不可用显示不同的紧凑标题', () => {
+    expect(proxyStatusTitle(status('backup'))).toBe('⚠ 备用代理');
+    expect(proxyStatusTitle(status('unavailable'))).toBe('⚠ 代理不可用');
   });
 
-  it('主备失败优先展示不可用状态，不伪装为出口确认中', () => {
-    expect(proxyStatusMessage({ ...status('retry-scheduled'), active: 'unavailable' }))
-      .toBe('⚠ 主备代理均无法连接，请检查代理链路并重启环境');
+  it('主代理与正常资源分流不修改网站标题', () => {
+    expect(proxyStatusTitle(status('primary'))).toBe('');
+    expect(proxyStatusTitle(status('partial-backup'))).toBe('');
+  });
+
+  it('出口 IP 探测进度不改变标题，详细证据留在主应用', () => {
+    expect(proxyStatusTitle({ ...status('backup'), backupExitStatus: 'checking' })).toBe('⚠ 备用代理');
+    expect(proxyStatusTitle({ ...status('backup'), backupExitStatus: 'retry-scheduled' })).toBe('⚠ 备用代理');
   });
 });

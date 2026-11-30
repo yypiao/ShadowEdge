@@ -3,7 +3,7 @@ import { createServer, connect as netConnect, type Server, type Socket } from 'n
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { LOCAL_BACKUP_PROXY_ID, type BrowserProfile, type ProfileProxyStatus } from '@shadowedge/core';
+import { LOCAL_BACKUP_PROXY_ID, type BrowserProfile, type ProfileProxyStatus, type ProxyResourceRoute } from '@shadowedge/core';
 import { CURRENT_CATALOG_VERSION, generateFingerprint } from '@shadowedge/fingerprint';
 import { BrowserKernel, ChromiumCdpDriver } from '@shadowedge/kernel';
 import type { Page } from 'patchright';
@@ -112,6 +112,9 @@ describe.skipIf(!SMOKE)('真实 Chromium 主备代理自动故障分流', () => 
   let delayThirdExit = true;
   let firstExitFailures = 1;
   let stoppedThirdPrimaryPort: number | undefined;
+  const resourceRoutes = new Map<string, ProxyResourceRoute[]>();
+  const learnedRoutes: ProxyResourceRoute[] = [];
+  const primaryHealthOverrides = new Map<string, boolean>();
 
   beforeAll(async () => {
     dir = mkdtempSync(join(tmpdir(), 'shadowedge-proxy-failover-smoke-'));
@@ -149,7 +152,7 @@ describe.skipIf(!SMOKE)('真实 Chromium 主备代理自动故障分流', () => 
     ]);
     kernel = new BrowserKernel({
       drivers: [new ChromiumCdpDriver({ executablePath, fallbackToPatchright: false })],
-      resolveProxy: async (proxyId) => {
+      resolveProxy: async (_profileId, proxyId) => {
         const server = proxies.get(proxyId);
         if (!server) throw new Error(`未知测试代理 ${proxyId}`);
         return {
@@ -163,6 +166,11 @@ describe.skipIf(!SMOKE)('真实 Chromium 主备代理自动故障分流', () => 
       resolveLocalBackup: () => ({
         protocol: 'http', host: '127.0.0.1', port: portOf(firstBackup.server),
       }),
+      resolveProxyResourceRoutes: (profileId) => resourceRoutes.get(profileId) ?? [],
+      onProxyResourceRouteLearned: (route) => {
+        learnedRoutes.push(route);
+        resourceRoutes.set(route.profileId, [...(resourceRoutes.get(route.profileId) ?? []), route]);
+      },
       resolveProxyExit: async (proxyId, forceRefresh) => {
         exitChecks.push({ proxyId, forceRefresh });
         if (proxyId === 'first-backup' && firstExitFailures > 0) {
@@ -174,7 +182,7 @@ describe.skipIf(!SMOKE)('真实 Chromium 主备代理自动故障分流', () => 
           await new Promise<void>((resolve) => { releaseThirdExit = resolve; });
         }
         return {
-          proxyId, checkedAt: new Date().toISOString(), reachable: true,
+          proxyId, checkedAt: new Date().toISOString(), reachable: primaryHealthOverrides.get(proxyId) ?? true,
           exitIp: {
           'first-backup': '198.51.100.50', 'second-backup': '198.51.100.60',
           'third-backup': '198.51.100.70', [LOCAL_BACKUP_PROXY_ID]: '198.51.100.80',
@@ -255,8 +263,9 @@ describe.skipIf(!SMOKE)('真实 Chromium 主备代理自动故障分流', () => 
     expect(await bannerText(newTab)).toBe('');
     expect(firstPrimary.targets.filter((target) => target.startsWith('video.tiktok.com:'))).toHaveLength(1);
 
+    expect(await firstPage.title()).not.toContain('⚠');
     const nativeBeforeRestore = await kernel.inspectNativeProxyStatus(first.id);
-    if (nativeBeforeRestore) expect(nativeBeforeRestore.visibleCount).toBeGreaterThan(0);
+    if (nativeBeforeRestore) expect(nativeBeforeRestore.visibleCount).toBe(0);
     firstPrimary.setMode('allow');
     expect(kernel.restorePrimaryProxy(first.id)).toMatchObject({
       active: 'primary', switchedHostCount: 0, routes: [], backupExitStatus: undefined,
@@ -272,7 +281,8 @@ describe.skipIf(!SMOKE)('真实 Chromium 主备代理自动故障分流', () => 
     if (nativeBeforeRestore) {
       await expect.poll(async () => (await kernel.inspectNativeProxyStatus(first.id))?.visibleCount)
         .toBe(0);
-      expect((await kernel.inspectNativeProxyStatus(third.id))?.visibleCount).toBeGreaterThan(0);
+      expect((await kernel.inspectNativeProxyStatus(third.id))?.visibleCount).toBe(0);
+      expect(await thirdPage.title()).not.toContain('⚠');
     }
 
     await secondPage.goto(target('seller.tiktok.com'), { waitUntil: 'domcontentloaded', timeout: 15000 });
@@ -294,6 +304,8 @@ describe.skipIf(!SMOKE)('真实 Chromium 主备代理自动故障分流', () => 
 
     stoppedThirdPrimaryPort = portOf(thirdPrimary.server);
     await new Promise<void>((resolve) => thirdPrimary.server.close(() => resolve()));
+    // 场景是主代理真的全挂：TCP 拒绝与完整链路实时健康必须一致，不能只停 socket 却上报健康。
+    primaryHealthOverrides.set('third-primary', false);
     await kernel.launch(third, { profileId: third.id });
     const globalBackupPage = kernel.getAutomationContext(third.id).pages()[0]
       ?? await kernel.getAutomationContext(third.id).newPage();
@@ -303,6 +315,7 @@ describe.skipIf(!SMOKE)('真实 Chromium 主备代理自动故障分流', () => 
     await expect.poll(() => kernel.getProxyStatus(third.id)?.routes[0]?.backupExitIp, { timeout: 5000 }).toBe('198.51.100.70');
     expect(kernel.getProxyStatus(third.id)?.active).toBe('backup');
     await kernel.close(third.id);
+    primaryHealthOverrides.delete('third-primary');
   }, 90000);
 
   it('普通代理优先直连，直连代理 TCP 失败后才经自动本地链路恢复', async () => {
@@ -356,10 +369,82 @@ describe.skipIf(!SMOKE)('真实 Chromium 主备代理自动故障分流', () => 
       active: 'partial-backup', backupProxyId: LOCAL_BACKUP_PROXY_ID, switchedHostCount: 1,
     });
     expect(firstBackup.targets.filter((item) => item.startsWith('video.tiktok.com:'))).toHaveLength(backupConnectionsBefore + 1);
+    expect(await page.title()).not.toContain('⚠');
     const native = await kernel.inspectNativeProxyStatus(localProfile.id);
-    if (native) expect(native.visibleCount).toBeGreaterThan(0);
-    else expect(await bannerText(page)).toContain('198.51.100.80');
+    if (native) expect(native.visibleCount).toBe(0);
+    else expect(await bannerText(page)).toBe('');
     await kernel.close(localProfile.id);
     expect(kernel.getProxyStatus(localProfile.id)).toBeUndefined();
   }, 30000);
+
+  it('固定资源经真实 Chromium 直达备用，手动恢复与浏览器重启都不会清除规则', async () => {
+    firstPrimary.setMode('allow');
+    const profile: BrowserProfile = { ...makeProfile(dir, 'fixed-resource', 'first-backup'), proxyId: 'first-primary' };
+    const now = new Date().toISOString();
+    resourceRoutes.set(profile.id, [{
+      profileId: profile.id, host: 'video.tiktok.com', port: portOf(web), scheme: 'http',
+      mode: 'backup-only', source: 'manual', evidenceCount: 0, createdAt: now, updatedAt: now,
+    }]);
+    const primaryVideoBefore = firstPrimary.targets.filter((item) => item.startsWith('video.tiktok.com:')).length;
+    const backupVideoBefore = firstBackup.targets.filter((item) => item.startsWith('video.tiktok.com:')).length;
+
+    for (let launch = 0; launch < 2; launch += 1) {
+      await kernel.launch(profile, { profileId: profile.id });
+      const context = kernel.getAutomationContext(profile.id);
+      const page = context.pages()[0] ?? await context.newPage();
+      await page.goto(`http://video.tiktok.com:${portOf(web)}/`, { waitUntil: 'domcontentloaded', timeout: 15000 });
+      expect(await page.locator('#result').textContent()).toContain('video.tiktok.com');
+      expect(kernel.getProxyStatus(profile.id)?.routes).toEqual([
+        expect.objectContaining({ kind: 'fixed-resource', host: 'video.tiktok.com', pinnedForSession: true }),
+      ]);
+      kernel.restorePrimaryProxy(profile.id);
+      expect(kernel.getProxyStatus(profile.id)?.routes).toHaveLength(1);
+      await kernel.close(profile.id);
+    }
+    expect(firstPrimary.targets.filter((item) => item.startsWith('video.tiktok.com:'))).toHaveLength(primaryVideoBefore);
+    expect(firstBackup.targets.filter((item) => item.startsWith('video.tiktok.com:')).length)
+      .toBeGreaterThanOrEqual(backupVideoBefore + 2);
+    expect(learnedRoutes).toEqual([]);
+  }, 45000);
+
+  it('主代理全挂后真实 Chromium 自动恢复，只清临时状态并保留固定资源', async () => {
+    enableAutoFallback = false;
+    expect(stoppedThirdPrimaryPort).toBeDefined();
+    primaryHealthOverrides.set('third-primary', false);
+    const profile: BrowserProfile = { ...makeProfile(dir, 'global-recovery', 'third-backup'), proxyId: 'third-primary' };
+    const now = new Date().toISOString();
+    resourceRoutes.set(profile.id, [{
+      profileId: profile.id, host: 'fixed.tiktok.com', port: portOf(web), scheme: 'http',
+      mode: 'backup-only', source: 'manual', evidenceCount: 0, createdAt: now, updatedAt: now,
+    }]);
+    await kernel.launch(profile, { profileId: profile.id });
+    const context = kernel.getAutomationContext(profile.id);
+    const page = context.pages()[0] ?? await context.newPage();
+    await page.goto(`http://seller.tiktok.com:${portOf(web)}/`, { waitUntil: 'domcontentloaded', timeout: 15000 });
+    await expect.poll(() => kernel.getProxyStatus(profile.id)?.active, { timeout: 5000 }).toBe('backup');
+    await expect.poll(() => page.title()).toContain('⚠ 备用代理');
+    expect(kernel.getProxyStatus(profile.id)?.routes).toEqual(expect.arrayContaining([
+      expect.objectContaining({ kind: 'temporary-profile', scope: 'profile', pinnedForSession: false }),
+      expect.objectContaining({ kind: 'fixed-resource', host: 'fixed.tiktok.com' }),
+    ]));
+    expect(kernel.getProxyStatus(profile.id)?.routes.some((route) => route.kind === 'temporary-host')).toBe(false);
+
+    thirdPrimary.setMode('allow');
+    await new Promise<void>((resolve) => thirdPrimary.server.listen(stoppedThirdPrimaryPort!, '127.0.0.1', resolve));
+    primaryHealthOverrides.set('third-primary', true);
+    await expect.poll(() => kernel.getProxyStatus(profile.id)?.active, { timeout: 30000, interval: 500 }).toBe('partial-backup');
+    await expect.poll(() => page.title()).not.toContain('⚠');
+    expect(kernel.getProxyStatus(profile.id)?.routes).toEqual([
+      expect.objectContaining({ kind: 'fixed-resource', host: 'fixed.tiktok.com' }),
+    ]);
+    expect(kernel.getProxyStatus(profile.id)?.primaryRecovery).toBeUndefined();
+
+    const primarySellerBefore = thirdPrimary.targets.filter((item) => item.startsWith('seller.tiktok.com:')).length;
+    await page.goto(`http://seller.tiktok.com:${portOf(web)}/`, { waitUntil: 'domcontentloaded', timeout: 15000 });
+    expect(thirdPrimary.targets.filter((item) => item.startsWith('seller.tiktok.com:')).length)
+      .toBeGreaterThan(primarySellerBefore);
+    expect(learnedRoutes).toEqual([]);
+    await kernel.close(profile.id);
+    primaryHealthOverrides.delete('third-primary');
+  }, 60000);
 });

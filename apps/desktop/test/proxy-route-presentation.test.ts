@@ -11,7 +11,8 @@ function route(active: ProfileProxyStatus['active'], changedAt = ROUTE_CHANGED_A
     active: active === 'partial-backup' ? 'backup' : active === 'primary' ? 'primary' : active,
     reason: active === 'unavailable' ? 'BACKUP_PROXY_FAILED' : 'PRIMARY_PROXY_CONNECT_FAILED',
     changedAt,
-    pinnedForSession: true,
+    kind: 'temporary-profile',
+    pinnedForSession: false,
   };
   return {
     profileId: 'profile-1',
@@ -88,6 +89,17 @@ describe('代理路由与健康探测的统一展示', () => {
     expect(presentProxyRoute(route('unavailable'), health(true, 'invalid'))).toMatchObject({
       primaryRecovered: false,
       label: '主备代理均不可用',
+    });
+  });
+
+  it('只有固定资源分流时不显示主代理恢复或切回提示', () => {
+    const fixed = route('partial-backup');
+    fixed.routes = [{
+      ...fixed.routes[0]!, scope: 'host', host: 'cdn.example.com', kind: 'fixed-resource',
+      reason: 'RESOURCE_REQUIRES_BACKUP', pinnedForSession: true,
+    }];
+    expect(presentProxyRoute(fixed, health(true, '2026-11-12T10:01:00.000Z'))).toEqual({
+      primaryRecovered: false, label: '部分固定资源使用备用代理', tone: 'warning',
     });
   });
 });

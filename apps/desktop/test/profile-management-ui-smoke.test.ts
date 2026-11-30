@@ -54,6 +54,17 @@ describe.skipIf(!SMOKE)('Electron 环境管理 UI', () => {
       await page.getByText('内核升级灰度 · management-ui', { exact: true }).waitFor();
       await page.getByRole('button', { name: '关闭', exact: true }).click();
 
+      await page.getByRole('button', { name: '调整指纹 management-ui', exact: true }).click();
+      const timezoneInput = page.getByLabel('指纹时区', { exact: true });
+      await timezoneInput.waitFor();
+      await expect.poll(() => timezoneInput.evaluate((element) => element === document.activeElement)).toBe(true);
+      await timezoneInput.fill('Europe/Berlin');
+      await page.getByLabel('浏览器语言', { exact: true }).fill('de-DE, de, en-US');
+      await page.getByLabel('指纹纬度', { exact: true }).fill('52.52');
+      await page.getByLabel('指纹经度', { exact: true }).fill('13.405');
+      await page.getByRole('button', { name: '保存修改', exact: true }).click();
+      await page.locator('article').filter({ hasText: 'Europe/Berlin' }).waitFor();
+
       await page.getByLabel('搜索环境').fill('no-such-profile');
       await page.getByText('没有符合当前搜索或分组条件的环境。').waitFor();
       expect(await page.locator('article').count()).toBe(0);

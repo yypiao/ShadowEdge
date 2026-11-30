@@ -91,17 +91,17 @@ index afc0ae6..7968a14 100644
 +
 +std::u16string RoutingMessage(content::WebContents* contents) {
 +  if (!contents) {
-+    return u"网络路由：自动";
++    return u"本标签页：自动选择";
 +  }
 +  const std::string& mode = contents->GetShadowEdgeTabProxyMode();
 +  if (mode == "proxy") {
-+    return u"网络路由：强制代理 · 本 Tab 新连接走环境代理";
++    return u"本标签页：通过代理访问";
 +  }
 +  if (mode == "direct") {
-+    return u"网络路由：强制直连 · 本 Tab 新连接不走环境代理";
++    return u"本标签页：直接访问";
 +  }
 +  // 导航不会重建全局 InfoBar；自动模式使用跨导航始终准确的固定文案。
-+  return u"网络路由：自动 · 平台流量走环境代理，普通流量直连";
++  return u"本标签页：自动选择 · 平台走代理，其他网站直连";
 +}
 +
 +std::vector<MessageSubstitution> RoutingSubstitutions(
@@ -161,7 +161,7 @@ index afc0ae6..7968a14 100644
 +                          .SetShouldAnimate(false)
 +                          .SetIsCloseable(false)
 +                          .SetCloseOnAccept(false)
-+                          .AddOkButton(u"切换：自动→代理→直连",
++                          .AddOkButton(u"切换访问方式",
 +                                       base::BindRepeating(&CycleRoutingMode))
 +                          .Build());
 +  }

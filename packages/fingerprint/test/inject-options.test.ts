@@ -5,13 +5,15 @@ import { buildInjectionScript } from '../src/inject.js';
 describe('注入脚本 ServiceWorker 策略', () => {
   const fp = generateFingerprint({ seed: 'sw-opt-test' });
 
-  it('默认 shield：屏蔽 navigator.serviceWorker', () => {
-    expect(buildInjectionScript(fp)).toContain(`'serviceWorker', () => undefined`);
+  it('默认 shield：移除 navigator.serviceWorker，使 in 能力检测与值一致', () => {
+    const script = buildInjectionScript(fp);
+    expect(script).toContain('delete _navProto.serviceWorker');
+    expect(script).toContain('serviceWorker is not configurable');
   });
 
   it('kernel 模式：不屏蔽 ServiceWorker', () => {
     const script = buildInjectionScript(fp, { serviceWorker: 'kernel' });
-    expect(script).not.toContain(`'serviceWorker', () => undefined`);
+    expect(script).not.toContain('delete _navProto.serviceWorker');
     expect(script).not.toContain('_proxy(_OrigWorker');
     expect(script).not.toContain('_patchedBlob');
     expect(script).not.toContain('__injectSrc');

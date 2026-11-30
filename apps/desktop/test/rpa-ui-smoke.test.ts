@@ -129,7 +129,7 @@ describe.skipIf(!SMOKE)('Electron RPA 工作流闭环', () => {
 
       await page.getByRole('button', { name: '环境管理', exact: true }).click();
       await page.getByRole('button', { name: '自动化', exact: true }).click();
-      await page.getByRole('button', { name: /UI RPA/ }).click();
+      await page.locator('.workflow-sidebar').getByRole('button', { name: /UI RPA/ }).click();
       await expect.poll(() => page.getByLabel('工作流名称').inputValue()).toBe('UI RPA');
       await page.getByText('"result": "Hello Ada"', { exact: false }).waitFor();
     } finally {

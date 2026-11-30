@@ -57,11 +57,12 @@ ShadowEdge 分两阶段推进：当前阶段以 **Patchright + 主世界 init sc
 - UA 说 Windows，但 `navigator.platform` 是 `MacIntel` → 立刻判定异常。
 - UA 说 Chrome 131，但 Client Hints `fullVersion` 是 130 → 异常。
 - 时区 `Asia/Shanghai`，但代理出口在美国 → 异常。
+- 地理坐标在纽约，但时区为 `Europe/Berlin` → 异常；坐标与代理出口相距过远同样异常。
 - 屏幕 `1920x1080` 但 `availHeight` 也是 `1080`（无任务栏）→ 可疑。
 - WebGL renderer 是 Apple M1，但 UA 是 Windows → 异常。
 - `maxTouchPoints > 0` 但 macOS 平台 → 异常。
 
-`auditFingerprint()` 在启动前强制校验这些交叉约束，不通过则拒绝启动并抛 `E_FINGERPRINT_INCONSISTENT`。这是相对竞品的关键增强 —— 宁可不启动，也不要用一个自相矛盾的身份去登录。
+`auditFingerprint()` 在保存地理覆盖项和启动前强制校验这些交叉约束，不通过则拒绝保存/启动并抛 `E_FINGERPRINT_INCONSISTENT`。坐标反查对时区边界做邻点容差，并允许时钟规则相同的 IANA 区域，避免把合法配置误判为伪造。这是相对竞品的关键增强 —— 宁可不启动，也不要用一个自相矛盾的身份去登录。
 
 实现位于 `packages/fingerprint/src/consistency.ts`，同时校验 UA/UA-CH 版本同源、
 屏幕可用区差值、macOS 触摸点、内存 2 的幂、Apple/D3D11/SwiftShader GPU 矛盾与平台字体子集。
@@ -71,7 +72,7 @@ ShadowEdge 分两阶段推进：当前阶段以 **Patchright + 主世界 init sc
 
 - **DNS 全走代理** —— `--proxy-server` 配合 `--host-resolver-rules` 防止 DNS 泄露暴露真实 ISP。
 - **QUIC 禁用** —— `--disable-quic`，避免 UDP 绕过 HTTP 代理。
-- **出口地理对齐** —— 启动前用 `ProxyHealth.geo` 校正环境的 timezone / languages / geolocation。
+- **出口地理对齐** —— 启动前用 `ProxyHealth.geo` 校正环境的 timezone / languages / geolocation；出口与画像时区严格一致，二者都有坐标时距离不得超过 1000 km，避免 IP 地理库的城市级偏差误伤正常环境。
 - **IP 质量风控** —— 出口 IP 若被标记为数据中心或黑名单，启动前告警。
 - **链式代理** —— `upstreamId` 支持住宅代理 + 中转的双跳，隐藏中转机房特征。
 
@@ -145,7 +146,7 @@ UA / Client Hints、平台 / 语言 / 硬件合理性、字体与 OS 匹配、�
 
 **已知边界**：chromium-cdp 内核经 0003 + 0008 已覆盖 classic/module、Shared、Service 与
 嵌套 Worker，真实五路测试确认核数、内存等画像一致，不再依赖递归 JS 包装；
-Patchright 回退驱动仍使用 JS Worker 包装，嵌套 Worker 不递归覆盖，ServiceWorker 通过屏蔽迫使探针回退；
+Patchright 回退驱动仍使用 JS Worker 包装，嵌套 Worker 不递归覆盖，ServiceWorker 通过删除原型上的能力属性迫使探针回退；删除后 `"serviceWorker" in navigator` 必须为 `false`，不能只把值改成 `undefined`，否则 TikTok 等站点会在能力检测通过后调用不存在的方法并中断启动；
 chromium-cdp 内核经 0006 已让 `Function.prototype.toString.call(Worker/Blob)` 返回带名原生串，
 普通 Proxy 行为不变；Patchright 回退路径仍为匿名原生串。JS 全局补丁会让 CreepJS stealth
 升到 20%，保持禁用；

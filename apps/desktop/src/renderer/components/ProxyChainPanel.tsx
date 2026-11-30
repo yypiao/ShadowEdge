@@ -1,40 +1,34 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import type {
   BrowserProfile,
   ProfileProxyChainStatus,
   ProfileProxyStatus,
   ProxyCredential,
   ProxyHealth,
+  ProxyResourceRoute,
   ProxyRouteReason,
+  ProxyRouteState,
 } from '@shadowedge/core';
 import { LOCAL_BACKUP_PROXY_ID } from '@shadowedge/core/proxy';
-import { toastError, useStore } from '../store.js';
+import { localProxyRouteLabel, proxyRouteLabel } from './proxy-display.js';
 import { presentProxyRoute } from './proxy-route-presentation.js';
+import { toastError, useStore } from '../store.js';
 
 const REASON_LABELS: Record<ProxyRouteReason, string> = {
   PRIMARY_PROXY_CONNECT_FAILED: '主代理连接失败',
   PRIMARY_PROXY_AUTH_FAILED: '主代理认证失败',
-  PRIMARY_TARGET_CONNECT_FAILED: '主代理无法连接目标站点',
-  PRIMARY_TARGET_STREAM_FAILED: '主代理传输目标数据时断流',
+  PRIMARY_PROXY_GLOBAL_OUTAGE: '主代理全局故障',
+  PRIMARY_TARGET_CONNECT_FAILED: '主代理无法连接该目标',
+  PRIMARY_TARGET_STREAM_FAILED: '主代理传流中断',
   PRIMARY_TARGET_TIMEOUT: '主代理连接目标超时',
-  BACKUP_PROXY_FAILED: '备用代理连接失败',
+  RESOURCE_REQUIRES_BACKUP: '该资源固定使用备用',
+  BACKUP_PROXY_FAILED: '备用代理也不可用',
 };
 
-function maskedHost(host: string): string {
-  if (/^\d{1,3}(?:\.\d{1,3}){3}$/.test(host)) {
-    const parts = host.split('.');
-    return `${parts[0]}.${parts[1]}.*.*`;
-  }
-  if (host.includes(':')) return `${host.slice(0, 4)}…`;
-  const labels = host.split('.');
-  if (labels.length < 2 || labels[0]!.length <= 3) return host;
-  return `${labels[0]!.slice(0, 2)}***.${labels.slice(1).join('.')}`;
-}
-
-function healthText(health: ProxyHealth | undefined): string {
+function healthText(health?: ProxyHealth): string {
   if (!health) return '尚未检查';
-  if (!health.reachable) return `最近探测：不可达${health.error ? `：${health.error}` : ''}`;
-  return `最近探测：出口 ${health.exitIp ?? '未知'}${health.latencyMs !== undefined ? ` · ${health.latencyMs}ms` : ''}`;
+  if (!health.reachable) return `不可用${health.latencyMs !== undefined ? ` · ${health.latencyMs}ms` : ''}`;
+  return `可用${health.latencyMs !== undefined ? ` · ${health.latencyMs}ms` : ''}`;
 }
 
 interface Props {
@@ -46,12 +40,54 @@ interface Props {
 }
 
 export function ProxyChainPanel({ profile, proxies, health, route, onRestart }: Props) {
-  const [busy, setBusy] = useState<'check' | 'restart' | 'restore' | null>(null);
+  const [busy, setBusy] = useState<'check' | 'restart' | 'restore' | 'route' | null>(null);
   const [result, setResult] = useState<ProfileProxyChainStatus | null>(null);
+  const [resourceRoutes, setResourceRoutes] = useState<ProxyResourceRoute[]>([]);
+  const [newHost, setNewHost] = useState('');
   const primary = proxies.find((proxy) => proxy.id === profile.proxyId);
   const backup = proxies.find((proxy) => proxy.id === profile.backupProxyId);
-  if (!primary) return null;
+  const activeRoute = route ?? result?.route;
+  const fixedSignature = activeRoute?.routes.filter((item) => item.kind === 'fixed-resource')
+    .map((item) => `${item.scheme}://${item.host}:${item.port}`).join('|');
 
+  useEffect(() => {
+    let current = true;
+    void window.shadowedge.api['profile:listProxyResourceRoutes'](profile.id).then((items) => {
+      if (current) setResourceRoutes(items);
+    }).catch(toastError);
+    return () => { current = false; };
+  }, [profile.id, fixedSignature]);
+
+  if (!profile.proxyId || (!primary && profile.proxyId !== LOCAL_BACKUP_PROXY_ID)) return null;
+
+  const loadResourceRoutes = async (): Promise<void> => {
+    setResourceRoutes(await window.shadowedge.api['profile:listProxyResourceRoutes'](profile.id));
+  };
+  const saveResourceRoute = async (host: string, port?: number, scheme?: 'http' | 'https') => {
+    setBusy('route');
+    try {
+      await window.shadowedge.api['profile:upsertProxyResourceRoute']({ profileId: profile.id, host, port, scheme });
+      await loadResourceRoutes();
+      setNewHost('');
+      useStore.getState().toast('info', '已保存固定资源路由；该主机的新连接将直接使用备用代理');
+    } catch (error) {
+      toastError(error);
+    } finally {
+      setBusy(null);
+    }
+  };
+  const deleteResourceRoute = async (item: ProxyResourceRoute) => {
+    setBusy('route');
+    try {
+      await window.shadowedge.api['profile:deleteProxyResourceRoute'](item);
+      await loadResourceRoutes();
+      useStore.getState().toast('info', '已删除固定资源规则；临时全局故障状态不会被误清除');
+    } catch (error) {
+      toastError(error);
+    } finally {
+      setBusy(null);
+    }
+  };
   const check = async (): Promise<ProfileProxyChainStatus> => {
     const checked = await window.shadowedge.api['profile:checkProxyChain'](profile.id);
     setResult(checked);
@@ -83,14 +119,12 @@ export function ProxyChainPanel({ profile, proxies, health, route, onRestart }: 
       setBusy(null);
     }
   };
-
   const restorePrimary = async () => {
     setBusy('restore');
     try {
       await window.shadowedge.api['profile:restorePrimaryProxy'](profile.id);
-      // 丢弃切换前的诊断快照，避免旧备用路由遮住实时 routeChanged 事件。
       setResult(null);
-      useStore.getState().toast('info', '已切回主代理；仅新连接换路，既有请求不会被重放');
+      useStore.getState().toast('info', '已清除临时故障路由；固定资源规则保持不变，既有请求不会重放');
     } catch (error) {
       toastError(error);
     } finally {
@@ -98,40 +132,72 @@ export function ProxyChainPanel({ profile, proxies, health, route, onRestart }: 
     }
   };
 
-  const activeRoute = route ?? result?.route;
-  const primaryHealth = result?.primary ?? health[primary.id];
+  const primaryHealth = result?.primary ?? health[profile.proxyId];
   const backupHealth = result?.backup ?? (profile.backupProxyId ? health[profile.backupProxyId] : undefined);
   const presentation = activeRoute ? presentProxyRoute(activeRoute, primaryHealth) : undefined;
-  const primaryRecovered = presentation?.primaryRecovered === true;
   const routeDetails = activeRoute?.routes.filter((item) => item.active !== 'primary') ?? [];
+  const hasTemporaryRoute = routeDetails.some((item) => item.kind !== 'fixed-resource');
+  const primaryRecovered = presentation?.primaryRecovered === true && hasTemporaryRoute;
+  const canPin = (item: ProxyRouteState): boolean => item.kind === 'temporary-host' && Boolean(item.host);
 
   return (
     <div style={{ marginTop: 8, padding: 9, borderRadius: 6, background: '#f8fafc', fontSize: 11, lineHeight: 1.55 }}>
       <div style={{ color: primaryHealth?.reachable === false ? '#b91c1c' : '#4b5563' }}>
-        主：{primary.label} · {maskedHost(primary.host)}:{primary.port} · {healthText(primaryHealth)}
+        主：{profile.proxyId === LOCAL_BACKUP_PROXY_ID
+          ? localProxyRouteLabel(proxies, profile.proxyUpstreamId)
+          : primary ? proxyRouteLabel(primary, proxies, profile.proxyUpstreamId) : '代理凭据不可用'}
+        {' '}· {healthText(primaryHealth)}
       </div>
       {profile.backupProxyId && (
         <div style={{ color: backupHealth?.reachable === false ? '#b91c1c' : '#4b5563' }}>
           备：{profile.backupProxyId === LOCAL_BACKUP_PROXY_ID
-            ? '本地代理 · 系统自动发现'
-            : backup ? `${backup.label} · ${maskedHost(backup.host)}:${backup.port}` : '代理凭据不可用'}
+            ? localProxyRouteLabel(proxies, profile.backupProxyUpstreamId)
+            : backup ? proxyRouteLabel(backup, proxies, profile.backupProxyUpstreamId) : '代理凭据不可用'}
           {' '}· {healthText(backupHealth)}
         </div>
       )}
       {primaryRecovered && (
-        <div style={{ color: '#166534', marginTop: 4 }}>主代理最近探测可用，可手动切回；只影响新连接，不会重放当前请求。</div>
+        <div style={{ color: '#166534', marginTop: 4 }}>主代理最近探测可用，可清除临时路由；固定资源规则不会改变。</div>
+      )}
+      {activeRoute?.primaryRecovery && (
+        <div style={{ color: '#1d4ed8', marginTop: 4 }}>
+          全局临时备用中：主代理已连续恢复 {activeRoute.primaryRecovery.consecutiveSuccesses} 次，达到 2 次后自动切回。
+        </div>
       )}
       {routeDetails.length > 0 && (
         <div style={{ color: '#9a3412', marginTop: 4 }}>
-          <div style={{ color: '#6b7280' }}>当前固定路由记录（健康恢复不会自动换路）：</div>
           {routeDetails.slice(0, 4).map((item) => (
-            <div key={`${item.scope}-${item.host ?? 'profile'}`}>
-              {item.host ?? '整个环境'} · {item.reason ? REASON_LABELS[item.reason] : '路由已切换'}
-              {item.backupExitIp ? ` · 备用出口 ${item.backupExitIp}` : ''}
-              {` · 记录于 ${item.changedAt}`}
+            <div key={`${item.kind}-${item.scope}-${item.host ?? 'profile'}`}>
+              {item.host ?? '整个环境'} · {item.kind === 'fixed-resource' ? '固定资源' : '临时故障'}
+              {item.reason ? ` · ${REASON_LABELS[item.reason]}` : ''}
+              {item.retryPrimaryAt ? ` · 冷却后重试主代理` : ''}
+              {canPin(item) && (
+                <button type="button" disabled={busy !== null} style={{ marginLeft: 5 }}
+                  onClick={() => void saveResourceRoute(item.host!, item.port, item.scheme)}>
+                  始终走备用
+                </button>
+              )}
             </div>
           ))}
-          {routeDetails.length > 4 && <div>另有 {routeDetails.length - 4} 个目标使用固定路由</div>}
+          {routeDetails.length > 4 && <div>另有 {routeDetails.length - 4} 个目标使用备用路由</div>}
+        </div>
+      )}
+      {profile.backupProxyId && (
+        <div style={{ marginTop: 7, borderTop: '1px solid #e5e7eb', paddingTop: 6 }}>
+          <div style={{ color: '#4b5563' }}>固定资源分流（按协议、主机名和端口，默认 HTTPS；其它资源仍走主代理）：</div>
+          {resourceRoutes.map((item) => (
+            <div key={`${item.scheme}-${item.host}-${item.port}`} style={{ display: 'flex', gap: 5, alignItems: 'center' }}>
+              <span style={{ flex: 1 }}>{item.host}:{item.port} · {item.source === 'learned' ? `自动学习（${item.evidenceCount} 次证据）` : '手动确认'}</span>
+              <button type="button" disabled={busy !== null} onClick={() => void deleteResourceRoute(item)}>删除</button>
+            </div>
+          ))}
+          <div style={{ display: 'flex', gap: 5, marginTop: 4 }}>
+            <input aria-label="固定备用资源主机名" value={newHost} onChange={(event) => setNewHost(event.target.value)}
+              placeholder="例如 cdn.example.com" style={{ flex: 1, minWidth: 0 }} />
+            <button type="button" disabled={busy !== null || !newHost.trim()} onClick={() => void saveResourceRoute(newHost)}>
+              添加固定备用
+            </button>
+          </div>
         </div>
       )}
       <div style={{ display: 'flex', gap: 6, marginTop: 7 }}>
@@ -140,7 +206,7 @@ export function ProxyChainPanel({ profile, proxies, health, route, onRestart }: 
         </button>
         {primaryRecovered && profile.status === 'running' && (
           <button type="button" disabled={busy !== null} onClick={() => void restorePrimary()}>
-            {busy === 'restore' ? '确认主链路并切回中…' : '切回主代理'}
+            {busy === 'restore' ? '确认主链路并切回中…' : '清除临时路由'}
           </button>
         )}
         {(profile.status === 'running' || profile.status === 'launching') && (

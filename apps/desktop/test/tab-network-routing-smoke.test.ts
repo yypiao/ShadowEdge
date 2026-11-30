@@ -331,7 +331,7 @@ describe.skipIf(!SMOKE)('真实 Chromium 按站点按 Tab 网络路由', () => {
     ]);
     kernel = new BrowserKernel({
       drivers: [new ChromiumCdpDriver({ executablePath, fallbackToPatchright: false })],
-      resolveProxy: async (proxyId) => {
+      resolveProxy: async (_profileId, proxyId) => {
         const server = proxies.get(proxyId);
         if (!server) throw new Error('未知测试代理');
         return { protocol: 'http', host: '127.0.0.1', port: portOf(server) };

@@ -8,7 +8,7 @@ import type { FingerprintProfile } from '@shadowedge/core';
 export interface InjectionOptions {
   /**
    * ServiceWorker 策略：
-   * - 'shield'（默认）：屏蔽 navigator.serviceWorker，迫使探针回退到可注入的 Worker。
+   * - 'shield'（默认）：移除 navigator.serviceWorker，迫使探针回退到可注入的 Worker。
    *   用于 Patchright 等无法触达 SW 作用域的驱动。
    * - 'kernel'：保留 ServiceWorker 与原生 Worker 构造器，由内核补丁 0003/0008
    *   把本脚本注入全部 Worker 全局作用域，不使用 JS URL 包装。仅 chromium-cdp 驱动使用。
@@ -489,7 +489,15 @@ export function buildInjectionScript(fp: FingerprintProfile, opts: InjectionOpti
   // 回退到 Shared/Dedicated（均可包装）；这是反检测浏览器的通行做法。
   // 内核驱动下全部 Worker 由补丁 0003/0008 原生注入，无需屏蔽或改写脚本 URL。
   if ((opts.serviceWorker ?? 'shield') === 'shield') {
-    lines.push(`_def(_navProto, 'serviceWorker', () => undefined);`);
+    lines.push(
+      // 能力检测必须与能力值一致。仅返回 undefined 会让 "serviceWorker" in navigator
+      // 仍为 true，TikTok 随后读取 addEventListener 时会在 React 挂载前终止入口。
+      'try {',
+      '  if (!delete _navProto.serviceWorker) throw new Error("serviceWorker is not configurable");',
+      '} catch (_) {',
+      '  _def(_navProto, "serviceWorker", () => undefined);',
+      '}',
+    );
   }
   if ((opts.serviceWorker ?? 'shield') === 'shield') {
     lines.push(

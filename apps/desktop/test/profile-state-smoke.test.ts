@@ -138,8 +138,9 @@ describe.skipIf(!SMOKE)('真实 Chromium 加密快照与崩溃恢复', () => {
 
       await handlers['profile:launch']({ profileId: profile.id });
       const retryContext = kernel.getAutomationContext(profile.id);
-      expectStartupTabs(retryContext);
-      const retryPage = retryContext.pages().find((item) => item.url() === `${origin}/start`)!;
+      expect(retryContext.pages().some((item) => item.url().startsWith(origin))).toBe(true);
+      const retryPage = retryContext.pages().find((item) =>
+        item.url().startsWith(origin) && item.url() !== `${origin}/ip`)!;
       await retryPage.goto(origin);
       expect(await retryPage.evaluate(readIndexedToken)).toBe('indexed-before-close');
       await retryContext.addCookies([{
@@ -149,6 +150,7 @@ describe.skipIf(!SMOKE)('真实 Chromium 加密快照与崩溃恢复', () => {
       await handlers['profile:close'](profile.id);
       expect(existsSync(profile.storage.userDataDir)).toBe(false);
       expect(states.reveal(profile.id)?.history?.database).toBeDefined();
+      expect(states.reveal(profile.id)?.openTabs).toEqual([`${origin}/ip`, `${origin}/`]);
       expect(states.reveal(profile.id)?.origins[0]?.indexedDB?.[0]?.name).toBe('session-db');
       expect(states.reveal(profile.id)?.origins[0]?.opfs?.[0]?.path).toBe('session.txt');
       const encryptedRow = handle.db.prepare(
@@ -156,17 +158,17 @@ describe.skipIf(!SMOKE)('真实 Chromium 加密快照与崩溃恢复', () => {
       ).get() as { payload: string };
       expect(encryptedRow.payload).not.toContain('indexed-before-close');
       expect(encryptedRow.payload).not.toContain('cookie-before-close');
+      expect(encryptedRow.payload).not.toContain(origin);
 
       const secondLaunch = await handlers['profile:launch']({ profileId: profile.id });
       const restored = kernel.getAutomationContext(profile.id);
-      expectStartupTabs(restored);
+      expect(restored.pages().map((page) => page.url())).toEqual([`${origin}/ip`, `${origin}/`]);
       const history = new DatabaseSync(join(profile.storage.userDataDir, 'Default', 'History'), { readOnly: true });
       const historyUrls = history.prepare('SELECT url FROM urls').all() as Array<{ url: string }>;
       history.close();
       expect(historyUrls.some((item) => item.url === `${origin}/start`)).toBe(true);
       expect(historyUrls.some((item) => item.url === `${origin}/`)).toBe(true);
-      const restoredPage = restored.pages().find((item) => item.url() === `${origin}/start`)!;
-      await restoredPage.goto(origin);
+      const restoredPage = restored.pages().find((item) => item.url() === `${origin}/`)!;
       expect(await restoredPage.evaluate(() => localStorage.getItem('login-state'))).toBe('local-before-close');
       expect(await restoredPage.evaluate(readIndexedToken)).toBe('indexed-before-close');
       expect(await restoredPage.evaluate(readOpfsToken)).toBe('indexed-before-close');
@@ -185,9 +187,8 @@ describe.skipIf(!SMOKE)('真实 Chromium 加密快照与崩溃恢复', () => {
 
       await handlers['profile:launch']({ profileId: profile.id });
       const recovered = kernel.getAutomationContext(profile.id);
-      expectStartupTabs(recovered);
-      const recoveredPage = recovered.pages().find((item) => item.url() === `${origin}/start`)!;
-      await recoveredPage.goto(origin);
+      expect(recovered.pages().map((page) => page.url())).toEqual([`${origin}/ip`, `${origin}/`]);
+      const recoveredPage = recovered.pages().find((item) => item.url() === `${origin}/`)!;
       expect(await recoveredPage.evaluate(() => localStorage.getItem('login-state'))).toBe('local-after-crash');
       expect(await recoveredPage.evaluate(readIndexedToken)).toBe('indexed-after-crash');
       expect(await recoveredPage.evaluate(readOpfsToken)).toBe('indexed-after-crash');

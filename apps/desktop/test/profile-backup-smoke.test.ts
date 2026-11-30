@@ -140,6 +140,9 @@ describe.skipIf(!SMOKE)('真实 Chromium 环境加密迁移', () => {
         ...source, proxyId: proxy.id, backupProxyId: backupProxy.id,
         proxyFailover: { enabled: true }, startupUrls: [origin, origin],
       });
+      await handlers['profile:upsertProxyResourceRoute']({
+        profileId: source.id, host: 'cdn.example.com', scheme: 'https', port: 443,
+      });
       await handlers['account:upsert']({
         profileId: source.id, label: 'shop', origin, username: 'Ada',
         usernameSelector: '#email', passwordSelector: '#password', password: 'account-secret',
@@ -176,6 +179,7 @@ describe.skipIf(!SMOKE)('真实 Chromium 环境加密迁移', () => {
       expect(contents).not.toContain('account-secret');
       expect(contents).not.toContain('schedule-secret');
       expect(contents).not.toContain('backup-source');
+      expect(contents).not.toContain('cdn.example.com');
 
       await expect(handlers['profile:import']({
         contents,
@@ -198,6 +202,12 @@ describe.skipIf(!SMOKE)('真实 Chromium 环境加密迁移', () => {
       expect(proxies.reveal(importedProfile.proxyId!)).toBe('proxy-secret');
       expect(importedProfile.backupProxyId).not.toBe(backupProxy.id);
       expect(importedProfile.proxyFailover).toEqual({ enabled: true });
+      expect(profiles.listProxyResourceRoutes(importedProfile.id)).toEqual([
+        expect.objectContaining({
+          profileId: importedProfile.id, host: 'cdn.example.com', scheme: 'https', port: 443,
+          mode: 'backup-only', source: 'manual',
+        }),
+      ]);
       expect(proxies.reveal(importedProfile.backupProxyId!)).toBe('backup-proxy-secret');
       expect(storageStates.reveal(importedProfile.id)?.cookies[0]?.value).toBe('cookie-secret');
       const importedAccounts = accounts.list(importedProfile.id);

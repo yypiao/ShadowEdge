@@ -1,7 +1,7 @@
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   createConsoleLogger,
   ShadowEdgeError,
@@ -31,6 +31,8 @@ describe('环境分组、编辑与删除', () => {
   let handlers: Handlers;
   let kernel: BrowserKernel;
   let proxyProbeFailure: boolean;
+  let launchCount: number;
+  let driverLaunchBarrier: Promise<void> | undefined;
 
   beforeEach(() => {
     dir = mkdtempSync(join(tmpdir(), 'shadowedge-profile-management-'));
@@ -39,13 +41,19 @@ describe('环境分组、编辑与删除', () => {
     groups = new GroupRepository(handle);
     const crypto = new EnvelopeCrypto('55'.repeat(32));
     const driver: KernelDriver = {
-      name: 'test', launch: async ({ profile }) => ({
-        profileId: profile.id, startedAt: new Date().toISOString(),
-        onExit: () => undefined, close: async () => undefined,
-      }),
+      name: 'test', launch: async ({ profile }) => {
+        launchCount += 1;
+        await driverLaunchBarrier;
+        return {
+          profileId: profile.id, startedAt: new Date().toISOString(),
+          onExit: () => undefined, close: async () => undefined,
+        };
+      },
     };
     kernel = new BrowserKernel({ drivers: [driver] });
     proxyProbeFailure = false;
+    launchCount = 0;
+    driverLaunchBarrier = undefined;
     handlers = createHandlers({
       ipCheckUrl: 'about:blank',
       logger: createConsoleLogger({ test: 'profile-management' }), emit: () => undefined,
@@ -101,6 +109,101 @@ describe('环境分组、编辑与删除', () => {
     await expect(handlers['profile:update']({
       id: profile.id, patch: { startupUrls: ['file:///etc/passwd'] },
     })).rejects.toMatchObject({ code: 'E_PROFILE_INVALID' });
+  });
+
+  it('仅开放时区、语言和坐标纠偏，核心画像不可随补丁篡改', async () => {
+    const profile = await handlers['profile:create']({
+      name: 'fingerprint-environment-edit', fingerprintSeed: 'fingerprint-environment-edit',
+    });
+    const runtimePatch: ProfileUpdateInput & Record<string, unknown> = {
+      fingerprintOverrides: {
+        timezone: 'Europe/Berlin', languages: ['de-DE', 'de', 'en-US'],
+        geolocation: { latitude: 52.52, longitude: 13.405, accuracy: 50 },
+        seed: 'attacker', userAgent: 'attacker', hardware: { deviceMemoryGb: 1 },
+      },
+    };
+    const updated = await handlers['profile:update']({ id: profile.id, patch: runtimePatch });
+    expect(updated.fingerprint).toMatchObject({
+      seed: profile.fingerprint.seed,
+      userAgent: profile.fingerprint.userAgent,
+      timezone: 'Europe/Berlin', languages: ['de-DE', 'de', 'en-US'],
+      geolocation: { latitude: 52.52, longitude: 13.405, accuracy: 50 },
+    });
+    expect(updated.fingerprint.hardware).toEqual(profile.fingerprint.hardware);
+    expect(updated).not.toHaveProperty('fingerprintOverrides');
+    expect(await handlers['fingerprint:audit'](profile.id)).toEqual({ consistent: true, issues: [] });
+    expect(profiles.get(profile.id)?.fingerprint.timezone).toBe('Europe/Berlin');
+
+    const cleared = await handlers['profile:update']({
+      id: profile.id, patch: { fingerprintOverrides: { geolocation: undefined } },
+    });
+    expect(cleared.fingerprint.geolocation).toBeUndefined();
+    expect(cleared.fingerprint.timezone).toBe('Europe/Berlin');
+  });
+
+  it('同一环境的并发启动共享一个请求，不重复恢复目录或打开浏览器', async () => {
+    const profile = await handlers['profile:create']({ name: 'single-flight-launch' });
+    let release = (): void => undefined;
+    driverLaunchBarrier = new Promise<void>((resolve) => { release = resolve; });
+    const first = handlers['profile:launch']({ profileId: profile.id });
+    const second = handlers['profile:launch']({ profileId: profile.id });
+    const third = handlers['profile:launch']({ profileId: profile.id });
+    await vi.waitFor(() => expect(launchCount).toBe(1));
+    release();
+    const results = await Promise.all([first, second, third]);
+    expect(results.map((result) => result.sessionId)).toEqual([
+      results[0]!.sessionId, results[0]!.sessionId, results[0]!.sessionId,
+    ]);
+    expect(launchCount).toBe(1);
+    expect(profiles.get(profile.id)?.status).toBe('running');
+  });
+
+  it('拒绝无效地理指纹输入并保持原环境不变', async () => {
+    const profile = await handlers['profile:create']({ name: 'invalid-fingerprint-environment' });
+    for (const fingerprintOverrides of [
+      { timezone: 'Mars/Berlin' },
+      { languages: ['not a locale'] },
+      { geolocation: { latitude: 91, longitude: 13.405, accuracy: 50 } },
+    ]) {
+      await expect(handlers['profile:update']({
+        id: profile.id, patch: { fingerprintOverrides },
+      })).rejects.toMatchObject({ code: 'E_PROFILE_INVALID' });
+    }
+    expect(profiles.get(profile.id)?.fingerprint).toEqual(profile.fingerprint);
+  });
+
+  it('保存时拒绝坐标与时区矛盾并保持原环境不变', async () => {
+    const profile = await handlers['profile:create']({ name: 'mismatched-fingerprint-geolocation' });
+    await expect(handlers['profile:update']({
+      id: profile.id,
+      patch: {
+        fingerprintOverrides: {
+          timezone: 'Europe/Berlin',
+          geolocation: { latitude: 40.7128, longitude: -74.006, accuracy: 50 },
+        },
+      },
+    })).rejects.toMatchObject({
+      code: 'E_FINGERPRINT_INCONSISTENT',
+      details: { issues: [expect.stringContaining('与时区 Europe/Berlin 不一致')] },
+    });
+    expect(profiles.get(profile.id)?.fingerprint).toEqual(profile.fingerprint);
+  });
+
+  it('一键跟随只返回实时主代理地理建议，不直接改写环境', async () => {
+    await handlers['proxy:upsert']({
+      id: 'cn-proxy', orgId: 'local', label: '中国主代理', protocol: 'http',
+      host: '127.0.0.1', port: 8080, tags: [],
+    });
+    const profile = await handlers['profile:create']({ name: 'proxy-fingerprint-suggestion' });
+    const suggestion = await handlers['fingerprint:resolveProxyOverrides']({ proxyId: 'cn-proxy' });
+    expect(suggestion).toMatchObject({
+      timezone: 'Asia/Shanghai', languages: ['zh-CN', 'zh'],
+      geolocation: { accuracy: 50 },
+    });
+    expect(profiles.get(profile.id)?.fingerprint).toEqual(profile.fingerprint);
+    proxyProbeFailure = true;
+    await expect(handlers['fingerprint:resolveProxyOverrides']({ proxyId: 'cn-proxy' }))
+      .rejects.toMatchObject({ code: 'E_PROXY_UNREACHABLE' });
   });
 
   it('仅未使用环境在编辑代理时跟随出口画像，已有使用记录不发生身份漂移', async () => {

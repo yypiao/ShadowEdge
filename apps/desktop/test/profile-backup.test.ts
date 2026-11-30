@@ -52,6 +52,11 @@ describe('环境备份加密与导入', () => {
     };
     const payload = {
       profile,
+      proxyResourceRoutes: [{
+        profileId: 'source-profile', host: 'cdn.example.com', port: 443, scheme: 'https',
+        mode: 'backup-only', source: 'learned', evidenceCount: 3,
+        lastEvidenceAt: now, createdAt: now, updatedAt: now,
+      }],
       proxies: [{
         id: 'source-proxy', orgId: 'local', label: 'proxy', protocol: 'http',
         host: '127.0.0.1', port: 8080, username: 'user', password: 'proxy-secret', tags: [],
@@ -114,6 +119,7 @@ describe('环境备份加密与导入', () => {
     )) as Record<string, unknown>;
     payload.storageState = {
       ...payload.storageState,
+      openTabs: ['https://example.com/orders', 'https://example.com/orders'],
       sessionStorage: [{
         url: 'https://example.com/form', origin: 'https://example.com',
         items: [{ name: 'draft', value: 'session-secret' }],
@@ -181,8 +187,125 @@ describe('环境备份加密与导入', () => {
     expect(proxies.reveal(result.profile.proxyId!)).toBe('proxy-secret');
     expect(result.profile.backupProxyId).not.toBe('backup-proxy');
     expect(result.profile.proxyFailover).toEqual({ enabled: true });
+    expect(profiles.listProxyResourceRoutes(result.profile.id)).toEqual([
+      expect.objectContaining({ profileId: result.profile.id, host: 'cdn.example.com', source: 'learned', evidenceCount: 3 }),
+    ]);
     expect(proxies.reveal(result.profile.backupProxyId!)).toBe('backup-secret');
     expect(states.reveal(result.profile.id)?.origins[0]?.localStorage[0]?.value).toBe('local-secret');
+  });
+
+  function backupWithPrimaryProxy(patch: Record<string, unknown>): string {
+    const envelope = JSON.parse(contents) as ProfileBackupEnvelope;
+    const { kek } = deriveKek(PASSPHRASE, envelope.kdf.salt, envelope.kdf.iterations);
+    const crypto = new EnvelopeCrypto(kek);
+    const payload = JSON.parse(crypto.unseal(
+      envelope.payload.ciphertext, envelope.payload.wrappedKey, envelope.payload.iv, 'profile-backup',
+    )) as { proxies: Array<Record<string, unknown>> };
+    payload.proxies[0] = { ...payload.proxies[0], ...patch };
+    return JSON.stringify({ ...envelope, payload: crypto.seal(JSON.stringify(payload), 'profile-backup') });
+  }
+
+  function backupWithIndependentUpstreams(legacy: boolean): string {
+    const envelope = JSON.parse(contents) as ProfileBackupEnvelope;
+    const { kek } = deriveKek(PASSPHRASE, envelope.kdf.salt, envelope.kdf.iterations);
+    const crypto = new EnvelopeCrypto(kek);
+    const payload = JSON.parse(crypto.unseal(
+      envelope.payload.ciphertext, envelope.payload.wrappedKey, envelope.payload.iv, 'profile-backup',
+    )) as { profile: BrowserProfile; proxies: Array<Record<string, unknown>> };
+    payload.proxies.push(
+      {
+        id: 'primary-upstream', orgId: 'local', label: 'primary upstream', protocol: 'http',
+        host: '127.0.0.1', port: 7101, username: 'primary-upstream-user',
+        password: 'primary-upstream-secret', tags: [],
+      },
+      {
+        id: 'backup-upstream', orgId: 'local', label: 'backup upstream', protocol: 'socks5',
+        host: '127.0.0.1', port: 7102, username: 'backup-upstream-user',
+        password: 'backup-upstream-secret', tags: [],
+      },
+    );
+    if (legacy) {
+      payload.proxies[0] = { ...payload.proxies[0], upstreamId: 'primary-upstream' };
+      payload.proxies[1] = { ...payload.proxies[1], upstreamId: 'backup-upstream' };
+    } else {
+      payload.profile = {
+        ...payload.profile,
+        proxyUpstreamId: 'primary-upstream', backupProxyUpstreamId: 'backup-upstream',
+      };
+    }
+    return JSON.stringify({ ...envelope, payload: crypto.seal(JSON.stringify(payload), 'profile-backup') });
+  }
+
+  it('新旧备份都保留主备独立环境前置，导入后节点不再绑定前置', () => {
+    for (const legacy of [false, true]) {
+      const result = importProfileBackup(deps(), {
+        contents: backupWithIndependentUpstreams(legacy), passphrase: PASSPHRASE,
+        name: legacy ? 'legacy-upstreams' : 'environment-upstreams',
+      });
+      const profile = result.profile;
+      expect(profile.proxyUpstreamId).toBeDefined();
+      expect(profile.backupProxyUpstreamId).toBeDefined();
+      expect(profile.proxyUpstreamId).not.toBe('primary-upstream');
+      expect(profile.backupProxyUpstreamId).not.toBe('backup-upstream');
+      expect(profile.proxyUpstreamId).not.toBe(profile.backupProxyUpstreamId);
+      expect(proxies.reveal(profile.proxyUpstreamId!)).toBe('primary-upstream-secret');
+      expect(proxies.reveal(profile.backupProxyUpstreamId!)).toBe('backup-upstream-secret');
+      for (const id of [profile.proxyId, profile.backupProxyId, profile.proxyUpstreamId, profile.backupProxyUpstreamId]) {
+        expect(proxies.get(id!)?.upstreamId).toBeUndefined();
+      }
+    }
+  });
+
+  it('环境前置中的 Clash 节点备份仅保留引用并重新映射 ID', () => {
+    const envelope = JSON.parse(contents) as ProfileBackupEnvelope;
+    const { kek } = deriveKek(PASSPHRASE, envelope.kdf.salt, envelope.kdf.iterations);
+    const crypto = new EnvelopeCrypto(kek);
+    const payload = JSON.parse(crypto.unseal(
+      envelope.payload.ciphertext, envelope.payload.wrappedKey, envelope.payload.iv, 'profile-backup',
+    )) as { profile: BrowserProfile; proxies: Array<Record<string, unknown>> };
+    payload.proxies.push({
+      id: 'clash-upstream', orgId: 'local', label: 'Clash · 日本 AWS', protocol: 'http',
+      host: '127.0.0.1', port: 0, provider: 'clash-verge', externalRef: '日本 AWS',
+      tags: ['clash-verge', 'ss'],
+    });
+    payload.profile.proxyUpstreamId = 'clash-upstream';
+    const backup = JSON.stringify({
+      ...envelope, payload: crypto.seal(JSON.stringify(payload), 'profile-backup'),
+    });
+    expect(backup).not.toContain('日本 AWS');
+
+    const result = importProfileBackup(deps(), { contents: backup, passphrase: PASSPHRASE });
+    const upstream = proxies.get(result.profile.proxyUpstreamId!);
+    expect(upstream).toMatchObject({
+      provider: 'clash-verge', externalRef: '日本 AWS', host: '127.0.0.1', port: 0,
+    });
+    expect(upstream?.id).not.toBe('clash-upstream');
+    expect(proxies.reveal(upstream!.id)).toBeUndefined();
+  });
+
+  it('Clash 节点备份只携带节点引用并在导入后重新映射 ID', () => {
+    const clash = backupWithPrimaryProxy({
+      protocol: 'http', host: '127.0.0.1', port: 0, provider: 'clash-verge',
+      externalRef: '美国洛杉矶', username: undefined, password: undefined, upstreamId: undefined,
+    });
+    const result = importProfileBackup(deps(), { contents: clash, passphrase: PASSPHRASE });
+    const imported = proxies.get(result.profile.proxyId!);
+    expect(imported).toMatchObject({
+      provider: 'clash-verge', externalRef: '美国洛杉矶', host: '127.0.0.1', port: 0,
+    });
+    expect(imported?.id).not.toBe('source-proxy');
+    expect(proxies.reveal(imported!.id)).toBeUndefined();
+  });
+
+  it('拒绝带上游链的 Clash 节点备份', () => {
+    const invalid = backupWithPrimaryProxy({
+      protocol: 'http', host: '127.0.0.1', port: 0, provider: 'clash-verge',
+      externalRef: '美国洛杉矶', upstreamId: 'backup-proxy',
+    });
+    expect(() => importProfileBackup(deps(), { contents: invalid, passphrase: PASSPHRASE }))
+      .toThrowError(expect.objectContaining({ code: 'E_BACKUP_INVALID' }));
+    expect(profiles.list()).toEqual([]);
+    expect(proxies.list()).toEqual([]);
   });
 
   it('内置本地备用代理解密导入后保留，不重映射成凭据', () => {
@@ -191,6 +314,20 @@ describe('环境备份加密与导入', () => {
     expect(result.profile.backupProxyId).toBe(LOCAL_BACKUP_PROXY_ID);
     expect(proxies.get(LOCAL_BACKUP_PROXY_ID)).toBeUndefined();
     expect(result.profile.proxyFailover).toEqual({ enabled: true });
+  });
+
+  it('本地主代理与本地前置在备份导入后保留内置 ID', () => {
+    const local = backupWithProfile({
+      proxyId: LOCAL_BACKUP_PROXY_ID,
+      proxyUpstreamId: 'source-proxy',
+      backupProxyUpstreamId: LOCAL_BACKUP_PROXY_ID,
+    });
+    const result = importProfileBackup(deps(), { contents: local, passphrase: PASSPHRASE });
+    expect(result.profile.proxyId).toBe(LOCAL_BACKUP_PROXY_ID);
+    expect(result.profile.proxyUpstreamId).not.toBe('source-proxy');
+    expect(result.profile.proxyUpstreamId).toBeDefined();
+    expect(result.profile.backupProxyUpstreamId).toBe(LOCAL_BACKUP_PROXY_ID);
+    expect(proxies.get(LOCAL_BACKUP_PROXY_ID)).toBeUndefined();
   });
 
   it('拒绝主备相同或引用缺失备用代理的备份', () => {
@@ -240,6 +377,9 @@ describe('环境备份加密与导入', () => {
 
     const result = importProfileBackup(deps(), { contents: extendedContents, passphrase: PASSPHRASE });
     expect(states.reveal(result.profile.id)?.sessionStorage?.[0]?.items[0]?.value).toBe('session-secret');
+    expect(states.reveal(result.profile.id)?.openTabs).toEqual([
+      'https://example.com/orders', 'https://example.com/orders',
+    ]);
     const restoredAccounts = accounts.list(result.profile.id);
     expect(restoredAccounts).toHaveLength(1);
     expect(accounts.reveal(restoredAccounts[0]!.id).password).toBe('account-secret');

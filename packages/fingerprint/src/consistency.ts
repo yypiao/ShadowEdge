@@ -1,4 +1,5 @@
 import type { FingerprintProfile, Platform } from '@shadowedge/core';
+import { findGeolocationTimezoneIssue } from './geo-consistency.js';
 
 export interface ConsistencyOptions {
   /** 当前平台的合法字体池；未提供时跳过字体子集校验。 */
@@ -137,5 +138,7 @@ export function checkFingerprintConsistency(
   checkHardware(fp, issues);
   checkWebGl(fp, issues);
   checkFonts(fp, issues, options.allowedFonts);
+  const geolocationIssue = findGeolocationTimezoneIssue(fp.timezone, fp.geolocation);
+  if (geolocationIssue) issues.push(geolocationIssue);
   return { consistent: issues.length === 0, issues };
 }

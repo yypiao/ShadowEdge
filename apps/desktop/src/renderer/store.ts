@@ -60,10 +60,12 @@ export const useStore = create<AppState>((set) => ({
   clearRpaRun: (id) => set((state) => ({ rpaRuns: state.rpaRuns.filter((r) => r.id !== id) })),
 }));
 
+export function errorMessage(error: unknown): string {
+  const message = error instanceof Error ? error.message : String(error);
+  return message.replace(/^Error invoking remote method '[^']+': (Error: )?/, '');
+}
+
 /** 统一把 IPC 错误转成 toast，避免每个页面各写一套 try/catch 样板。 */
 export function toastError(error: unknown): void {
-  const message = error instanceof Error ? error.message : String(error);
-  useStore
-    .getState()
-    .toast('error', message.replace(/^Error invoking remote method '[^']+': (Error: )?/, ''));
+  useStore.getState().toast('error', errorMessage(error));
 }

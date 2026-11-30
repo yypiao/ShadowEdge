@@ -1,6 +1,6 @@
 import type { BrowserProfile, ProxyHealth } from '@shadowedge/core';
 import { ShadowEdgeError } from '@shadowedge/core';
-import { auditFingerprint } from '@shadowedge/fingerprint';
+import { auditFingerprint, geoDistanceKm, MAX_PROXY_GEO_DISTANCE_KM } from '@shadowedge/fingerprint';
 import { checkPlatformRegion, siteForProfile } from './platform-policies.js';
 
 /**
@@ -19,7 +19,7 @@ export interface GateContext {
   ignoreProxyCheck?: boolean;
 }
 
-/** 时区地理一致性：代理出口时区必须与画像时区相同（IANA 名严格相等）。 */
+/** 出口时区严格相等；双方都有坐标时还必须处于同一都会区。 */
 function checkGeoAlignment(profile: BrowserProfile, health: ProxyHealth): void {
   const fpTz = profile.fingerprint.timezone;
   const exitTz = health.geo?.timezone;
@@ -38,6 +38,28 @@ function checkGeoAlignment(profile: BrowserProfile, health: ProxyHealth): void {
       },
     );
   }
+
+  const location = profile.fingerprint.geolocation;
+  const exitLatitude = health.geo?.latitude;
+  const exitLongitude = health.geo?.longitude;
+  if (!location || exitLatitude === undefined || exitLongitude === undefined ||
+    !Number.isFinite(exitLatitude) || !Number.isFinite(exitLongitude)) return;
+  const distanceKm = geoDistanceKm(location, { latitude: exitLatitude, longitude: exitLongitude });
+  if (distanceKm <= MAX_PROXY_GEO_DISTANCE_KM) return;
+  throw new ShadowEdgeError(
+    'E_PROXY_GEO_MISMATCH',
+    `指纹坐标与代理出口坐标相距约 ${distanceKm.toFixed(0)} km，超过 ${MAX_PROXY_GEO_DISTANCE_KM} km；`
+      + '请清除坐标或重新跟随主代理出口',
+    {
+      details: {
+        fingerprintGeolocation: location,
+        exitGeolocation: { latitude: exitLatitude, longitude: exitLongitude },
+        distanceKm: Number(distanceKm.toFixed(1)),
+        maxDistanceKm: MAX_PROXY_GEO_DISTANCE_KM,
+        suggestion: '清除手动坐标，或使用时区、语言与坐标均来自同一出口的代理配置',
+      },
+    },
+  );
 }
 
 export async function runLaunchGate(ctx: GateContext, deps: GateDeps): Promise<void> {

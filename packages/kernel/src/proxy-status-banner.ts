@@ -1,55 +1,68 @@
 import type { ProfileProxyStatus } from '@shadowedge/core';
 import type { BrowserContext, Page } from 'patchright';
 
-const BANNER_KEY = '__shadowedgeProxyStatusRender__';
-const BANNER_QUERY_KEY = '__shadowedgeProxyStatusQuery__';
+const TITLE_RENDER_KEY = '__shadowedgeProxyTitleRender__';
+const TITLE_QUERY_KEY = '__shadowedgeProxyTitleQuery__';
 
-export function proxyStatusMessage(status: ProfileProxyStatus): string {
-  const route = status.routes.find((item) => item.active === 'backup' && item.backupExitIp);
-  const ip = route?.backupExitIp ? ` · 备用 IP：${route.backupExitIp}`
-    : status.backupExitStatus === 'retry-scheduled' ? ' · 备用 IP 暂未确认 · 后台重试中'
-      : status.backupExitStatus === 'checking' ? ' · 备用 IP 确认中' : ' · IP 确认中';
-  if (status.active === 'backup') return `⚠ 主代理不可用，已启用备用代理${ip}`;
-  if (status.active === 'partial-backup') {
-    return `⚠ 部分资源使用备用代理 · ${status.switchedHostCount} 个主机已切换${ip}`;
-  }
-  if (status.active === 'unavailable') return '⚠ 主备代理均无法连接，请检查代理链路并重启环境';
+/** 标签页只承载紧凑状态；出口 IP、失败域名和恢复操作留在主应用，避免长标题被截断。 */
+export function proxyStatusTitle(status: ProfileProxyStatus): string {
+  if (status.active === 'backup') return '⚠ 备用代理';
+  if (status.active === 'unavailable') return '⚠ 代理不可用';
   return '';
 }
 
-function bannerInit(key: string, queryKey: string): void {
-  const render = (raw: unknown): void => {
-    const text = typeof raw === 'string' ? raw : '';
-    const mount = (): void => {
-      let host = document.querySelector<HTMLElement>('[data-shadowedge-proxy-status]');
-      if (!text) {
-        host?.remove();
-        return;
-      }
-      if (!host) {
-        host = document.createElement('div');
-        host.dataset.shadowedgeProxyStatus = 'true';
-        host.attachShadow({ mode: 'open' });
-        (document.body ?? document.documentElement).append(host);
-      }
-      const root = host.shadowRoot;
-      if (!root) return;
-      root.innerHTML = '';
-      const bar = document.createElement('div');
-      bar.textContent = text;
-      bar.setAttribute('role', 'alert');
-      bar.style.cssText = 'position:fixed;top:0;left:0;right:0;z-index:2147483647;padding:9px 16px;background:#9a3412;color:#fff;font:13px/1.4 system-ui,sans-serif;text-align:center;pointer-events:none;';
-      root.append(bar);
-    };
-    if (document.readyState === 'loading') {
-      document.addEventListener('DOMContentLoaded', mount, { once: true });
-    } else mount();
+function titleInit(renderKey: string, queryKey: string): void {
+  let prefix = '';
+  let originalTitle = document.title;
+  let lastWrittenTitle = document.title;
+
+  const applyTitle = (): void => {
+    const next = prefix ? (originalTitle ? `${prefix} · ${originalTitle}` : prefix) : originalTitle;
+    if (document.title === next) return;
+    lastWrittenTitle = next;
+    document.title = next;
   };
-  Reflect.set(window, key, render);
+  const render = (raw: unknown): void => {
+    const current = document.title;
+    // 网站在两次状态绘制之间改过标题时，以网站的新标题为准，不剥离其中的相似文字。
+    if (current !== lastWrittenTitle) originalTitle = current;
+    prefix = typeof raw === 'string' ? raw : '';
+    applyTitle();
+  };
+  const syncWebsiteTitle = (): void => {
+    const current = document.title;
+    if (current === lastWrittenTitle) return;
+    originalTitle = current.startsWith(lastWrittenTitle) && lastWrittenTitle !== current
+      ? originalTitle + current.slice(lastWrittenTitle.length)
+      : current;
+    applyTitle();
+  };
+  const titleObserver = new MutationObserver(syncWebsiteTitle);
+  const observeTitle = (): void => {
+    titleObserver.disconnect();
+    const title = document.querySelector('title');
+    if (title) titleObserver.observe(title, { childList: true, characterData: true, subtree: true });
+  };
+  const headObserver = new MutationObserver(() => {
+    observeTitle();
+    syncWebsiteTitle();
+  });
+  const mount = (): void => {
+    observeTitle();
+    if (document.head) headObserver.observe(document.head, { childList: true });
+  };
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', mount, { once: true });
+  } else mount();
+
+  Reflect.set(window, renderKey, render);
   const refresh = (): void => {
     const query: unknown = Reflect.get(window, queryKey);
     if (typeof query === 'function') {
-      void Promise.resolve(query()).then(render).catch(() => undefined);
+      void Promise.resolve(query()).then((value) => {
+        observeTitle();
+        render(value);
+      }).catch(() => undefined);
     }
   };
   refresh();
@@ -57,25 +70,25 @@ function bannerInit(key: string, queryKey: string): void {
   document.addEventListener('DOMContentLoaded', refresh, { once: true });
 }
 
-export async function installProxyStatusBanner(
+export async function installProxyStatusTitle(
   context: BrowserContext,
 ): Promise<(status: ProfileProxyStatus) => Promise<void>> {
   let current: ProfileProxyStatus | undefined;
   // 新标签页和同页导航都会执行初始化脚本；从主进程读取该 context 自己的最新状态。
-  await context.exposeFunction(BANNER_QUERY_KEY, () => current ? proxyStatusMessage(current) : '');
+  await context.exposeFunction(TITLE_QUERY_KEY, () => current ? proxyStatusTitle(current) : '');
   // Patchright 对函数参数形式的重载兼容不一致；与指纹注入一致，显式传 content。
-  const content = `(${bannerInit.toString()})(${JSON.stringify(BANNER_KEY)},${JSON.stringify(BANNER_QUERY_KEY)})`;
+  const content = `(${titleInit.toString()})(${JSON.stringify(TITLE_RENDER_KEY)},${JSON.stringify(TITLE_QUERY_KEY)})`;
   await context.addInitScript({ content });
 
   const paint = async (): Promise<void> => {
     if (!current) return;
-    const text = proxyStatusMessage(current);
+    const text = proxyStatusTitle(current);
     await Promise.all(context.pages().map(async (page) => {
       await page.evaluate(({ key, value }) => {
         const render: unknown = Reflect.get(window, key);
         if (typeof render === 'function') render(value);
-      // Patchright 默认 evaluate 在隔离世界；初始化脚本和提示宿主位于主世界。
-      }, { key: BANNER_KEY, value: text }, undefined, false).catch(() => undefined);
+      // Patchright 默认 evaluate 在隔离世界；初始化脚本位于主世界。
+      }, { key: TITLE_RENDER_KEY, value: text }, undefined, false).catch(() => undefined);
     }));
   };
   // 路由与出口探测会连续产生事件；串行绘制避免较慢的旧绘制覆盖最新状态。

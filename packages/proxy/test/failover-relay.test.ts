@@ -1,7 +1,7 @@
 import { createServer, connect as netConnect, type Server, type Socket } from 'node:net';
-import { afterEach, describe, expect, it } from 'vitest';
-import type { ProfileProxyStatus } from '@shadowedge/core';
-import { startFailoverRelay, type FailoverRelayHandle } from '../src/failover-relay.js';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { ProfileProxyStatus, ProxyResourceRoute } from '@shadowedge/core';
+import { startFailoverRelay, type FailoverRelayHandle, type FailoverRelayOptions } from '../src/failover-relay.js';
 
 const openSockets = new Set<Socket>();
 function track(server: Server): Server {
@@ -160,6 +160,7 @@ const cleanup: Array<Server | FailoverRelayHandle> = [];
 const listen = (server: Server): Promise<void> => new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
 const portOf = (server: Server): number => (server.address() as { port: number }).port;
 afterEach(async () => {
+  vi.useRealTimers();
   for (const socket of openSockets) socket.destroy();
   openSockets.clear();
   for (const item of cleanup.splice(0)) {
@@ -172,6 +173,7 @@ let profileSequence = 0;
 async function setup(
   mode: ProxyMode = 'deny-video',
   backupMode: ProxyMode = 'allow',
+  options: Partial<FailoverRelayOptions> = {},
 ) {
   const web = webServer();
   cleanup.push(web);
@@ -188,6 +190,7 @@ async function setup(
       profileId: `profile-${++profileSequence}`, primaryProxyId: 'primary', backupProxyId: 'backup',
       backup: { proxy: { protocol: 'http', host: '127.0.0.1', port: backup.port() } },
       timeoutMs: 1500,
+      ...options,
       onStatus: (status) => events.push(status),
     },
   );
@@ -196,7 +199,43 @@ async function setup(
 }
 
 describe('主备代理自动故障分流', () => {
-  it('仅备用失败主机并固定会话决策，其他主机和第二环境不受影响', async () => {
+  it('主代理和备用代理分别经过各自的固定前置链路', async () => {
+    const web = webServer();
+    cleanup.push(web);
+    await listen(web);
+    const primary = httpProxy('deny-video', () => netConnect(portOf(web), '127.0.0.1'));
+    const backup = httpProxy('allow', () => netConnect(portOf(web), '127.0.0.1'));
+    cleanup.push(primary.server, backup.server);
+    await Promise.all([listen(primary.server), listen(backup.server)]);
+    const primaryUpstream = httpProxy('allow', () => netConnect(primary.port(), '127.0.0.1'));
+    const backupUpstream = httpProxy('allow', () => netConnect(backup.port(), '127.0.0.1'));
+    cleanup.push(primaryUpstream.server, backupUpstream.server);
+    await Promise.all([listen(primaryUpstream.server), listen(backupUpstream.server)]);
+
+    const relay = await startFailoverRelay(
+      { protocol: 'http', host: '127.0.0.1', port: primary.port() },
+      {
+        profileId: `profile-${++profileSequence}`, primaryProxyId: 'primary', backupProxyId: 'backup',
+        upstream: { protocol: 'http', host: '127.0.0.1', port: primaryUpstream.port() },
+        backup: {
+          proxy: { protocol: 'http', host: '127.0.0.1', port: backup.port() },
+          upstream: { protocol: 'http', host: '127.0.0.1', port: backupUpstream.port() },
+        },
+        timeoutMs: 1500,
+      },
+    );
+    cleanup.push(relay);
+
+    expect(await request(relay.port, 'seller.test', portOf(web))).toContain('ok');
+    expect(await request(relay.port, 'video.test', portOf(web))).toContain('ok');
+    expect(primaryUpstream.targets).toEqual([`127.0.0.1:${primary.port()}`, `127.0.0.1:${primary.port()}`]);
+    expect(backupUpstream.targets).toEqual([`127.0.0.1:${backup.port()}`]);
+    expect(primary.targets).toEqual([`seller.test:${portOf(web)}`, `video.test:${portOf(web)}`]);
+    expect(backup.targets).toEqual([`video.test:${portOf(web)}`]);
+    expect(relay.getStatus()).toMatchObject({ active: 'partial-backup', switchedHostCount: 1 });
+  });
+
+  it('仅临时备用失败主机，其他主机和第二环境不受影响', async () => {
     const first = await setup();
     const port = portOf(first.web);
     expect(await request(first.relay.port, 'seller.test', port)).toContain('ok');
@@ -214,17 +253,46 @@ describe('主备代理自动故障分流', () => {
     expect(first.relay.getStatus().routes[0]?.backupExitIp).toBe('203.0.113.8');
   });
 
-  it('主代理 TCP 连接失败时进行环境级备用', async () => {
+  it('单次 TCP 抖动只备用当前主机，连续失败才进行环境级备用', async () => {
     const { relay, web, primary } = await setup('allow');
     await new Promise<void>((resolve) => primary.server.close(() => resolve()));
+    const port = portOf(web);
+    expect(await request(relay.port, 'seller.test', port)).toContain('ok');
+    expect(relay.getStatus()).toMatchObject({ active: 'partial-backup', switchedHostCount: 1 });
+    expect(relay.getStatus().routes[0]).toMatchObject({
+      scope: 'host', host: 'seller.test', reason: 'PRIMARY_PROXY_CONNECT_FAILED',
+    });
+    expect(await request(relay.port, 'video.test', port)).toContain('ok');
+    expect(relay.getStatus().active).toBe('partial-backup');
+    expect(await request(relay.port, 'image.test', port)).toContain('ok');
+    expect(relay.getStatus()).toMatchObject({ active: 'backup', switchedHostCount: 0 });
+    expect(relay.getStatus().routes[0]).toMatchObject({
+      scope: 'profile', reason: 'PRIMARY_PROXY_CONNECT_FAILED',
+    });
+  });
+
+  it('TCP 失败后实时完整链路健康时不扩大成全局备用', async () => {
+    const checkPrimary = vi.fn(async () => true);
+    const { relay, web, primary } = await setup('allow', 'allow', { checkPrimary });
+    await new Promise<void>((resolve) => primary.server.close(() => resolve()));
     expect(await request(relay.port, 'seller.test', portOf(web))).toContain('ok');
+    for (let flush = 0; flush < 8; flush += 1) await Promise.resolve();
+    expect(checkPrimary).toHaveBeenCalledOnce();
+    expect(relay.getStatus()).toMatchObject({ active: 'partial-backup', switchedHostCount: 1 });
+  });
+
+  it('TCP 失败且实时完整链路也不健康时确认全局故障', async () => {
+    const { relay, web, primary } = await setup('allow', 'allow', { checkPrimary: async () => false });
+    await new Promise<void>((resolve) => primary.server.close(() => resolve()));
+    expect(await request(relay.port, 'seller.test', portOf(web))).toContain('ok');
+    for (let flush = 0; flush < 8; flush += 1) await Promise.resolve();
     expect(relay.getStatus()).toMatchObject({ active: 'backup' });
     expect(relay.getStatus().routes[0]).toMatchObject({
       scope: 'profile', reason: 'PRIMARY_PROXY_CONNECT_FAILED',
     });
   });
 
-  it('主代理恢复后当前会话仍固定备用，新主机才继续尝试主代理', async () => {
+  it('主代理恢复后冷却期不即时换路，新主机才继续尝试主代理', async () => {
     const { relay, web, primary, backup } = await setup('deny-video');
     const port = portOf(web);
     expect(await request(relay.port, 'video.test', port)).toContain('ok');
@@ -315,7 +383,7 @@ describe('主备代理自动故障分流', () => {
     expect(relay.getStatus()).toMatchObject({ active: 'partial-backup', switchedHostCount: 1 });
   });
 
-  it('主备均失败的固定决策也可在明确切回后恢复，无需重启中继', async () => {
+  it('主备均失败的临时决策也可在明确切回后恢复，无需重启中继', async () => {
     const { relay, web, primary, backup } = await setup('deny-all', 'deny-all');
     const port = portOf(web);
     expect(await request(relay.port, 'seller.test', port)).toContain('502');
@@ -348,7 +416,7 @@ describe('主备代理自动故障分流', () => {
     expect(backup.targets).toHaveLength(1);
   });
 
-  it('主备失败在本会话保持失败，检查代理后下一会话重新决策并可恢复', async () => {
+  it('主备失败在冷却期保持失败，下一会话重新决策并可恢复', async () => {
     const { relay, web, primary, backup } = await setup('deny-all', 'deny-all');
     const port = portOf(web);
     expect(await request(relay.port, 'seller.test', port)).toContain('502');
@@ -357,7 +425,7 @@ describe('主备代理自动故障分流', () => {
     expect(await request(relay.port, 'seller.test', port)).toContain('502');
     expect(primary.targets).toHaveLength(1);
     expect(backup.targets).toHaveLength(1);
-    expect(relay.getStatus().routes[0]).toMatchObject({ active: 'unavailable', pinnedForSession: true });
+    expect(relay.getStatus().routes[0]).toMatchObject({ active: 'unavailable', pinnedForSession: false, kind: 'temporary-host' });
 
     await relay.close();
     const nextSession = await startFailoverRelay(
@@ -373,7 +441,7 @@ describe('主备代理自动故障分流', () => {
     expect(primary.targets).toHaveLength(2);
     expect(backup.targets).toHaveLength(2);
     expect(nextSession.getStatus()).toMatchObject({ active: 'partial-backup', switchedHostCount: 1 });
-    expect(nextSession.getStatus().routes[0]).toMatchObject({ active: 'backup', pinnedForSession: true });
+    expect(nextSession.getStatus().routes[0]).toMatchObject({ active: 'backup', pinnedForSession: false });
   });
 
   it('代理认证失败才进行环境级备用', async () => {
@@ -442,7 +510,7 @@ describe('主备代理自动故障分流', () => {
     expect(established.primary.targets).toHaveLength(1);
     expect(established.backup.targets).toHaveLength(2);
     expect(established.relay.getStatus().routes[0]).toMatchObject({
-      host: 'upload.test', active: 'backup', reason: 'PRIMARY_TARGET_STREAM_FAILED', pinnedForSession: true,
+      host: 'upload.test', active: 'backup', reason: 'PRIMARY_TARGET_STREAM_FAILED', pinnedForSession: false, kind: 'temporary-host',
     });
   });
 
@@ -460,7 +528,7 @@ describe('主备代理自动故障分流', () => {
     expect(established.primary.targets).toHaveLength(1);
     expect(established.backup.targets).toEqual([`upload.test:${port}`]);
     expect(established.relay.getStatus().routes[0]).toMatchObject({
-      host: 'upload.test', active: 'backup', reason: 'PRIMARY_TARGET_STREAM_FAILED', pinnedForSession: true,
+      host: 'upload.test', active: 'backup', reason: 'PRIMARY_TARGET_STREAM_FAILED', pinnedForSession: false, kind: 'temporary-host',
     });
     expect(established.backup.requests.join('').match(/body/g)).toHaveLength(1);
 
@@ -472,5 +540,174 @@ describe('主备代理自动故障分流', () => {
     expect(plain.primary.targets).toHaveLength(1);
     expect(plain.backup.targets).toHaveLength(1);
     expect(plain.backup.requests.join('').match(/body/g)).toHaveLength(1);
+  });
+
+  it('固定资源直接走备用，临时路由恢复和删除规则不会互相污染', async () => {
+    const now = new Date().toISOString();
+    const { relay, web, primary, backup } = await setup('allow', 'allow');
+    const port = portOf(web);
+    const fixed: ProxyResourceRoute = {
+      profileId: relay.getStatus().profileId, host: 'VIDEO.test.', port, scheme: 'https',
+      mode: 'backup-only', source: 'manual', evidenceCount: 0, createdAt: now, updatedAt: now,
+    };
+    relay.upsertResourceRoute(fixed);
+    expect(await request(relay.port, 'video.test', port)).toContain('ok');
+    expect(await request(relay.port, 'seller.test', port)).toContain('ok');
+    expect(primary.targets).toEqual([`seller.test:${port}`]);
+    expect(backup.targets).toEqual([`video.test:${port}`]);
+    expect(relay.getStatus().routes[0]).toMatchObject({ kind: 'fixed-resource', pinnedForSession: true });
+
+    relay.restorePrimary();
+    expect(relay.getStatus().routes).toHaveLength(1);
+    expect(await request(relay.port, 'video.test', port)).toContain('ok');
+    expect(primary.targets).toEqual([`seller.test:${port}`]);
+    relay.removeResourceRoute({ host: 'video.test', port, scheme: 'https' });
+    expect(await request(relay.port, 'video.test', port)).toContain('ok');
+    expect(primary.targets).toEqual([`seller.test:${port}`, `video.test:${port}`]);
+  });
+
+  it('固定备用失败不得回退主代理，关闭主备功能时固定规则不生效', async () => {
+    const blocked = await setup('allow', 'deny-all');
+    const now = new Date().toISOString();
+    const route: ProxyResourceRoute = {
+      profileId: blocked.relay.getStatus().profileId, host: 'video.test', port: portOf(blocked.web), scheme: 'https',
+      mode: 'backup-only', source: 'manual', evidenceCount: 0, createdAt: now, updatedAt: now,
+    };
+    blocked.relay.upsertResourceRoute(route);
+    expect(await request(blocked.relay.port, 'video.test', portOf(blocked.web))).toContain('502');
+    expect(blocked.primary.targets).toEqual([]);
+
+    const disabled = await setup('allow', 'allow', { enabled: false });
+    disabled.relay.upsertResourceRoute({ ...route, profileId: disabled.relay.getStatus().profileId, port: portOf(disabled.web) });
+    expect(await request(disabled.relay.port, 'video.test', portOf(disabled.web))).toContain('ok');
+    expect(disabled.primary.targets).toEqual([`video.test:${portOf(disabled.web)}`]);
+    expect(disabled.backup.targets).toEqual([]);
+  });
+
+  it('临时主机冷却后半开，连续两次主链路成功才清除备用状态', async () => {
+    vi.useFakeTimers();
+    const { relay, web, primary, backup } = await setup('deny-video', 'allow', {
+      timing: { hostCooldownsMs: [1000], recoverySuccessThreshold: 2 },
+    });
+    const port = portOf(web);
+    expect(await request(relay.port, 'video.test', port)).toContain('ok');
+    expect(relay.getStatus().active).toBe('partial-backup');
+    primary.setMode('allow');
+    await vi.advanceTimersByTimeAsync(1001);
+    expect(await request(relay.port, 'video.test', port)).toContain('ok');
+    expect(relay.getStatus().active).toBe('partial-backup');
+    expect(await request(relay.port, 'video.test', port)).toContain('ok');
+    expect(relay.getStatus()).toMatchObject({ active: 'primary', routes: [] });
+    expect(primary.targets).toHaveLength(3);
+    expect(backup.targets).toHaveLength(1);
+  });
+
+  it('全局故障合并临时主机记录、冻结学习并保留固定规则，恢复后只清临时状态', async () => {
+    vi.useFakeTimers();
+    let healthy = false;
+    const learned = vi.fn();
+    const now = new Date().toISOString();
+    const fixed: ProxyResourceRoute = {
+      profileId: `profile-${profileSequence + 1}`, host: 'fixed.test', port: 443, scheme: 'https',
+      mode: 'backup-only', source: 'manual', evidenceCount: 0, createdAt: now, updatedAt: now,
+    };
+    const { relay, web } = await setup('deny-all', 'allow', {
+      resourceRoutes: [fixed],
+      checkPrimary: async () => healthy,
+      onResourceRouteLearned: learned,
+      timing: {
+        globalFailureWindowMs: 10_000, globalFailureHostThreshold: 3,
+        hostCooldownsMs: [1000], recoveryDelaysMs: [1000], recoverySuccessThreshold: 2,
+      },
+    });
+    const port = portOf(web);
+    // 故障期第一条证据就必须被否决，不能等积累后写成固定规则。
+    expect(await request(relay.port, 'one.test', port)).toContain('ok');
+    await Promise.resolve(); await Promise.resolve(); await Promise.resolve();
+    expect(learned).not.toHaveBeenCalled();
+    expect(relay.getStatus().routes.some((route) => route.kind === 'temporary-profile')).toBe(true);
+
+    expect(await request(relay.port, 'two.test', port)).toContain('ok');
+    expect(await request(relay.port, 'three.test', port)).toContain('ok');
+    expect(await request(relay.port, 'fixed.test', port)).toContain('ok');
+    expect(relay.getStatus().routes.filter((route) => route.kind === 'temporary-host')).toHaveLength(0);
+    expect(relay.getStatus().routes.filter((route) => route.kind === 'fixed-resource')).toHaveLength(1);
+
+    healthy = true;
+    await vi.advanceTimersByTimeAsync(1001);
+    expect(relay.getStatus().primaryRecovery?.consecutiveSuccesses).toBe(1);
+    await vi.advanceTimersByTimeAsync(1001);
+    expect(relay.getStatus().routes).toHaveLength(1);
+    expect(relay.getStatus().routes[0]).toMatchObject({ kind: 'fixed-resource', host: 'fixed.test' });
+    expect(learned).not.toHaveBeenCalled();
+  });
+
+  it('多个无关主机同时失败且实时健康检查失败时合并成一条全局临时状态', async () => {
+    const { relay, web } = await setup('deny-all', 'allow', {
+      checkPrimary: async () => false,
+      timing: { globalFailureWindowMs: 10_000, globalFailureHostThreshold: 3, recoveryDelaysMs: [60_000] },
+    });
+    const port = portOf(web);
+    expect(await request(relay.port, 'one.test', port)).toContain('ok');
+    expect(await request(relay.port, 'two.test', port)).toContain('ok');
+    expect(relay.getStatus().routes.filter((route) => route.kind === 'temporary-host')).toHaveLength(2);
+    expect(await request(relay.port, 'three.test', port)).toContain('ok');
+    await Promise.resolve(); await Promise.resolve(); await Promise.resolve();
+    expect(relay.getStatus().active).toBe('backup');
+    expect(relay.getStatus().routes).toHaveLength(1);
+    expect(relay.getStatus().routes[0]).toMatchObject({
+      scope: 'profile', kind: 'temporary-profile', reason: 'PRIMARY_PROXY_GLOBAL_OUTAGE', pinnedForSession: false,
+    });
+  });
+
+  it('并发全局故障只共享一次实时健康检查，不形成探测或固定学习风暴', async () => {
+    const checkPrimary = vi.fn(async () => {
+      await Promise.resolve();
+      return false;
+    });
+    const learned = vi.fn();
+    const { relay, web } = await setup('deny-all', 'allow', {
+      checkPrimary, onResourceRouteLearned: learned,
+      timing: { globalFailureHostThreshold: 3, recoveryDelaysMs: [60_000] },
+    });
+    const port = portOf(web);
+    const responses = await Promise.all(Array.from({ length: 20 }, (_, index) =>
+      request(relay.port, `host-${index}.test`, port)));
+    expect(responses.every((response) => response.includes('ok'))).toBe(true);
+    for (let flush = 0; flush < 8; flush += 1) await Promise.resolve();
+    expect(checkPrimary).toHaveBeenCalledTimes(1);
+    expect(learned).not.toHaveBeenCalled();
+    expect(relay.getStatus().routes).toHaveLength(1);
+    expect(relay.getStatus().routes[0]).toMatchObject({ kind: 'temporary-profile', scope: 'profile' });
+  });
+
+  it('主代理整体健康时跨时间窗口积累证据，达到阈值后自动学习固定资源规则', async () => {
+    vi.useFakeTimers();
+    const learned = vi.fn();
+    const { relay, web, primary, backup } = await setup('deny-video', 'allow', {
+      checkPrimary: async () => true,
+      onResourceRouteLearned: learned,
+      timing: {
+        hostCooldownsMs: [1000], evidenceMinIntervalMs: 1000, evidenceRequired: 2,
+        globalFailureHostThreshold: 99,
+      },
+    });
+    const port = portOf(web);
+    expect(await request(relay.port, 'video.test', port)).toContain('ok');
+    await Promise.resolve(); await Promise.resolve(); await Promise.resolve(); await Promise.resolve();
+    expect(learned).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1001);
+    expect(await request(relay.port, 'video.test', port)).toContain('ok');
+    await Promise.resolve(); await Promise.resolve(); await Promise.resolve(); await Promise.resolve();
+    expect(learned).toHaveBeenCalledOnce();
+    expect(learned.mock.calls[0]?.[0]).toMatchObject({
+      host: 'video.test', port, scheme: 'https', source: 'learned', evidenceCount: 2,
+    });
+    expect(relay.getStatus().routes[0]).toMatchObject({ kind: 'fixed-resource', resourceRouteSource: 'learned' });
+    const primaryCount = primary.targets.length;
+    const backupCount = backup.targets.length;
+    expect(await request(relay.port, 'video.test', port)).toContain('ok');
+    expect(primary.targets).toHaveLength(primaryCount);
+    expect(backup.targets).toHaveLength(backupCount + 1);
   });
 });

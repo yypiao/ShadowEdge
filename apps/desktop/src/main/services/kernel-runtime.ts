@@ -5,6 +5,11 @@ import type { BrowserProfile, KernelRuntimeConfig, KernelRuntimeStatus } from '@
 import { ShadowEdgeError } from '@shadowedge/core';
 import type { ChromiumCdpDriverOptions } from '@shadowedge/kernel';
 
+export interface BundledKernelRuntime {
+  version: string;
+  executablePath: string;
+}
+
 interface RuntimeEnvironment {
   SHADOWEDGE_KERNEL_EXECUTABLE?: string;
 }
@@ -18,6 +23,7 @@ export class KernelRuntimeService {
     private readonly env: RuntimeEnvironment = process.env,
     private readonly verifyInstalled?: (version?: string) => void,
     private readonly resolveInstalled?: (version?: string) => string | undefined,
+    private readonly bundledKernel?: BundledKernelRuntime,
   ) {
     this.config = this.load();
   }
@@ -60,6 +66,13 @@ export class KernelRuntimeService {
   }
 
   private resolve(profile?: BrowserProfile): { path?: string; source: KernelRuntimeStatus['source'] } {
+    const bundled = this.bundledKernel && usableExecutable(this.bundledKernel.executablePath)
+      ? this.bundledKernel
+      : undefined;
+    // 安装包内核对迁移环境而言就是已固定版本，不再要求用户重复安装内核包。
+    if (profile?.kernelVersion && bundled?.version === profile.kernelVersion) {
+      return { path: bundled.executablePath, source: 'environment' };
+    }
     if (profile?.kernelVersion) {
       const pinned = this.resolveInstalled?.(profile.kernelVersion) ??
         installedExecutable(this.dataDir, profile.kernelVersion);
@@ -81,6 +94,7 @@ export class KernelRuntimeService {
         ? { path: this.env.SHADOWEDGE_KERNEL_EXECUTABLE, source: 'environment' }
         : { source: 'none' };
     }
+    if (bundled) return { path: bundled.executablePath, source: 'environment' };
     const installed = this.resolveInstalled?.() ?? installedExecutable(this.dataDir);
     if (profile && usableExecutable(installed)) {
       throw new ShadowEdgeError(
@@ -107,7 +121,7 @@ export class KernelRuntimeService {
       return { executablePath: executablePath || undefined, fallbackPolicy };
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
-        return { fallbackPolicy: 'allow-patchright' };
+        return { fallbackPolicy: this.bundledKernel ? 'require-chromium-cdp' : 'allow-patchright' };
       }
       throw new ShadowEdgeError('E_INTERNAL', '内核配置文件损坏，请修复后重试', { cause: error });
     }

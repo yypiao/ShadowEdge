@@ -1,5 +1,9 @@
-import type { ProfileCreateInput, ProfileUpdateInput } from '@shadowedge/core';
-import { ShadowEdgeError } from '@shadowedge/core';
+import type { FingerprintEnvironmentOverrides, ProfileAppearance, ProfileCreateInput, ProfileUpdateInput } from '@shadowedge/core';
+import {
+  PROFILE_APPEARANCE_COLORS,
+  PROFILE_APPEARANCE_ICONS,
+  ShadowEdgeError,
+} from '@shadowedge/core';
 
 export function normalizeProfileName(value: string | undefined): string {
   const name = value?.trim() ?? '';
@@ -31,6 +35,7 @@ export function normalizeCreateInput(input: ProfileCreateInput): ProfileCreateIn
   return {
     ...input,
     name: normalizeProfileName(input.name),
+    ...(input.appearance === undefined ? {} : { appearance: normalizeProfileAppearance(input.appearance) }),
     startupUrls: normalizeStartupUrls(input.startupUrls),
     notes: normalizeNotes(input.notes),
     platformTag: normalizePlatformTag(input.platformTag),
@@ -40,14 +45,32 @@ export function normalizeCreateInput(input: ProfileCreateInput): ProfileCreateIn
 export function normalizeUpdateInput(patch: ProfileUpdateInput): ProfileUpdateInput {
   return {
     ...(patch.name === undefined ? {} : { name: normalizeProfileName(patch.name) }),
+    ...(Object.prototype.hasOwnProperty.call(patch, 'appearance')
+      ? { appearance: patch.appearance === undefined ? undefined : normalizeProfileAppearance(patch.appearance) } : {}),
     ...(patch.platformTag === undefined ? {} : { platformTag: normalizePlatformTag(patch.platformTag) }),
     ...(patch.groupId === undefined ? {} : { groupId: patch.groupId }),
     ...(Object.prototype.hasOwnProperty.call(patch, 'proxyId') ? { proxyId: patch.proxyId } : {}),
+    ...(Object.prototype.hasOwnProperty.call(patch, 'proxyUpstreamId') ? { proxyUpstreamId: patch.proxyUpstreamId } : {}),
     ...(Object.prototype.hasOwnProperty.call(patch, 'backupProxyId') ? { backupProxyId: patch.backupProxyId } : {}),
+    ...(Object.prototype.hasOwnProperty.call(patch, 'backupProxyUpstreamId') ? { backupProxyUpstreamId: patch.backupProxyUpstreamId } : {}),
     ...(Object.prototype.hasOwnProperty.call(patch, 'proxyFailover') ? { proxyFailover: patch.proxyFailover } : {}),
     ...(patch.startupUrls === undefined ? {} : { startupUrls: normalizeStartupUrls(patch.startupUrls) }),
     ...(patch.notes === undefined ? {} : { notes: normalizeNotes(patch.notes) }),
+    ...(Object.prototype.hasOwnProperty.call(patch, 'fingerprintOverrides')
+      ? { fingerprintOverrides: normalizeFingerprintOverrides(patch.fingerprintOverrides) } : {}),
   };
+}
+
+function normalizeProfileAppearance(appearance: ProfileAppearance): ProfileAppearance {
+  if (!appearance || !PROFILE_APPEARANCE_ICONS.includes(appearance.icon) ||
+    !PROFILE_APPEARANCE_COLORS.includes(appearance.color)) {
+    throw new ShadowEdgeError('E_PROFILE_INVALID', '实例图标或主题色无效');
+  }
+  const label = appearance.label?.trim();
+  if (label && Array.from(label).length > 24) {
+    throw new ShadowEdgeError('E_PROFILE_INVALID', '实例短名称不能超过 24 个字符');
+  }
+  return { icon: appearance.icon, color: appearance.color, label: label || undefined };
 }
 
 function normalizeNotes(notes: string | undefined): string | undefined {
@@ -62,4 +85,50 @@ function normalizePlatformTag(tag: string | undefined): string | undefined {
     throw new ShadowEdgeError('E_PROFILE_INVALID', '平台标识不能超过 64 个字符');
   }
   return tag;
+}
+
+function normalizeFingerprintOverrides(
+  overrides: FingerprintEnvironmentOverrides | undefined,
+): FingerprintEnvironmentOverrides | undefined {
+  if (!overrides) return undefined;
+  const normalized: FingerprintEnvironmentOverrides = {};
+  if (overrides.timezone !== undefined) {
+    const timezone = overrides.timezone.trim();
+    try {
+      if (!timezone || timezone.length > 64) throw new Error('invalid timezone length');
+      new Intl.DateTimeFormat('en-US', { timeZone: timezone }).resolvedOptions();
+    } catch (error) {
+      throw new ShadowEdgeError('E_PROFILE_INVALID', '指纹时区必须是有效的 IANA 名称，例如 Europe/Berlin', { cause: error });
+    }
+    normalized.timezone = timezone;
+  }
+  if (overrides.languages !== undefined) {
+    if (!Array.isArray(overrides.languages) || overrides.languages.length < 1 || overrides.languages.length > 8 ||
+      overrides.languages.some((language) => typeof language !== 'string' || !language.trim() || language.length > 35)) {
+      throw new ShadowEdgeError('E_PROFILE_INVALID', '浏览器语言需填写 1–8 个有效语言标签');
+    }
+    try {
+      normalized.languages = [...new Set(Intl.getCanonicalLocales(overrides.languages.map((language) => language.trim())))];
+    } catch (error) {
+      throw new ShadowEdgeError('E_PROFILE_INVALID', '浏览器语言格式无效，例如 de-DE、en-US', { cause: error });
+    }
+  }
+  if (Object.prototype.hasOwnProperty.call(overrides, 'geolocation')) {
+    const location = overrides.geolocation;
+    if (location === undefined) {
+      normalized.geolocation = undefined;
+    } else {
+      if (!location || !Number.isFinite(location.latitude) || !Number.isFinite(location.longitude) ||
+        !Number.isFinite(location.accuracy) || Math.abs(location.latitude) > 90 || Math.abs(location.longitude) > 180 ||
+        location.accuracy < 1 || location.accuracy > 100000) {
+        throw new ShadowEdgeError('E_PROFILE_INVALID', '经纬度或定位精度无效，请检查地理坐标');
+      }
+      normalized.geolocation = {
+        latitude: location.latitude,
+        longitude: location.longitude,
+        accuracy: location.accuracy,
+      };
+    }
+  }
+  return normalized;
 }

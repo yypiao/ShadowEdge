@@ -1,13 +1,14 @@
 import { mkdirSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { chromium, type BrowserContext, type CDPSession } from 'patchright';
-import { ShadowEdgeError } from '@shadowedge/core';
+import { getProfileDisplayName, ShadowEdgeError } from '@shadowedge/core';
 import {
   buildClientHintHeaders,
   buildInjectionScript,
   type InjectionOptions,
 } from '@shadowedge/fingerprint';
 import type { KernelDriver, KernelLaunchSpec, RunningInstance } from '../driver.js';
+import { applyMacDockProfileAppearance } from '../mac-dock-tile.js';
 
 /** T0 实验结论：禁止非代理 UDP，否则 WebRTC 泄漏真实出口 IP。 */
 const WEBRTC_POLICY_FLAG = '--force-webrtc-ip-handling-policy=disable_non_proxied_udp';
@@ -50,6 +51,8 @@ export function buildLaunchConfig(
     '--disable-quic',
     '--disable-blink-features=AutomationControlled',
     `--window-size=${fp.screen.width},${fp.screen.height}`,
+    // 使用 Chromium 原生窗口命名，在窗口控制区固定显示环境名，网页标题不能覆盖。
+    `--window-name=${getProfileDisplayName(spec.profile)}`,
     ...(cdpPort ? [`--remote-debugging-port=${cdpPort}`] : []),
     ...(spec.options.extraArgs ?? []),
   ];
@@ -76,7 +79,8 @@ export function buildLaunchConfig(
           accuracy: fp.geolocation.accuracy,
         }
       : undefined,
-    permissions: fp.geolocation ? ['geolocation'] : [],
+    // 只授予写入，不授予 clipboard-read；业务站点的复制按钮依赖异步 Clipboard API。
+    permissions: ['clipboard-write', ...(fp.geolocation ? ['geolocation'] : [])],
     proxy: spec.proxy
       ? { server: spec.proxy.server, username: spec.proxy.username, password: spec.proxy.password }
       : undefined,
@@ -125,6 +129,7 @@ export class PatchrightDriver implements KernelDriver {
       );
     }
     await context.addInitScript({ content: injectionScript });
+    await applyMacDockProfileAppearance(context, spec.profile);
 
     const pid = await readBrowserProcessId(context);
     const startedAt = new Date().toISOString();

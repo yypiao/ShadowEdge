@@ -52,7 +52,7 @@ describe.skipIf(!SMOKE)('T71 TikTok 真实站点与出口验收', () => {
     }
     kernel = new BrowserKernel({
       drivers: [new ChromiumCdpDriver({ executablePath, fallbackToPatchright: false })],
-      resolveProxy: async (proxyId) => selected.get(proxyId),
+      resolveProxy: async (_profileId, proxyId) => selected.get(proxyId),
     });
     const now = new Date().toISOString();
     profile = {

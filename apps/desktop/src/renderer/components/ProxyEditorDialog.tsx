@@ -38,7 +38,6 @@ export function ProxyEditorDialog({ proxy, onClose, onSaved }: Props) {
         password,
         secretRef: proxy?.secretRef,
         stickySession: proxy?.stickySession,
-        upstreamId: proxy?.upstreamId,
         tags: proxy?.tags ?? [],
       });
       await onSaved();
@@ -55,8 +54,8 @@ export function ProxyEditorDialog({ proxy, onClose, onSaved }: Props) {
   const labelStyle: React.CSSProperties = { display: 'block', fontSize: 12, marginTop: 12 };
 
   return (
-    <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,.4)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 100 }} onClick={onClose}>
-      <form onClick={(event) => event.stopPropagation()} onSubmit={(event) => { event.preventDefault(); void submit(); }} style={{ width: 480, padding: 24, borderRadius: 12, background: '#fff' }}>
+    <div className="dialog-backdrop" style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,.4)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 100 }} onClick={onClose}>
+      <form className="dialog-panel" role="dialog" aria-modal="true" onClick={(event) => event.stopPropagation()} onSubmit={(event) => { event.preventDefault(); void submit(); }} style={{ width: 480, maxHeight: '90vh', overflow: 'auto', padding: 24, borderRadius: 12, background: '#fff' }}>
         <h3 style={{ marginTop: 0 }}>{proxy ? '编辑代理' : '新建代理'}</h3>
         <label style={labelStyle}>名称
           <input aria-label="代理名称" required style={input} value={label} onChange={(event) => setLabel(event.target.value)} />
@@ -80,11 +79,10 @@ export function ProxyEditorDialog({ proxy, onClose, onSaved }: Props) {
         <label style={labelStyle}>密码（明文可见）
           <input aria-label="代理密码" type="text" style={input} value={password} onChange={(event) => setPassword(event.target.value)} autoComplete="off" />
         </label>
-        <div style={{ marginTop: 16, padding: 12, background: '#eff6ff', borderRadius: 8, color: '#1d4ed8', fontSize: 12 }}>
-          智能链路：优先 {host.trim() || '静态代理'}:{port} → 目标网站<br />
-          直连代理失败时才尝试系统本地代理；不会重放已发送的请求。
+        <div style={{ marginTop: 16, padding: 12, background: '#f8fafc', borderRadius: 8, color: '#475569', fontSize: 12 }}>
+          前置代理请在环境中分别为主代理和备用代理配置。
         </div>
-        <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 20 }}>
+        <div className="dialog-actions" style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 20 }}>
           <button type="button" onClick={onClose} disabled={busy}>取消</button>
           <button aria-label={proxy ? '保存代理修改' : '创建代理'} type="submit" disabled={busy || !label.trim() || !host.trim() || !Number.isInteger(port)}>{busy ? '保存中…' : '保存'}</button>
         </div>

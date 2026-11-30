@@ -1,10 +1,12 @@
-import type { BrowserProfile, Uuid } from '@shadowedge/core';
+import type { BrowserProfile, ProxyResourceRoute, ProxyResourceRouteInput, Uuid } from '@shadowedge/core';
 import { allRows, getRow, type ShadowEdgeDb } from './db.js';
 
 interface ProfileRow {
   id: string;
+  workspace_id: string | null;
   org_id: string;
   name: string;
+  appearance: string | null;
   platform_tag: string | null;
   platform_site_id: string | null;
   platform_policy_version: string | null;
@@ -15,7 +17,9 @@ interface ProfileRow {
   fingerprint: string;
   catalog_version: string | null;
   proxy_id: string | null;
+  proxy_upstream_id: string | null;
   backup_proxy_id: string | null;
+  backup_proxy_upstream_id: string | null;
   proxy_failover_enabled: number;
   owner_id: string;
   shared_with: string;
@@ -28,11 +32,41 @@ interface ProfileRow {
   updated_at: string;
 }
 
+interface ProxyResourceRouteRow {
+  profile_id: string;
+  scheme: 'http' | 'https';
+  host: string;
+  port: number;
+  mode: 'backup-only';
+  source: 'manual' | 'learned';
+  evidence_count: number;
+  last_evidence_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+function rowToProxyResourceRoute(row: ProxyResourceRouteRow): ProxyResourceRoute {
+  return {
+    profileId: row.profile_id,
+    scheme: row.scheme,
+    host: row.host,
+    port: row.port,
+    mode: row.mode,
+    source: row.source,
+    evidenceCount: row.evidence_count,
+    lastEvidenceAt: row.last_evidence_at ?? undefined,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
 function rowToProfile(row: ProfileRow): BrowserProfile {
   return {
     id: row.id,
+    workspaceId: row.workspace_id ?? undefined,
     orgId: row.org_id,
     name: row.name,
+    appearance: row.appearance ? JSON.parse(row.appearance) as BrowserProfile['appearance'] : undefined,
     platformTag: row.platform_tag ?? undefined,
     platformSiteId: row.platform_site_id ?? undefined,
     platformPolicyVersion: row.platform_policy_version ?? undefined,
@@ -42,7 +76,9 @@ function rowToProfile(row: ProfileRow): BrowserProfile {
     kernel: row.kernel as BrowserProfile['kernel'],
     fingerprint: rowToFingerprint(row),
     proxyId: row.proxy_id ?? undefined,
+    proxyUpstreamId: row.proxy_upstream_id ?? undefined,
     backupProxyId: row.backup_proxy_id ?? undefined,
+    backupProxyUpstreamId: row.backup_proxy_upstream_id ?? undefined,
     proxyFailover: row.backup_proxy_id ? { enabled: row.proxy_failover_enabled !== 0 } : undefined,
     ownerId: row.owner_id,
     sharedWith: JSON.parse(row.shared_with) as BrowserProfile['sharedWith'],
@@ -87,28 +123,63 @@ export class ProfileRepository {
     return row ? rowToProfile(row) : undefined;
   }
 
+  listProxyResourceRoutes(profileId: Uuid): ProxyResourceRoute[] {
+    return allRows<ProxyResourceRouteRow>(
+      this.handle.db,
+      'SELECT * FROM profile_proxy_resource_routes WHERE profile_id = ? ORDER BY host, port',
+      profileId,
+    ).map(rowToProxyResourceRoute);
+  }
+
+  saveProxyResourceRoute(route: ProxyResourceRoute): void {
+    this.handle.db.prepare(
+      `INSERT INTO profile_proxy_resource_routes
+        (profile_id, scheme, host, port, mode, source, evidence_count, last_evidence_at, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(profile_id, scheme, host, port) DO UPDATE SET
+         mode=excluded.mode, source=excluded.source, evidence_count=excluded.evidence_count,
+         last_evidence_at=excluded.last_evidence_at, updated_at=excluded.updated_at`,
+    ).run(
+      route.profileId, route.scheme, route.host, route.port, route.mode, route.source,
+      route.evidenceCount, route.lastEvidenceAt ?? null, route.createdAt, route.updatedAt,
+    );
+  }
+
+  deleteProxyResourceRoute(input: ProxyResourceRouteInput): void {
+    const scheme = input.scheme ?? 'https';
+    this.handle.db.prepare(
+      'DELETE FROM profile_proxy_resource_routes WHERE profile_id = ? AND scheme = ? AND host = ? AND port = ?',
+    ).run(input.profileId, scheme, input.host, input.port ?? (scheme === 'https' ? 443 : 80));
+  }
+
   save(profile: BrowserProfile): void {
+    const workspaceId = profile.workspaceId ?? this.get(profile.id)?.workspaceId ?? getRow<{ value: string }>(this.handle.db, "SELECT value FROM meta WHERE key='local_workspace_id'")?.value;
     this.handle.db
       .prepare(
-        `INSERT INTO profiles (id, org_id, name, platform_tag, platform_site_id, platform_policy_version, kernel_version, kernel_upgrade_source_id, group_id, kernel, fingerprint, catalog_version, proxy_id, backup_proxy_id, proxy_failover_enabled,
+        `INSERT INTO profiles (id, workspace_id, org_id, name, appearance, platform_tag, platform_site_id, platform_policy_version, kernel_version, kernel_upgrade_source_id, group_id, kernel, fingerprint, catalog_version, proxy_id, proxy_upstream_id, backup_proxy_id, backup_proxy_upstream_id, proxy_failover_enabled,
            owner_id, shared_with, storage, startup_urls, notes, status, last_used_at, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(id) DO UPDATE SET
-           org_id=excluded.org_id, name=excluded.name, platform_tag=excluded.platform_tag,
+           workspace_id=excluded.workspace_id, org_id=excluded.org_id, name=excluded.name, appearance=excluded.appearance,
+           platform_tag=excluded.platform_tag,
            platform_site_id=excluded.platform_site_id, platform_policy_version=excluded.platform_policy_version,
            kernel_version=excluded.kernel_version,
            kernel_upgrade_source_id=excluded.kernel_upgrade_source_id,
            group_id=excluded.group_id, kernel=excluded.kernel, fingerprint=excluded.fingerprint,
            catalog_version=excluded.catalog_version, proxy_id=excluded.proxy_id,
-           backup_proxy_id=excluded.backup_proxy_id, proxy_failover_enabled=excluded.proxy_failover_enabled,
+           proxy_upstream_id=excluded.proxy_upstream_id,
+           backup_proxy_id=excluded.backup_proxy_id, backup_proxy_upstream_id=excluded.backup_proxy_upstream_id,
+           proxy_failover_enabled=excluded.proxy_failover_enabled,
            owner_id=excluded.owner_id, shared_with=excluded.shared_with,
            storage=excluded.storage, startup_urls=excluded.startup_urls, notes=excluded.notes,
            status=excluded.status, last_used_at=excluded.last_used_at, updated_at=excluded.updated_at`,
       )
       .run(
         profile.id,
+        workspaceId ?? null,
         profile.orgId,
         profile.name,
+        profile.appearance ? JSON.stringify(profile.appearance) : null,
         profile.platformTag ?? null,
         profile.platformSiteId ?? null,
         profile.platformPolicyVersion ?? null,
@@ -119,7 +190,9 @@ export class ProfileRepository {
         JSON.stringify(profile.fingerprint),
         profile.fingerprint.catalogVersion,
         profile.proxyId ?? null,
+        profile.proxyUpstreamId ?? null,
         profile.backupProxyId ?? null,
+        profile.backupProxyUpstreamId ?? null,
         profile.proxyFailover?.enabled === false ? 0 : 1,
         profile.ownerId,
         JSON.stringify(profile.sharedWith),

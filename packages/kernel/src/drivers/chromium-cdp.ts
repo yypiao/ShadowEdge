@@ -10,6 +10,7 @@ import {
 } from './patchright.js';
 import type { KernelDriver, KernelLaunchSpec, RunningInstance } from '../driver.js';
 import { createKernelLaunchAuthorization, KERNEL_LAUNCH_KEK_ENV } from '../launch-token.js';
+import { applyMacDockProfileAppearance } from '../mac-dock-tile.js';
 
 export interface ChromiumCdpDriverOptions {
   /** 自构建内核可执行文件路径；缺省读环境变量 SHADOWEDGE_KERNEL_EXECUTABLE。 */
@@ -241,6 +242,7 @@ export class ChromiumCdpDriver implements KernelDriver {
       return this.launchFallback(spec, `kernel launch failed: ${reason}`);
     }
     await context.addInitScript({ content: injectionScript });
+    await applyMacDockProfileAppearance(context, spec.profile);
     const nativeProxyStatus = await createNativeProxyStatusUpdater(context, authorization.token)
       .catch(() => undefined);
     const routers = new Map<Page, NativeTabNetworkRouter>();

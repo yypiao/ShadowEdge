@@ -1,6 +1,8 @@
-import { useEffect } from 'react';
+import { useCallback, useEffect, useState } from 'react';
+import junjieMark from '../assets/junjie-mark.png';
+import { Icon, type IconName } from '../components/Icon.js';
 import { Toasts } from '../components/Toasts.js';
-import { useStore } from '../store.js';
+import { errorMessage, useStore } from '../store.js';
 import { ProfilesPage } from './ProfilesPage.js';
 import { AccountsPage } from './AccountsPage.js';
 import { ProxiesPage } from './ProxiesPage.js';
@@ -8,77 +10,133 @@ import { SettingsPage } from './SettingsPage.js';
 import { RpaPage } from './RpaPage.js';
 import { AuditPage } from './AuditPage.js';
 
+type InitialLoad =
+  | { status: 'loading' }
+  | { status: 'ready' }
+  | { status: 'error'; message: string };
+
+const NAV_SECTIONS: ReadonlyArray<{
+  label: string;
+  items: ReadonlyArray<{ key: 'profiles' | 'proxies' | 'accounts' | 'rpa' | 'audit' | 'settings'; label: string; icon: IconName }>;
+}> = [
+  { label: '工作空间', items: [
+    { key: 'profiles', label: '环境管理', icon: 'layers' },
+    { key: 'proxies', label: '代理', icon: 'globe' },
+    { key: 'accounts', label: '账号', icon: 'key' },
+  ] },
+  { label: '效率工具', items: [
+    { key: 'rpa', label: '自动化', icon: 'workflow' },
+  ] },
+  { label: '系统', items: [
+    { key: 'audit', label: '操作日志', icon: 'scroll' },
+    { key: 'settings', label: '设置', icon: 'settings' },
+  ] },
+];
+
 export function App() {
-  const { sidebar, setSidebar, setProfiles, setGroups, setProxies, setProxyHealth, setProxyRoute, toast } = useStore();
+  const { sidebar, setSidebar, profiles, proxies, setProfiles, setGroups, setProxies, setProxyHealth, setProxyRoute, toast } = useStore();
+  const [initialLoad, setInitialLoad] = useState<InitialLoad>({ status: 'loading' });
+
+  const loadInitialData = useCallback(async () => {
+    setInitialLoad({ status: 'loading' });
+    try {
+      // 全部成功后才进入列表，避免 IPC 故障被各页面的空数组初始值伪装成“没有数据”。
+      const [profileList, groupList, proxyList] = await Promise.all([
+        window.shadowedge.api['profile:list'](undefined),
+        window.shadowedge.api['profileGroup:list'](undefined),
+        window.shadowedge.api['proxy:list'](undefined),
+      ]);
+      setProfiles(profileList);
+      setGroups(groupList);
+      setProxies(proxyList);
+      setInitialLoad({ status: 'ready' });
+    } catch (error) {
+      setInitialLoad({ status: 'error', message: errorMessage(error) });
+    }
+  }, [setGroups, setProfiles, setProxies]);
 
   useEffect(() => {
-    void window.shadowedge.api['profile:list'](undefined).then(setProfiles);
-    void window.shadowedge.api['profileGroup:list'](undefined).then(setGroups);
-    void window.shadowedge.api['proxy:list'](undefined).then(setProxies);
-
+    void loadInitialData();
     const unsubscribers = [
       window.shadowedge.on['profile:status']((payload) => {
         useStore.setState((state) => ({
-          profiles: state.profiles.map((p) =>
-            p.id === payload.profileId ? { ...p, status: payload.status } : p,
+          profiles: state.profiles.map((profile) =>
+            profile.id === payload.profileId ? { ...profile, status: payload.status, detail: payload.detail } : profile,
           ),
         }));
       }),
       window.shadowedge.on['proxy:health'](setProxyHealth),
       window.shadowedge.on['proxy:routeChanged'](setProxyRoute),
       window.shadowedge.on['app:toast']((payload) => toast(payload.level, payload.message)),
+      window.shadowedge.on['configurationBinding:changed'](() => { void loadInitialData(); }),
     ];
     return () => unsubscribers.forEach((unsubscribe) => unsubscribe());
-  }, [setProfiles, setGroups, setProxies, setProxyHealth, setProxyRoute, toast]);
+  }, [loadInitialData, setProxyHealth, setProxyRoute, toast]);
 
-  const tabs = [
-    { key: 'profiles', label: '环境管理' },
-    { key: 'proxies', label: '代理' },
-    { key: 'accounts', label: '账号' },
-    { key: 'rpa', label: '自动化' },
-    { key: 'audit', label: '操作日志' },
-    { key: 'settings', label: '设置' },
-  ] as const;
+  const currentSection = NAV_SECTIONS.find((section) => section.items.some((item) => item.key === sidebar));
+  const currentTab = currentSection?.items.find((item) => item.key === sidebar);
 
   return (
-    <div style={{ display: 'flex', height: '100vh', fontFamily: 'system-ui, sans-serif' }}>
-      <nav
-        style={{ width: 200, padding: 16, borderRight: '1px solid #e5e7eb', background: '#fafafa' }}
-      >
-        <h1 style={{ fontSize: 18, fontWeight: 700, marginBottom: 20 }}>ShadowEdge</h1>
-        {tabs.map((tab) => (
-          <button
-            key={tab.key}
-            type="button"
-            onClick={() => setSidebar(tab.key)}
-            style={{
-              display: 'block',
-              width: '100%',
-              padding: '8px 12px',
-              marginBottom: 4,
-              borderRadius: 6,
-              border: 'none',
-              cursor: 'pointer',
-              background: sidebar === tab.key ? '#1976d2' : 'transparent',
-              color: sidebar === tab.key ? '#fff' : '#333',
-              fontSize: 14,
-              textAlign: 'left',
-            }}
-          >
-            {tab.label}
-          </button>
-        ))}
-      </nav>
+    <div className="app-shell">
+      <aside className="app-sidebar">
+        <div className="app-brand">
+          <div className="brand-mark"><img src={junjieMark} alt="钧界 JUNJIE" /></div>
+          <div><div className="brand-name">钧界</div><div className="brand-caption">JUNJIE</div></div>
+        </div>
+        <div className="workspace-card">
+          <div className="workspace-avatar">JJ</div>
+          <div><div className="workspace-name">个人工作空间</div><div className="workspace-meta"><span className="online-dot" />本地模式</div></div>
+        </div>
+        <nav aria-label="主导航">
+          {NAV_SECTIONS.map((section) => (
+            <div key={section.label}>
+              <div className="nav-section">{section.label}</div>
+              {section.items.map((tab) => (
+                <button key={tab.key} type="button" aria-label={tab.label} aria-current={sidebar === tab.key ? 'page' : undefined}
+                  className={`nav-item${sidebar === tab.key ? ' active' : ''}`} onClick={() => setSidebar(tab.key)}>
+                  <Icon name={tab.icon} size={17} /><span>{tab.label}</span>
+                  {tab.key === 'profiles' && <span className="nav-count">{profiles.length}</span>}
+                  {tab.key === 'proxies' && <span className="nav-count">{proxies.length}</span>}
+                </button>
+              ))}
+            </div>
+          ))}
+        </nav>
+        <div className="sidebar-footer">
+          <div className="security-note"><Icon name="shield" size={16} /><div>本地加密保护<small>敏感数据不会明文存储</small></div></div>
+          <div className="app-version">JUNJIE · V0.1.0</div>
+        </div>
+      </aside>
 
-      <main style={{ flex: 1, padding: 24, overflow: 'auto' }}>
-        {sidebar === 'profiles' && <ProfilesPage />}
-        {sidebar === 'proxies' && <ProxiesPage />}
-        {sidebar === 'accounts' && <AccountsPage />}
-        {sidebar === 'rpa' && <RpaPage />}
-        {sidebar === 'audit' && <AuditPage />}
-        {sidebar === 'settings' && <SettingsPage />}
+      <main className="app-main">
+        <header className="app-topbar">
+          <div className="breadcrumb"><span>{currentSection?.label}</span><Icon name="chevron" /><strong>{currentTab?.label}</strong></div>
+          <div className="local-badge"><Icon name="shield" size={13} />数据仅存储在本机</div>
+        </header>
+        <div className="app-content">
+          {initialLoad.status === 'loading' && (
+            <section role="status" className="loading-card"><span className="loading-spinner" /><h2>正在准备工作空间</h2><p>安全读取本地环境、分组和代理配置…</p></section>
+          )}
+          {initialLoad.status === 'error' && (
+            <section role="alert" className="error-card">
+              <h2 style={{ color: '#b91c1c' }}>本地配置加载失败</h2>
+              <p>这不代表配置已被删除。请重试；如果仍失败，请先保留当前数据库并排查错误。</p>
+              <pre style={{ whiteSpace: 'pre-wrap', wordBreak: 'break-word', color: '#7f1d1d' }}>{initialLoad.message}</pre>
+              <button type="button" className="button primary" onClick={() => void loadInitialData()}>重新加载配置</button>
+            </section>
+          )}
+          {initialLoad.status === 'ready' && (
+            <>
+              {sidebar === 'profiles' && <ProfilesPage />}
+              {sidebar === 'proxies' && <ProxiesPage />}
+              {sidebar === 'accounts' && <AccountsPage />}
+              {sidebar === 'rpa' && <RpaPage />}
+              {sidebar === 'audit' && <AuditPage />}
+              {sidebar === 'settings' && <SettingsPage />}
+            </>
+          )}
+        </div>
       </main>
-
       <Toasts />
     </div>
   );

@@ -1,4 +1,7 @@
 export * from './types.js';
+export * from './profile-appearance.js';
+export * from './identity.js';
+export * from './personal-sync.js';
 export * from './proxy.js';
 export * from './network-policy.js';
 export * from './errors.js';

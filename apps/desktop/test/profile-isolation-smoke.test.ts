@@ -198,7 +198,7 @@ describe.skipIf(!SMOKE)('真实内核多环境隔离与重启稳定性', () => {
       const byId = new Map(selected.map((secret) => [secret.id, secret]));
       const proxyKernel = new BrowserKernel({
         drivers: [new ChromiumCdpDriver({ executablePath, fallbackToPatchright: false })],
-        resolveProxy: async (proxyId) => {
+        resolveProxy: async (_profileId, proxyId) => {
           const secret = byId.get(proxyId);
           if (!secret) return undefined;
           return {

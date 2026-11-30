@@ -1,0 +1,261 @@
+diff --git a/chrome/browser/ui/views/frame/horizontal_tab_strip_region_view.cc b/chrome/browser/ui/views/frame/horizontal_tab_strip_region_view.cc
+index d86ea93f7d..8b6999c074 100644
+--- a/chrome/browser/ui/views/frame/horizontal_tab_strip_region_view.cc
++++ b/chrome/browser/ui/views/frame/horizontal_tab_strip_region_view.cc
+@@ -4,8 +4,10 @@
+ 
+ #include "chrome/browser/ui/views/frame/horizontal_tab_strip_region_view.h"
+ 
++#include "base/command_line.h"
+ #include "base/feature_list.h"
+ #include "base/functional/bind.h"
++#include "base/strings/utf_string_conversions.h"
+ #include "base/task/single_thread_task_runner.h"
+ #include "build/build_config.h"
+ #include "build/buildflag.h"
+@@ -16,6 +18,7 @@
+ #include "chrome/browser/ui/browser_element_identifiers.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_features.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
++#include "chrome/browser/ui/color/chrome_color_id.h"
+ #include "chrome/browser/ui/frame/window_frame_util.h"
+ #include "chrome/browser/ui/immersive/immersive_mode_controller.h"
+ #include "chrome/browser/ui/layout_constants.h"
+@@ -45,6 +48,7 @@
+ #include "chrome/browser/ui/views/toolbar/toolbar_view.h"
+ #include "chrome/browser/ui/web_applications/app_browser_controller.h"
+ #include "chrome/common/buildflags.h"
++#include "chrome/common/chrome_switches.h"
+ #include "chrome/grit/generated_resources.h"
+ #include "components/tab_groups/tab_group_id.h"
+ #include "components/vector_icons/vector_icons.h"
+@@ -62,6 +66,7 @@
+ #include "ui/views/actions/action_view_controller.h"
+ #include "ui/views/border.h"
+ #include "ui/views/cascading_property.h"
++#include "ui/views/controls/label.h"
+ #include "ui/views/interaction/view_subregion_anchor.h"
+ #include "ui/views/layout/flex_layout.h"
+ #include "ui/views/layout/flex_layout_types.h"
+@@ -73,6 +78,8 @@
+ inline constexpr int kTabStripRegionInternalPaddingMac = 12;
+ #endif
+ 
++constexpr int kWindowNameLabelMaxWidth = 160;
++
+ namespace {
+ 
+ class FrameGrabHandle : public views::View {
+@@ -177,6 +184,23 @@ HorizontalTabStripRegionViewOld::HorizontalTabStripRegionViewOld(
+     combo_button_->MaybeShowIPH();
+   }
+ 
++  if (browser &&
++      browser->GetType() == BrowserWindowInterface::Type::TYPE_NORMAL) {
++    const std::string window_name =
++        base::CommandLine::ForCurrentProcess()->GetSwitchValueUTF8(
++            switches::kWindowName);
++    if (!window_name.empty()) {
++      auto label =
++          std::make_unique<views::Label>(base::UTF8ToUTF16(window_name));
++      label->SetMaximumWidthSingleLine(kWindowNameLabelMaxWidth);
++      label->SetEnabledColor(kColorTabForegroundActiveFrameActive);
++      label->SetProperty(views::kCrossAxisAlignmentKey,
++                         views::LayoutAlignment::kCenter);
++      label->SetProperty(views::kViewIgnoredByLayoutKey, true);
++      window_name_label_ = AddChildView(std::move(label));
++    }
++  }
++
+   if (base::FeatureList::IsEnabled(features::kTabGroupsFocusing)) {
+     unfocus_button_ = AddChildView(std::make_unique<TabStripControlButton>(
+         browser, views::Button::PressedCallback(),
+@@ -340,6 +364,10 @@ views::View::Views HorizontalTabStripRegionViewOld::GetChildrenInZOrder() {
+     children.emplace_back(combo_button_.get());
+   }
+ 
++  if (window_name_label_) {
++    children.emplace_back(window_name_label_.get());
++  }
++
+   if (unfocus_button_) {
+     children.emplace_back(unfocus_button_.get());
+   }
+@@ -375,6 +403,22 @@ void HorizontalTabStripRegionViewOld::Layout(PassKey) {
+ 
+   if (combo_button_) {
+     AdjustViewBoundsRect(combo_button_, leading_offset);
++    if ((combo_button_->start_button() &&
++         combo_button_->start_button()->GetVisible()) ||
++        (combo_button_->end_button() &&
++         combo_button_->end_button()->GetVisible())) {
++      leading_offset += combo_button_->GetPreferredSize().width() +
++                        GetLayoutConstant(LayoutConstant::kTabStripPadding);
++    }
++  }
++
++  if (window_name_label_) {
++    AdjustViewBoundsRect(window_name_label_, leading_offset);
++    window_name_label_->SetY(
++        GetInsets().top() +
++        std::max(0, (TabStripControlButton::kButtonSize.height() -
++                     window_name_label_->height()) /
++                        2));
+   }
+ 
+   views::View* button_to_paint_to_layer = new_tab_button_;
+@@ -451,6 +495,12 @@ gfx::Size HorizontalTabStripRegionViewOld::GetMinimumSize() const {
+   const int max_min_width = 520;
+   tab_strip_min_size.set_width(
+       std::min(max_min_width, tab_strip_min_size.width()));
++  if (window_name_label_) {
++    tab_strip_min_size.set_width(
++        tab_strip_min_size.width() +
++        window_name_label_->GetPreferredSize().width() +
++        GetLayoutConstant(LayoutConstant::kTabStripPadding));
++  }
+   return tab_strip_min_size;
+ }
+ 
+@@ -608,6 +658,9 @@ bool HorizontalTabStripRegionViewOld::HasLeadingButtons() const {
+   if (unfocus_button_ && unfocus_button_->GetVisible()) {
+     return true;
+   }
++  if (window_name_label_) {
++    return true;
++  }
+   return false;
+ }
+ 
+@@ -703,6 +756,12 @@ void HorizontalTabStripRegionViewOld::UpdateTabStripMargin() {
+         GetLayoutConstant(LayoutConstant::kTabStripPadding);
+   }
+ 
++  if (window_name_label_) {
++    current_leading_width +=
++        window_name_label_->GetPreferredSize().width() +
++        GetLayoutConstant(LayoutConstant::kTabStripPadding);
++  }
++
+   if (current_leading_width > 0) {
+     tab_strip_left_margin = current_leading_width +
+                             GetLayoutConstant(LayoutConstant::kTabStripPadding);
+diff --git a/chrome/browser/ui/views/frame/horizontal_tab_strip_region_view.h b/chrome/browser/ui/views/frame/horizontal_tab_strip_region_view.h
+index 474306dd40..231654b108 100644
+--- a/chrome/browser/ui/views/frame/horizontal_tab_strip_region_view.h
++++ b/chrome/browser/ui/views/frame/horizontal_tab_strip_region_view.h
+@@ -24,7 +24,8 @@ class BrowserView;
+ namespace views {
+ class ActionViewController;
+ class Button;
+-}
++class Label;
++}  // namespace views
+ class NewTabButton;
+ class TabStripActionContainer;
+ class TabStripComboButton;
+@@ -68,6 +69,7 @@ class HorizontalTabStripRegionViewOld : public TabStripRegionView {
+ 
+   TabStrip* tab_strip() { return tab_strip_; }
+   TabStripComboButton* combo_button() { return combo_button_; }
++  views::Label* window_name_label_for_testing() { return window_name_label_; }
+ 
+   // TabStripRegionView:
+   void InitializeTabStrip() override;
+@@ -132,6 +134,7 @@ class HorizontalTabStripRegionViewOld : public TabStripRegionView {
+   raw_ptr<TabStrip> tab_strip_ = nullptr;
+   raw_ptr<TabStripScrollContainer> tab_strip_scroll_container_ = nullptr;
+   raw_ptr<TabStripComboButton> combo_button_ = nullptr;
++  raw_ptr<views::Label> window_name_label_ = nullptr;
+   raw_ptr<views::Button> new_tab_button_ = nullptr;
+   raw_ptr<TabStripControlButton> unfocus_button_ = nullptr;
+ 
+diff --git a/chrome/browser/ui/views/frame/horizontal_tab_strip_region_view_browsertest.cc b/chrome/browser/ui/views/frame/horizontal_tab_strip_region_view_browsertest.cc
+index e807fdae62..65d6e4b313 100644
+--- a/chrome/browser/ui/views/frame/horizontal_tab_strip_region_view_browsertest.cc
++++ b/chrome/browser/ui/views/frame/horizontal_tab_strip_region_view_browsertest.cc
+@@ -7,6 +7,7 @@
+ #include <memory>
+ #include <string>
+ 
++#include "base/command_line.h"
+ #include "base/feature_list.h"
+ #include "base/memory/raw_ptr.h"
+ #include "base/test/metrics/histogram_tester.h"
+@@ -23,16 +24,19 @@
+ #include "chrome/browser/ui/views/interaction/browser_elements_views.h"
+ #include "chrome/browser/ui/views/tabs/fake_base_tab_strip_controller.h"
+ #include "chrome/browser/ui/views/tabs/new_tab_button.h"
++#include "chrome/browser/ui/views/tabs/shared/tab_strip_combo_button.h"
+ #include "chrome/browser/ui/views/tabs/tab.h"
+ #include "chrome/browser/ui/views/tabs/tab_strip.h"
+ #include "chrome/browser/ui/views/tabs/tab_style_views.h"
+ #include "chrome/common/chrome_features.h"
++#include "chrome/common/chrome_switches.h"
+ #include "chrome/test/base/in_process_browser_test.h"
+ #include "chrome/test/views/chrome_views_test_base.h"
+ #include "content/public/test/browser_test.h"
+ #include "content/public/test/browser_test_utils.h"
+ #include "testing/gtest/include/gtest/gtest.h"
+ #include "ui/gfx/animation/animation_test_api.h"
++#include "ui/views/controls/label.h"
+ #include "ui/views/layout/flex_layout.h"
+ #include "ui/views/test/views_test_base.h"
+ #include "ui/views/test/views_test_utils.h"
+@@ -129,6 +133,41 @@ class HorizontalTabStripRegionViewTest : public InProcessBrowserTest {
+   gfx::AnimationTestApi::RenderModeResetter animation_mode_reset_;
+ };
+ 
++IN_PROC_BROWSER_TEST_F(HorizontalTabStripRegionViewTest,
++                       NoWindowNameLabelByDefault) {
++  EXPECT_EQ(nullptr, tab_strip_region_view()->window_name_label_for_testing());
++}
++
++class HorizontalTabStripRegionWindowNameViewTest
++    : public HorizontalTabStripRegionViewTest {
++ public:
++  void SetUpCommandLine(base::CommandLine* command_line) override {
++    HorizontalTabStripRegionViewTest::SetUpCommandLine(command_line);
++    command_line->AppendSwitchASCII(
++        switches::kWindowName,
++        "UK-2 TikTok Shop environment with a deliberately long unique name");
++  }
++};
++
++IN_PROC_BROWSER_TEST_F(HorizontalTabStripRegionWindowNameViewTest,
++                       ShowsFixedElidedWindowName) {
++  views::Label* label =
++      tab_strip_region_view()->window_name_label_for_testing();
++  ASSERT_NE(nullptr, label);
++  RunScheduledLayouts();
++  EXPECT_TRUE(label->GetVisible());
++  EXPECT_EQ(
++      u"UK-2 TikTok Shop environment with a deliberately long unique name",
++      label->GetText());
++  EXPECT_LE(label->GetPreferredSize().width(), 160);
++  EXPECT_TRUE(tab_strip_region_view()->HasLeadingButtons());
++  EXPECT_LT(tab_strip_region_view()->combo_button()->bounds().right(),
++            label->bounds().x());
++  EXPECT_NEAR(
++      tab_strip_region_view()->combo_button()->bounds().CenterPoint().y(),
++      label->bounds().CenterPoint().y(), 1);
++}
++
+ // TODO(crbug.com/41493572): Skip for now due to test failing when CR2023
+ // enabled.
+ IN_PROC_BROWSER_TEST_F(HorizontalTabStripRegionViewTest,
+diff --git a/services/network/test/test_network_context.h b/services/network/test/test_network_context.h
+index cb0bb823df..8a08b49255 100644
+--- a/services/network/test/test_network_context.h
++++ b/services/network/test/test_network_context.h
+@@ -334,6 +334,10 @@ class TestNetworkContext : public mojom::NetworkContext {
+       mojo::PendingReceiver<mojom::MdnsResponder> responder_receiver) override {
+   }
+   void ResetURLLoaderFactories() override {}
++  void SetShadowEdgeTabProxyMode(
++      int32_t tab_id,
++      const std::string& mode,
++      SetShadowEdgeTabProxyModeCallback callback) override {}
+   void GetViaObliviousHttp(
+       mojom::ObliviousHttpRequestPtr request,
+       mojo::PendingRemote<mojom::ObliviousHttpClient>) override {}

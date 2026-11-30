@@ -28,6 +28,18 @@ describe('桌面内核运行配置', () => {
     expect(status.executablePath).toBeUndefined();
   });
 
+  it('安装包内核开箱可用且默认禁止静默回退', () => {
+    const runtime = new KernelRuntimeService(dir, {}, undefined, undefined, {
+      version: '156.0.8078.91', executablePath: '/bin/sh',
+    });
+    expect(runtime.getStatus()).toMatchObject({
+      available: true, source: 'environment', resolvedExecutablePath: '/bin/sh',
+      fallbackPolicy: 'require-chromium-cdp',
+    });
+    const fallback = runtime.driverOptions().fallbackToPatchright;
+    expect(typeof fallback === 'function' ? fallback() : fallback).toBe(false);
+  });
+
   it('用户配置原子持久化，严格模式即时反映到驱动选项', () => {
     const runtime = new KernelRuntimeService(dir, {});
     const saved = runtime.configure({ executablePath: '/bin/sh', fallbackPolicy: 'require-chromium-cdp' });

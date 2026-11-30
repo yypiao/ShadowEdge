@@ -3,7 +3,9 @@ import type {
   AccountCredential,
   AccountCredentialInput,
   BrowserProfile,
+  ClashVergeNode,
   FingerprintProfile,
+  FingerprintEnvironmentOverrides,
   KernelDistributionStatus,
   KernelPackageInstallResult,
   KernelRuntimeConfig,
@@ -23,6 +25,8 @@ import type {
   ProfileSiteSwitchResult,
   ProfileProxyStatus,
   ProfileProxyChainStatus,
+  ProxyResourceRoute,
+  ProxyResourceRouteInput,
   ProxyCredential,
   ProxyHealth,
   RpaRun,
@@ -34,6 +38,27 @@ import type {
   RpaWorkflowInput,
   Uuid,
 } from './types.js';
+import type {
+  AuthForgotPasswordInput,
+  AuthLoginInput,
+  AuthMailRequestResult,
+  AuthRegisterInput,
+  AuthRegisterResult,
+  AuthResendVerificationInput,
+  AuthResetPasswordInput,
+  AuthResetPasswordResult,
+  AuthSessionInfo,
+  AuthVerifyEmailInput,
+  AuthVerifyEmailResult,
+  AuthServerConfig,
+  AuthServerHealth,
+  ConfigurationBindingRetryInput,
+  ConfigurationBindingUnbindInput,
+  LocalConfigurationBindingView,
+} from './identity.js';
+import type {
+  PersonalSyncStatus, SyncNowResult, SyncRecoveryKeyResult, SyncRestoreInput, SyncRestoreResult,
+} from './personal-sync.js';
 import type { ErrorPayload } from './errors.js';
 import type { Result } from './result.js';
 
@@ -42,6 +67,33 @@ import type { Result } from './result.js';
  * 渲染层不得直接触达文件系统、网络或子进程，全部经由此处的白名单通道。
  */
 export interface IpcApi {
+  'auth:register': (input: AuthRegisterInput) => AuthRegisterResult;
+  'auth:verifyEmail': (input: AuthVerifyEmailInput) => AuthVerifyEmailResult;
+  'auth:resendVerification': (input: AuthResendVerificationInput) => AuthMailRequestResult;
+  'auth:login': (input: AuthLoginInput) => AuthSessionInfo;
+  'auth:logout': () => void;
+  'auth:forgotPassword': (input: AuthForgotPasswordInput) => AuthMailRequestResult;
+  'auth:resetPassword': (input: AuthResetPasswordInput) => AuthResetPasswordResult;
+  'auth:getSession': () => AuthSessionInfo | undefined;
+  'auth:getServerConfig': () => AuthServerConfig;
+  'auth:setServerConfig': (input: { url: string }) => AuthServerConfig;
+  'auth:checkServer': () => AuthServerHealth;
+
+  /** 绑定输入由主进程从当前工作区生成，渲染层不能伪造清单或归属。 */
+  'configurationBinding:getStatus': () => LocalConfigurationBindingView;
+  'configurationBinding:bindCurrentWorkspace': () => LocalConfigurationBindingView;
+  'configurationBinding:unbindCurrentWorkspace': (
+    input: ConfigurationBindingUnbindInput,
+  ) => LocalConfigurationBindingView;
+  'configurationBinding:retry': (
+    input: ConfigurationBindingRetryInput,
+  ) => LocalConfigurationBindingView;
+
+  'sync:getStatus': () => PersonalSyncStatus;
+  'sync:now': () => SyncNowResult;
+  'sync:getRecoveryKey': () => SyncRecoveryKeyResult;
+  'sync:restore': (input: SyncRestoreInput) => SyncRestoreResult;
+
   'profile:list': (query?: { groupId?: Uuid; keyword?: string }) => BrowserProfile[];
   'profile:get': (id: Uuid) => BrowserProfile;
   'profile:create': (input: ProfileCreateInput) => BrowserProfile;
@@ -63,6 +115,9 @@ export interface IpcApi {
   'profile:checkProxyChain': (profileId: Uuid) => ProfileProxyChainStatus;
   /** 用户明确操作且主链路实时健康后，仅让后续新连接切回主代理。 */
   'profile:restorePrimaryProxy': (profileId: Uuid) => ProfileProxyStatus;
+  'profile:listProxyResourceRoutes': (profileId: Uuid) => ProxyResourceRoute[];
+  'profile:upsertProxyResourceRoute': (input: ProxyResourceRouteInput) => ProxyResourceRoute;
+  'profile:deleteProxyResourceRoute': (input: ProxyResourceRouteInput) => void;
   'profile:launchMany': (input: {
     items: LaunchOptions[];
   }) => Array<Result<LaunchResult, ErrorPayload>>;
@@ -85,10 +140,16 @@ export interface IpcApi {
   'fingerprint:preview': (input: {
     seed: string;
     proxyId?: Uuid;
+    proxyUpstreamId?: Uuid;
     platform?: Platform | 'host';
     overrides?: Partial<FingerprintProfile>;
   }) => FingerprintProfile;
   'fingerprint:audit': (id: Uuid) => { consistent: boolean; issues: string[] };
+  /** 实时读取主代理出口并生成可确认的地理纠偏项，不直接修改环境。 */
+  'fingerprint:resolveProxyOverrides': (input: {
+    proxyId: Uuid;
+    proxyUpstreamId?: Uuid;
+  }) => FingerprintEnvironmentOverrides;
   'audit:list': (query?: LocalAuditQuery) => LocalAuditEvent[];
 
   'kernel:getStatus': () => KernelRuntimeStatus;
@@ -104,6 +165,8 @@ export interface IpcApi {
   'proxy:delete': (id: Uuid) => void;
   'proxy:check': (id: Uuid) => ProxyHealth;
   'proxy:importBulk': (input: { text: string; format: 'line' | 'csv' }) => ProxyCredential[];
+  'clashVerge:listNodes': () => ClashVergeNode[];
+  'clashVerge:selectNode': (nodeName: string) => ProxyCredential;
 
   'account:list': (profileId: Uuid) => AccountCredential[];
   'account:upsert': (input: AccountCredentialInput) => AccountCredential;
@@ -136,6 +199,8 @@ export type IpcResponse<C extends IpcChannel> = ReturnType<IpcApi[C]>;
 
 /** 主进程 → 渲染进程 的单向事件推送。 */
 export interface IpcEvents {
+  'auth:sessionChanged': { session?: AuthSessionInfo };
+  'configurationBinding:changed': LocalConfigurationBindingView;
   'profile:status': { profileId: Uuid; status: BrowserProfile['status']; detail?: string };
   'proxy:health': ProxyHealth;
   'proxy:routeChanged': ProfileProxyStatus;
@@ -147,6 +212,25 @@ export interface IpcEvents {
 export type IpcEventName = keyof IpcEvents;
 
 export const IPC_CHANNELS: IpcChannel[] = [
+  'auth:register',
+  'auth:verifyEmail',
+  'auth:resendVerification',
+  'auth:login',
+  'auth:logout',
+  'auth:forgotPassword',
+  'auth:resetPassword',
+  'auth:getSession',
+  'auth:getServerConfig',
+  'auth:setServerConfig',
+  'auth:checkServer',
+  'configurationBinding:getStatus',
+  'configurationBinding:bindCurrentWorkspace',
+  'configurationBinding:unbindCurrentWorkspace',
+  'configurationBinding:retry',
+  'sync:getStatus',
+  'sync:now',
+  'sync:getRecoveryKey',
+  'sync:restore',
   'profile:list',
   'profile:get',
   'profile:create',
@@ -164,6 +248,9 @@ export const IPC_CHANNELS: IpcChannel[] = [
   'profile:getProxyStatus',
   'profile:checkProxyChain',
   'profile:restorePrimaryProxy',
+  'profile:listProxyResourceRoutes',
+  'profile:upsertProxyResourceRoute',
+  'profile:deleteProxyResourceRoute',
   'profile:launchMany',
   'profile:close',
   'profile:closeMany',
@@ -171,6 +258,7 @@ export const IPC_CHANNELS: IpcChannel[] = [
   'profile:import',
   'fingerprint:preview',
   'fingerprint:audit',
+  'fingerprint:resolveProxyOverrides',
   'audit:list',
   'kernel:getStatus',
   'kernel:configure',
@@ -183,6 +271,8 @@ export const IPC_CHANNELS: IpcChannel[] = [
   'proxy:delete',
   'proxy:check',
   'proxy:importBulk',
+  'clashVerge:listNodes',
+  'clashVerge:selectNode',
   'account:list',
   'account:upsert',
   'account:delete',
@@ -205,6 +295,8 @@ export const IPC_CHANNELS: IpcChannel[] = [
 ];
 
 export const IPC_EVENTS: IpcEventName[] = [
+  'auth:sessionChanged',
+  'configurationBinding:changed',
   'profile:status',
   'proxy:health',
   'proxy:routeChanged',

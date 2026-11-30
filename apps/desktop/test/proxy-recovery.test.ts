@@ -15,7 +15,7 @@ describe('主代理后台恢复探测', () => {
   beforeEach(() => vi.useFakeTimers());
   afterEach(() => vi.useRealTimers());
 
-  it('备用期间披露恢复结果但不改变固定路由，主路由恢复后停止', async () => {
+  it('备用期间披露恢复结果但不直接改变临时路由，主路由恢复后停止', async () => {
     const emitted: ProxyHealth[] = [];
     let active = true;
     const monitor = new ProxyRecoveryMonitor({
@@ -68,5 +68,24 @@ describe('主代理后台恢复探测', () => {
     monitor.close();
     await vi.advanceTimersByTimeAsync(2000);
     expect(checks).toBe(0);
+  });
+
+  it('只有固定资源分流时不启动主代理故障恢复探测', async () => {
+    let checks = 0;
+    const monitor = new ProxyRecoveryMonitor({
+      checkPrimary: async () => { checks += 1; return health(true); },
+      emitHealth: () => undefined,
+      isActive: () => true,
+    }, 1000);
+    monitor.update({
+      ...status('partial-backup'),
+      routes: [{
+        profileId: 'profile', scope: 'host', host: 'cdn.example.com', active: 'backup',
+        changedAt: new Date().toISOString(), kind: 'fixed-resource', pinnedForSession: true,
+      }],
+    });
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(checks).toBe(0);
+    monitor.close();
   });
 });

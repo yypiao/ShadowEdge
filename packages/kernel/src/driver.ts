@@ -10,6 +10,8 @@ export interface ResolvedProxy {
 
 /** 已解析的真实代理（handlers 层从加密仓储取出后注入，内核不接触密文存储）。 */
 export interface ResolvedUpstreamProxy {
+  /** 外部节点路由的会话租约；中继与驱动均不得接触此生命周期回调。 */
+  release?: () => Promise<void>;
   protocol: 'http' | 'socks5';
   host: string;
   port: number;

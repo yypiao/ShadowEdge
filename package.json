@@ -21,7 +21,8 @@
     "probe": "node experiments/probes/run.mjs",
     "probe:matrix": "node scripts/probe/run.mjs",
     "update-ua-catalog": "pnpm --filter @shadowedge/fingerprint build && pnpm --filter @shadowedge/fingerprint update-catalog",
-    "probe:compare": "node scripts/probe/compare.mjs"
+    "probe:compare": "node scripts/probe/compare.mjs",
+    "open:latest": "node scripts/open-latest-browser.mjs"
   },
   "devDependencies": {
     "@eslint/js": "^9.17.0",

@@ -36,6 +36,39 @@ describe('代理健康缓存', () => {
     expect(firstCalls).toBe(2);
   });
 
+  it('同一出口的不同环境前置隔离缓存，失效时清理该出口全部链路', async () => {
+    const cache = new ProxyHealthCache(100, () => 0);
+    let directCalls = 0;
+    let firstUpstreamCalls = 0;
+    let secondUpstreamCalls = 0;
+    const direct = async () => {
+      directCalls += 1;
+      return health('exit', '1.1.1.1');
+    };
+    const first = async () => {
+      firstUpstreamCalls += 1;
+      return health('exit', '2.2.2.2');
+    };
+    const second = async () => {
+      secondUpstreamCalls += 1;
+      return health('exit', '3.3.3.3');
+    };
+
+    expect((await cache.get('exit', direct, false)).exitIp).toBe('1.1.1.1');
+    expect((await cache.get('exit', first, false, 'upstream-a')).exitIp).toBe('2.2.2.2');
+    expect((await cache.get('exit', second, false, 'upstream-b')).exitIp).toBe('3.3.3.3');
+    expect((await cache.get('exit', direct, false)).cache?.hit).toBe(true);
+    expect((await cache.get('exit', first, false, 'upstream-a')).cache?.hit).toBe(true);
+    expect((await cache.get('exit', second, false, 'upstream-b')).cache?.hit).toBe(true);
+    expect([directCalls, firstUpstreamCalls, secondUpstreamCalls]).toEqual([1, 1, 1]);
+
+    cache.invalidate('exit');
+    await cache.get('exit', direct, false);
+    await cache.get('exit', first, false, 'upstream-a');
+    await cache.get('exit', second, false, 'upstream-b');
+    expect([directCalls, firstUpstreamCalls, secondUpstreamCalls]).toEqual([2, 2, 2]);
+  });
+
   it('强制刷新、主动失效和失败后的重试均不会返回过期数据', async () => {
     let now = 0;
     const cache = new ProxyHealthCache(10, () => now);

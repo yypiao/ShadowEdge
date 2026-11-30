@@ -93,7 +93,7 @@ describe('桌面环境启动生命周期', () => {
     ).toEqual({ count: 1 });
   });
 
-  it('并发启动与删除保护不会覆盖已有会话状态', async () => {
+  it('并发启动共享会话且删除保护不会覆盖已有状态', async () => {
     handle = openDatabase(':memory:');
     const profiles = new ProfileRepository(handle);
     const runtime = new KernelRuntimeService(join(dir, 'config'), {});
@@ -125,9 +125,7 @@ describe('桌面环境启动生命周期', () => {
 
     const launching = handlers['profile:launch']({ profileId: profile.id });
     await expect.poll(() => profiles.get(profile.id)?.status).toBe('launching');
-    await expect(handlers['profile:launch']({ profileId: profile.id })).rejects.toMatchObject({
-      code: 'E_PROFILE_BUSY',
-    });
+    const concurrent = handlers['profile:launch']({ profileId: profile.id });
     await expect(handlers['profile:delete'](profile.id)).rejects.toMatchObject({
       code: 'E_PROFILE_BUSY',
     });
@@ -139,7 +137,8 @@ describe('桌面环境启动生命周期', () => {
       onExit: () => undefined,
       close: async () => undefined,
     });
-    await launching;
+    const [firstResult, secondResult] = await Promise.all([launching, concurrent]);
+    expect(secondResult.sessionId).toBe(firstResult.sessionId);
     expect(profiles.get(profile.id)?.status).toBe('running');
     await expect(handlers['profile:delete'](profile.id)).rejects.toMatchObject({
       code: 'E_PROFILE_BUSY',

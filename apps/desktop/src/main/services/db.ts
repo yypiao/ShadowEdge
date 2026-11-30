@@ -291,6 +291,79 @@ const MIGRATIONS: Migration[] = [
       ALTER TABLE profiles ADD COLUMN proxy_failover_enabled INTEGER NOT NULL DEFAULT 1;
     `,
   },
+  {
+    id: 14,
+    name: 'proxy_external_providers',
+    sql: `
+      ALTER TABLE proxies ADD COLUMN provider TEXT;
+      ALTER TABLE proxies ADD COLUMN external_ref TEXT;
+    `,
+  },
+  {
+    id: 15,
+    name: 'profile_proxy_resource_routes',
+    sql: `
+      CREATE TABLE profile_proxy_resource_routes (
+        profile_id TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+        scheme TEXT NOT NULL,
+        host TEXT NOT NULL,
+        port INTEGER NOT NULL,
+        mode TEXT NOT NULL CHECK (mode = 'backup-only'),
+        source TEXT NOT NULL CHECK (source IN ('manual', 'learned')),
+        evidence_count INTEGER NOT NULL DEFAULT 0,
+        last_evidence_at TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (profile_id, scheme, host, port)
+      );
+    `,
+  },
+  {
+    id: 16,
+    name: 'personal_workspace_sync',
+    sql: `
+      ALTER TABLE profiles ADD COLUMN workspace_id TEXT;
+      ALTER TABLE proxies ADD COLUMN workspace_id TEXT;
+      ALTER TABLE profile_groups ADD COLUMN workspace_id TEXT;
+      CREATE TABLE sync_resource_state (
+        resource_type TEXT NOT NULL,
+        resource_id TEXT NOT NULL,
+        revision INTEGER NOT NULL,
+        content_hash TEXT NOT NULL,
+        locator TEXT,
+        deleted INTEGER NOT NULL DEFAULT 0,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (resource_type, resource_id)
+      );
+      CREATE TABLE sync_conflicts (
+        resource_type TEXT NOT NULL,
+        resource_id TEXT NOT NULL,
+        remote_object TEXT NOT NULL,
+        detected_at TEXT NOT NULL,
+        PRIMARY KEY (resource_type, resource_id)
+      );
+    `,
+  },
+  {
+    id: 17,
+    name: 'profile_scoped_proxy_upstreams',
+    sql: `
+      ALTER TABLE profiles ADD COLUMN proxy_upstream_id TEXT;
+      ALTER TABLE profiles ADD COLUMN backup_proxy_upstream_id TEXT;
+      UPDATE profiles SET proxy_upstream_id = (
+        SELECT upstream_id FROM proxies WHERE proxies.id = profiles.proxy_id
+      ) WHERE proxy_id IS NOT NULL;
+      UPDATE profiles SET backup_proxy_upstream_id = (
+        SELECT upstream_id FROM proxies WHERE proxies.id = profiles.backup_proxy_id
+      ) WHERE backup_proxy_id IS NOT NULL;
+      UPDATE proxies SET upstream_id = NULL WHERE upstream_id IS NOT NULL;
+    `,
+  },
+  {
+    id: 18,
+    name: 'profile_instance_appearance',
+    sql: 'ALTER TABLE profiles ADD COLUMN appearance TEXT',
+  }
 ];
 
 function tx(db: DatabaseSync, fn: () => void): void {

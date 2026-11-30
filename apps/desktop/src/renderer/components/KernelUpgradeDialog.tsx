@@ -69,8 +69,8 @@ export function KernelUpgradeDialog({ source, onClose, onChanged }: Props) {
   };
 
   return (
-    <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.4)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 100 }} onClick={onClose}>
-      <div onClick={(event) => event.stopPropagation()} style={{ width: 500, padding: 24, borderRadius: 12, background: '#fff' }}>
+    <div className="dialog-backdrop" style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.4)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 100 }} onClick={onClose}>
+      <div className="dialog-panel" role="dialog" aria-modal="true" aria-label="内核升级" onClick={(event) => event.stopPropagation()} style={{ width: 500, padding: 24, borderRadius: 12, background: '#fff' }}>
         <h3 style={{ marginTop: 0 }}>内核升级灰度 · {source.name}</h3>
         <p style={{ color: '#666', fontSize: 12, lineHeight: 1.6 }}>
           当前固定版本：<strong>{source.kernelVersion ?? '开发路径模式'}</strong>。安装或全局激活新版不会改变此环境。
@@ -84,7 +84,7 @@ export function KernelUpgradeDialog({ source, onClose, onChanged }: Props) {
             ))}
           </select>
         </label>
-        <button type="button" disabled={busy || !targetVersion || targetVersion === source.kernelVersion} onClick={() => void prepare()} style={{ marginTop: 12 }}>
+        <button type="button" className="primary" disabled={busy || !targetVersion || targetVersion === source.kernelVersion} onClick={() => void prepare()} style={{ marginTop: 12 }}>
           {busy ? '处理中…' : '创建验证克隆'}
         </button>
 
@@ -107,12 +107,12 @@ export function KernelUpgradeDialog({ source, onClose, onChanged }: Props) {
               <input type="checkbox" checked={confirmed} onChange={(event) => setConfirmed(event.target.checked)} />
               我已完成克隆探针对照，确认将原环境升级到所选版本
             </label>
-            <button type="button" disabled={busy || !cloneId || !confirmed} onClick={() => void commit()} style={{ marginTop: 12 }}>
+            <button type="button" className="primary" disabled={busy || !cloneId || !confirmed} onClick={() => void commit()} style={{ marginTop: 12 }}>
               确认升级原环境
             </button>
           </div>
         )}
-        <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 20 }}>
+        <div className="dialog-actions" style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 20 }}>
           <button type="button" disabled={busy} onClick={onClose}>关闭</button>
         </div>
       </div>

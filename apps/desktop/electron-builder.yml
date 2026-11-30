@@ -1,0 +1,54 @@
+appId: com.shadowedge.desktop
+productName: JUNJIE
+copyright: Copyright © 2026 JUNJIE
+asar: true
+npmRebuild: false
+afterPack: scripts/after-pack.cjs
+directories:
+  output: release
+  buildResources: build
+files:
+  - dist/**/*
+  - package.json
+extraResources:
+  - from: build/kernel/Chromium.app
+    to: kernel/Chromium.app
+  - from: build/kernel/manifest.json
+    to: kernel/manifest.json
+mac:
+  icon: assets/brand/icon.icns
+  category: public.app-category.productivity
+  target:
+    - target: dmg
+      arch:
+        - arm64
+  identity: null
+  hardenedRuntime: false
+  gatekeeperAssess: false
+  extendInfo:
+    LSMinimumSystemVersion: '12.0'
+    CFBundleDisplayName: 钧界
+    # Electron 按此名称查找 JUNJIE Helper.app；中文显示名由 CFBundleDisplayName 和 app.setName 提供。
+    CFBundleName: JUNJIE
+dmg:
+  title: 钧界 JUNJIE ${version}
+  artifactName: JUNJIE-${version}-macOS-${arch}.${ext}
+  window:
+    width: 600
+    height: 400
+  contents:
+    - x: 170
+      y: 180
+    - x: 430
+      y: 180
+      type: link
+      path: /Applications
+    - x: 170
+      y: 300
+      type: file
+      path: build/dmg/安装 JUNJIE.command
+    - x: 430
+      y: 300
+      type: file
+      path: build/dmg/安装说明.txt
+publish: null

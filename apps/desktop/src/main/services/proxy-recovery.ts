@@ -1,12 +1,12 @@
 import type { ProfileProxyStatus, ProxyHealth, Uuid } from '@shadowedge/core';
 
 interface RecoveryDeps {
-  checkPrimary: (proxyId: Uuid) => Promise<ProxyHealth>;
+  checkPrimary: (profileId: Uuid, proxyId: Uuid) => Promise<ProxyHealth>;
   emitHealth: (health: ProxyHealth) => void;
   isActive: (profileId: Uuid) => boolean;
 }
 
-/** 后台只披露主代理恢复状态，不修改当前环境的固定主备路由。 */
+/** 后台只补充健康事件；临时状态由中继自动恢复，固定资源分流不做无意义探测。 */
 export class ProxyRecoveryMonitor {
   private readonly statuses = new Map<Uuid, ProfileProxyStatus>();
   private readonly timers = new Map<Uuid, NodeJS.Timeout>();
@@ -21,7 +21,9 @@ export class ProxyRecoveryMonitor {
     if (this.closed) return;
     this.statuses.set(status.profileId, status);
     this.clearTimer(status.profileId);
-    if (status.active !== 'primary' && status.primaryProxyId && this.deps.isActive(status.profileId)) {
+    const hasTemporaryRoute = status.routes.length === 0 ||
+      status.routes.some((route) => route.kind === 'temporary-host' || route.kind === 'temporary-profile');
+    if (status.active !== 'primary' && hasTemporaryRoute && status.primaryProxyId && this.deps.isActive(status.profileId)) {
       this.schedule(status.profileId, status.primaryProxyId);
     }
   }
@@ -48,13 +50,15 @@ export class ProxyRecoveryMonitor {
 
   private async probe(profileId: Uuid, primaryProxyId: Uuid): Promise<void> {
     const status = this.statuses.get(profileId);
-    if (this.closed || !status || status.active === 'primary' || !this.deps.isActive(profileId)) {
+    const hasTemporaryRoute = status?.routes.length === 0 ||
+      status?.routes.some((route) => route.kind === 'temporary-host' || route.kind === 'temporary-profile');
+    if (this.closed || !status || status.active === 'primary' || !hasTemporaryRoute || !this.deps.isActive(profileId)) {
       this.stopProfile(profileId);
       return;
     }
     let health: ProxyHealth;
     try {
-      health = await this.deps.checkPrimary(primaryProxyId);
+      health = await this.deps.checkPrimary(profileId, primaryProxyId);
     } catch (error) {
       health = {
         proxyId: primaryProxyId,

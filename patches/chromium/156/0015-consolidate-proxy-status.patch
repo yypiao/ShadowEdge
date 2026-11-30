@@ -1,0 +1,189 @@
+--- a/chrome/browser/devtools/protocol/browser_handler.cc
++++ b/chrome/browser/devtools/protocol/browser_handler.cc
+@@ -10,6 +10,7 @@
+ #include "base/command_line.h"
+ #include "base/functional/bind.h"
+ #include "base/memory/ref_counted_memory.h"
++#include "base/no_destructor.h"
+ #include "base/strings/utf_string_conversions.h"
+ #include "chrome/app/chrome_command_ids.h"
+ #include "chrome/browser/browser_process.h"
+@@ -46,6 +47,8 @@
+ 
+ namespace {
+ 
++base::NoDestructor<std::string> g_proxy_status_summary;
++
+ bool HasShadowEdgeAuthorization(const std::string& authorization) {
+   const auto* command_line = base::CommandLine::ForCurrentProcess();
+   return command_line->HasSwitch(switches::kShadowEdgeLaunchToken) &&
+@@ -95,6 +98,10 @@
+ }
+ 
+ }  // namespace
++
++std::string ShadowEdgeProxyStatusSummary() {
++  return *g_proxy_status_summary;
++}
+ 
+ BrowserHandler::BrowserHandler(protocol::UberDispatcher* dispatcher,
+                                const std::string& target_id)
+@@ -309,46 +316,32 @@
+     return Response::InvalidParams("Invalid ShadowEdge backup exit status");
+   }
+ 
++  if (active == protocol::Browser::SetShadowEdgeProxyStatus::ActiveEnum::Failed) {
++    *g_proxy_status_summary = "⚠ 主备代理均不可用";
++  } else if (
++      active == protocol::Browser::SetShadowEdgeProxyStatus::ActiveEnum::Backup) {
++    *g_proxy_status_summary = "⚠ 备用代理";
++  } else if (
++      active == protocol::Browser::SetShadowEdgeProxyStatus::ActiveEnum::PartialBackup) {
++    *g_proxy_status_summary = "⚠ 部分备用";
++  } else {
++    g_proxy_status_summary->clear();
++  }
++
+   auto* manager = infobars::BrowserInfoBarManager::From(g_browser_process);
+   if (!manager) {
+     return Response::ServerError("ShadowEdge InfoBar manager is unavailable");
+   }
+-  constexpr auto kIdentifier =
+-      infobars::InfoBarDelegate::SHADOWEDGE_PROXY_STATUS_INFOBAR_DELEGATE;
+-  if (!manager->IsRegistered(kIdentifier)) {
+-    manager->Register(
+-        infobars::InfoBarSpec::Builder(kIdentifier)
+-            .SetMessageText(u"ShadowEdge 代理状态")
+-            .SetScope(infobars::InfoBarScope::kGlobal)
+-            .SetExpireOnNavigation(false)
+-            .SetShouldAnimate(false)
+-            .SetIsCloseable(false)
+-            .Build());
++  // 代理状态并入路由工具条；旧版独立状态条必须清除，避免重复占用页面空间。
++  manager->Hide(
++      infobars::InfoBarDelegate::SHADOWEDGE_PROXY_STATUS_INFOBAR_DELEGATE);
++  constexpr auto kRoutingIdentifier =
++      infobars::InfoBarDelegate::SHADOWEDGE_NETWORK_ROUTING_INFOBAR_DELEGATE;
++  if (manager->IsRegistered(kRoutingIdentifier)) {
++    manager->Hide(kRoutingIdentifier);
++    manager->ShowGlobally(kRoutingIdentifier);
+   }
+-  manager->Hide(kIdentifier);
+-  if (active == protocol::Browser::SetShadowEdgeProxyStatus::ActiveEnum::Primary) {
+-    *out_shown = true;
+-    return Response::Success();
+-  }
+-
+-  std::u16string message;
+-  if (active == protocol::Browser::SetShadowEdgeProxyStatus::ActiveEnum::Failed) {
+-    message = u"⚠ 主备代理均无法连接，请检查代理链路并重启环境";
+-  } else {
+-    message = active == protocol::Browser::SetShadowEdgeProxyStatus::ActiveEnum::Backup
+-                  ? u"⚠ 主代理不可用，已启用备用代理"
+-                  : u"⚠ 部分资源使用备用代理";
+-    if (exit_ip) {
+-      message += u" · 备用 IP：" + base::UTF8ToUTF16(*exit_ip);
+-    } else if (backup_exit_status == "retry-scheduled") {
+-      message += u" · 备用 IP 暂未确认 · 后台重试中";
+-    } else {
+-      message += u" · 备用 IP 确认中";
+-    }
+-  }
+-  infobars::InfoBarShowParams params;
+-  params.message_text = std::move(message);
+-  *out_shown = manager->ShowGlobally(kIdentifier, std::move(params));
++  *out_shown = true;
+   return Response::Success();
+ }
+ 
+@@ -360,9 +353,12 @@
+     return Response::InvalidRequest("Invalid ShadowEdge launch authorization");
+   }
+   *out_visible_count = 0;
+-  out_message->clear();
++  *out_message = *g_proxy_status_summary;
++  if (out_message->empty()) {
++    return Response::Success();
++  }
+   GlobalBrowserCollection::GetInstance()->ForEach(
+-      [out_visible_count, out_message](BrowserWindowInterface* browser) {
++      [out_visible_count](BrowserWindowInterface* browser) {
+         auto* tab = browser->GetActiveTabInterface();
+         auto* contents = tab ? tab->GetContents() : nullptr;
+         auto* manager = contents
+@@ -373,18 +369,11 @@
+           return true;
+         }
+         for (const auto& infobar : manager->infobars()) {
+-          if (infobar->delegate()->GetIdentifier() !=
++          if (infobar->delegate()->GetIdentifier() ==
+               infobars::InfoBarDelegate::
+-                  SHADOWEDGE_PROXY_STATUS_INFOBAR_DELEGATE) {
+-            continue;
++                  SHADOWEDGE_NETWORK_ROUTING_INFOBAR_DELEGATE) {
++            ++*out_visible_count;
+           }
+-          ++*out_visible_count;
+-          if (out_message->empty()) {
+-            *out_message = base::UTF16ToUTF8(
+-                static_cast<ConfirmInfoBarDelegate*>(
+-                    infobar->delegate())
+-                    ->GetMessageText());
+-          }
+         }
+         return true;
+       });
+--- a/chrome/browser/devtools/protocol/browser_handler.h
++++ b/chrome/browser/devtools/protocol/browser_handler.h
+@@ -8,6 +8,9 @@
+ #include "base/containers/flat_set.h"
+ #include "chrome/browser/devtools/protocol/browser.h"
+ 
++// 路由 InfoBar 读取的紧凑代理状态；详细链路仍由桌面主应用展示。
++std::string ShadowEdgeProxyStatusSummary();
++
+ class BrowserHandler : public protocol::Browser::Backend {
+  public:
+   BrowserHandler(protocol::UberDispatcher* dispatcher,
+--- a/chrome/browser/devtools/protocol/page_handler.cc
++++ b/chrome/browser/devtools/protocol/page_handler.cc
+@@ -11,6 +11,7 @@
+ #include "base/strings/utf_string_conversions.h"
+ #include "base/task/sequenced_task_runner.h"
+ #include "chrome/browser/browser_process.h"
++#include "chrome/browser/devtools/protocol/browser_handler.h"
+ #include "chrome/browser/infobars/browser_infobar_manager.h"
+ #include "chrome/browser/infobars/infobar_spec.h"
+ #include "chrome/browser/custom_handlers/protocol_handler_registry_factory.h"
+@@ -90,18 +91,20 @@
+ }
+ 
+ std::u16string RoutingMessage(content::WebContents* contents) {
+-  if (!contents) {
+-    return u"本标签页：自动选择";
+-  }
+-  const std::string& mode = contents->GetShadowEdgeTabProxyMode();
+-  if (mode == "proxy") {
+-    return u"本标签页：通过代理访问";
+-  }
+-  if (mode == "direct") {
+-    return u"本标签页：直接访问";
++  std::u16string message = u"本标签页：自动选择 · 平台走代理，其他网站直连";
++  if (contents) {
++    const std::string& mode = contents->GetShadowEdgeTabProxyMode();
++    if (mode == "proxy") {
++      message = u"本标签页：通过代理访问";
++    } else if (mode == "direct") {
++      message = u"本标签页：直接访问";
++    }
+   }
+-  // 导航不会重建全局 InfoBar；自动模式使用跨导航始终准确的固定文案。
+-  return u"本标签页：自动选择 · 平台走代理，其他网站直连";
++  const std::string proxy_status = ShadowEdgeProxyStatusSummary();
++  if (!proxy_status.empty()) {
++    message += u" · " + base::UTF8ToUTF16(proxy_status);
++  }
++  return message;
+ }
+ 
+ std::vector<MessageSubstitution> RoutingSubstitutions(

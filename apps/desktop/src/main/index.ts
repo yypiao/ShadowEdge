@@ -1,6 +1,7 @@
 import { app, BrowserWindow, ipcMain, net, protocol, shell } from 'electron';
 import { join, normalize, sep } from 'node:path';
-import { readFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { existsSync, readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import {
   createConsoleLogger,
@@ -10,6 +11,11 @@ import {
 } from '@shadowedge/core';
 import type { IpcChannel } from '@shadowedge/core';
 import type { BrowserKernel } from '@shadowedge/kernel';
+import {
+  MihomoRouteManager,
+  defaultClashVergeConfigPath,
+  defaultMihomoBinaryPath,
+} from '@shadowedge/proxy';
 import { createDesktopKernel, createHandlers, type HandlerDeps } from './handlers.js';
 import { openDatabase, type ShadowEdgeDb } from './services/db.js';
 import { loadKeyring } from './services/keyring.js';
@@ -25,11 +31,36 @@ import { StorageStateRepository } from './services/storage-state-repository.js';
 import { readProfileBackupDialog, saveProfileBackupDialog } from './services/backup-dialog.js';
 import { GroupRepository } from './services/group-repository.js';
 import { migrateProfileDirectories } from './services/profile-directory.js';
+import { sendRendererEvent } from './services/renderer-events.js';
+import { SecureJsonStore } from './services/secure-store.js';
+import { AuthClient } from './services/auth-client.js';
+import { WorkspaceKeys } from './services/workspace-keys.js';
+import { ConfigurationTransfer } from './services/configuration-transfer.js';
+import { PersonalSyncService } from './services/personal-sync.js';
 
 const logger = createConsoleLogger({ component: 'main' });
 
+app.setName('钧界');
+
+// 品牌升级不改变本地数据位置；显式 --user-data-dir 仍优先，保证测试与便携实例相互隔离。
+if (!app.commandLine.hasSwitch('user-data-dir')) {
+  const appData = app.getPath('appData');
+  const developmentData = join(appData, '@shadowedge', 'desktop');
+  const packagedData = join(appData, 'ShadowEdge');
+  const dataDir = app.isPackaged
+    ? !existsSync(packagedData) && existsSync(developmentData) ? developmentData : packagedData
+    : developmentData;
+  app.setPath('userData', dataDir);
+}
+app.setAboutPanelOptions({
+  applicationName: '钧界',
+  applicationVersion: app.getVersion(),
+  copyright: 'Copyright © 2026 JUNJIE',
+});
+
 let mainWindow: BrowserWindow | null = null;
 let activeKernel: BrowserKernel | undefined;
+let activeMihomoRoutes: MihomoRouteManager | undefined;
 let activeDatabase: ShadowEdgeDb | undefined;
 let activeProfiles: ProfileRepository | undefined;
 let activeSessions: SessionRepository | undefined;
@@ -68,6 +99,7 @@ function createWindow(): void {
     minWidth: 1080,
     minHeight: 680,
     show: false,
+    title: '钧界',
     titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'default',
     webPreferences: {
       preload: join(__dirname, '../preload/index.js'),
@@ -94,12 +126,42 @@ function createWindow(): void {
   }
 }
 
+function bundledKernelRuntime(): { version: string; executablePath: string } | undefined {
+  if (!app.isPackaged) return undefined;
+  try {
+    const value: unknown = JSON.parse(readFileSync(join(process.resourcesPath, 'kernel', 'manifest.json'), 'utf8'));
+    if (typeof value !== 'object' || value === null || Array.isArray(value)) throw new Error('manifest');
+    const version = (value as Record<string, unknown>).version;
+    if (typeof version !== 'string' || !version) throw new Error('version');
+    const executablePath = join(process.resourcesPath, 'kernel', 'Chromium.app', 'Contents', 'MacOS', 'Chromium');
+    return { version, executablePath };
+  } catch (error) {
+    throw new ShadowEdgeError('E_KERNEL_PACKAGE_INVALID', '安装包内置 Chromium 清单缺失或损坏', { cause: error });
+  }
+}
+
+function ensureMetaId(handle: ShadowEdgeDb, key: string): string {
+  const existing = handle.db.prepare('SELECT value FROM meta WHERE key=?').get(key) as { value?: string } | undefined;
+  if (typeof existing?.value === 'string' && existing.value) return existing.value;
+  const value = randomUUID();
+  handle.db.prepare('INSERT INTO meta (key,value) VALUES (?,?)').run(key, value);
+  return value;
+}
+
 function registerIpc(): void {
   const dataDir = app.getPath('userData');
   const handle = openDatabase(join(dataDir, 'shadowedge.db'));
+  const localWorkspaceId = ensureMetaId(handle, 'local_workspace_id');
+  const localDeviceId = ensureMetaId(handle, 'local_device_id');
+  handle.db.prepare('UPDATE profiles SET workspace_id=? WHERE workspace_id IS NULL').run(localWorkspaceId);
+  handle.db.prepare('UPDATE proxies SET workspace_id=? WHERE workspace_id IS NULL').run(localWorkspaceId);
+  handle.db.prepare('UPDATE profile_groups SET workspace_id=? WHERE workspace_id IS NULL').run(localWorkspaceId);
   const profiles = new ProfileRepository(handle);
   const keyring = loadKeyring(dataDir);
   const rpaRepo = new RpaRepository(handle, keyring);
+  const groupRepo = new GroupRepository(handle);
+  const proxyRepo = new ProxyRepository(handle, keyring);
+  const accountRepo = new AccountRepository(handle, keyring);
   const profilesDir = join(dataDir, 'profiles');
   migrateProfileDirectories(profiles, profilesDir, process.cwd());
   const sessions = new SessionRepository(handle);
@@ -129,6 +191,7 @@ function registerIpc(): void {
       const status = kernelDistribution.getStatus();
       return status.available ? status.executablePath : undefined;
     },
+    bundledKernelRuntime(),
   );
   const defaultKernelVersion = kernelRuntime.getStatus().source === 'installed'
     ? kernelDistribution.getStatus().activeVersion
@@ -136,13 +199,34 @@ function registerIpc(): void {
   const pinnedProfiles = profiles.pinMissingKernelVersions(defaultKernelVersion);
   if (pinnedProfiles > 0) logger.info('历史环境已固定当前内核版本', { profiles: pinnedProfiles });
 
+  const mihomoRoutes = new MihomoRouteManager({
+    configPath: process.env.SHADOWEDGE_CLASH_VERGE_CONFIG ?? defaultClashVergeConfigPath(),
+    binaryPath: process.env.SHADOWEDGE_MIHOMO_BINARY ?? defaultMihomoBinaryPath(),
+    dataDir: join(dataDir, 'runtime'),
+  });
+  activeMihomoRoutes = mihomoRoutes;
+
+  const authClient = new AuthClient(new SecureJsonStore(dataDir, 'auth'), () => localDeviceId);
+  const workspaceKeys = new WorkspaceKeys(new SecureJsonStore(dataDir, 'workspace-keys'));
+  const configurationTransfer = new ConfigurationTransfer({
+    db: handle, profileRepo: profiles, proxyRepo, accountRepo, groupRepo, rpaRepo, profilesDir, localWorkspaceId,
+  });
+  const personalSync = new PersonalSyncService({
+    auth: authClient, keys: workspaceKeys, transfer: configurationTransfer, db: handle, localWorkspaceId,
+    activeProfileIds: async () => activeKernel?.listActive() ?? [],
+    onChanged: () => sendRendererEvent(mainWindow, 'configurationBinding:changed', personalSync.getBindingView()),
+  });
+
   const deps: HandlerDeps = {
     logger: logger.child({ component: 'handlers' }),
-    emit: (event, payload) => mainWindow?.webContents.send(event, payload),
+    mihomoRoutes,
+    authClient,
+    personalSync,
+    emit: (event, payload) => sendRendererEvent(mainWindow, event, payload),
     profileRepo: profiles,
-    groupRepo: new GroupRepository(handle),
-    proxyRepo: new ProxyRepository(handle, keyring),
-    accountRepo: new AccountRepository(handle, keyring),
+    groupRepo,
+    proxyRepo,
+    accountRepo,
     rpaRepo,
     storageStateRepo: new StorageStateRepository(handle, keyring),
     audit: new AuditLog(handle),
@@ -201,9 +285,25 @@ function registerIpc(): void {
       }
     });
   }
+
+  // 已绑定设备在重启后自动续传；未绑定设备与离线本地工作区不做任何自动覆盖。
+  if (personalSync.getBindingView().binding && authClient.getSession()) {
+    void personalSync.syncNow().catch((error: unknown) => {
+      logger.warn('启动时增量同步未完成，本地功能继续可用', { error: String(error) });
+    });
+  }
+
 }
 
-app.whenReady().then(() => {
+const singleInstance = app.requestSingleInstanceLock();
+if (!singleInstance) app.quit();
+app.on('second-instance', () => {
+  if (!mainWindow) return;
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  mainWindow.focus();
+});
+
+if (singleInstance) app.whenReady().then(() => {
   registerRendererProtocol();
   registerIpc();
   createWindow();
@@ -234,6 +334,11 @@ app.on('before-quit', (event) => {
       logger.error('退出时回收浏览器失败', { error: String(error) });
     }
     try {
+      await activeMihomoRoutes?.close();
+    } catch (error) {
+      logger.error('退出时回收 Clash 节点路由失败', { error: String(error) });
+    }
+    try {
       activeProfiles?.resetActiveStatuses();
       activeSessions?.sweepOrphans();
     } catch (error) {
@@ -244,6 +349,7 @@ app.on('before-quit', (event) => {
     } catch (error) {
       logger.error('退出时关闭数据库失败', { error: String(error) });
     }
-    app.quit();
+    // 清理完成后直接退出；再次触发 before-quit 可能在 macOS 留下数据库已关闭的窗口。
+    app.exit(0);
   })();
 });

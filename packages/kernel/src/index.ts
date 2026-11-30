@@ -1,4 +1,4 @@
-import type { BrowserProfile, LaunchOptions, LaunchResult, ProfileProxyStatus, ProxyHealth, TabNetworkRouting, TabProxyMode, Uuid } from '@shadowedge/core';
+import type { BrowserProcessExit, BrowserProfile, LaunchOptions, LaunchResult, ProfileProxyStatus, ProxyHealth, ProxyResourceRoute, ProxyTunnelTarget, TabNetworkRouting, TabProxyMode, Uuid } from '@shadowedge/core';
 import type { BrowserContext, Page } from 'patchright';
 import { LOCAL_BACKUP_PROXY_ID, ShadowEdgeError } from '@shadowedge/core';
 import { resolveLocalUpstream, startFailoverRelay, startRelay, type FailoverRelayHandle, type RelayHandle } from '@shadowedge/proxy';
@@ -9,7 +9,7 @@ import type {
   RunningInstance,
 } from './driver.js';
 import { ChromiumCdpDriver } from './drivers/chromium-cdp.js';
-import { installProxyStatusBanner } from './proxy-status-banner.js';
+import { installProxyStatusTitle } from './proxy-status-banner.js';
 import { installNetworkFailureFailover } from './network-failover.js';
 import { runConnectionPreflight } from './connection-preflight.js';
 
@@ -21,6 +21,7 @@ export type {
   RunningInstance,
 } from './driver.js';
 export { PatchrightDriver, buildLaunchConfig } from './drivers/patchright.js';
+export { applyMacDockProfileAppearance, applyMacDockProfileName } from './mac-dock-tile.js';
 export {
   ChromiumCdpDriver,
   encodeFingerprintPortrait,
@@ -31,15 +32,17 @@ export type { ChromiumCdpDriverOptions } from './drivers/chromium-cdp.js';
 
 export interface BrowserKernelDeps {
   /** 按 proxyId 解析出可用代理（含已解封凭据）。由 handlers 层从加密仓储提供。 */
-  resolveProxy?: (proxyId: Uuid) => Promise<ResolvedUpstreamProxy | undefined>;
-  resolveProxyExit?: (proxyId: Uuid, forceRefresh?: boolean) => Promise<ProxyHealth | undefined>;
+  resolveProxy?: (profileId: Uuid, proxyId: Uuid, upstreamId?: Uuid) => Promise<ResolvedUpstreamProxy | undefined>;
+  resolveProxyExit?: (proxyId: Uuid, forceRefresh?: boolean, upstreamId?: Uuid) => Promise<ProxyHealth | undefined>;
+  resolveProxyResourceRoutes?: (profileId: Uuid) => ProxyResourceRoute[];
+  onProxyResourceRouteLearned?: (route: ProxyResourceRoute) => void;
   /** 内置本地备用出口；测试可注入受控本机代理，生产默认自动发现。 */
   resolveLocalBackup?: () => ResolvedUpstreamProxy;
   onProxyStatus?: (status: ProfileProxyStatus) => void;
   /** 驱动注册表，默认自研 Chromium 优先；Camoufox 备驱动就绪后在此追加。 */
   drivers?: KernelDriver[];
   /** 用户手动关窗或浏览器异常退出；显式 kernel.close() 不触发此回调。 */
-  onExit?: (profileId: Uuid) => void;
+  onExit?: (exit: BrowserProcessExit) => void;
 }
 
 /**
@@ -48,14 +51,16 @@ export interface BrowserKernelDeps {
  */
 export class BrowserKernel {
   private readonly drivers: KernelDriver[];
-  private readonly resolveProxy?: (proxyId: Uuid) => Promise<ResolvedUpstreamProxy | undefined>;
-  private readonly resolveProxyExit?: (proxyId: Uuid, forceRefresh?: boolean) => Promise<ProxyHealth | undefined>;
+  private readonly resolveProxy?: (profileId: Uuid, proxyId: Uuid, upstreamId?: Uuid) => Promise<ResolvedUpstreamProxy | undefined>;
+  private readonly resolveProxyExit?: (proxyId: Uuid, forceRefresh?: boolean, upstreamId?: Uuid) => Promise<ProxyHealth | undefined>;
+  private readonly resolveProxyResourceRoutes?: (profileId: Uuid) => ProxyResourceRoute[];
+  private readonly onProxyResourceRouteLearned?: (route: ProxyResourceRoute) => void;
   private readonly resolveLocalBackup: () => ResolvedUpstreamProxy;
   private readonly onProxyStatusCallback?: (status: ProfileProxyStatus) => void;
   private readonly proxyStatusListeners = new Set<(status: ProfileProxyStatus) => void>();
   private readonly proxyStatuses = new Map<Uuid, ProfileProxyStatus>();
   private readonly failoverRelays = new Map<Uuid, FailoverRelayHandle>();
-  private readonly onExit?: (profileId: Uuid) => void;
+  private readonly onExit?: (exit: BrowserProcessExit) => void;
   private running = new Map<Uuid, RunningInstance>();
   private launching = new Map<Uuid, Promise<LaunchResult>>();
 
@@ -63,6 +68,8 @@ export class BrowserKernel {
     this.drivers = deps.drivers ?? [new ChromiumCdpDriver()];
     this.resolveProxy = deps.resolveProxy;
     this.resolveProxyExit = deps.resolveProxyExit;
+    this.resolveProxyResourceRoutes = deps.resolveProxyResourceRoutes;
+    this.onProxyResourceRouteLearned = deps.onProxyResourceRouteLearned;
     this.resolveLocalBackup = deps.resolveLocalBackup ?? resolveLocalUpstream;
     this.onProxyStatusCallback = deps.onProxyStatus;
     this.onExit = deps.onExit;
@@ -95,6 +102,25 @@ export class BrowserKernel {
     let failoverRelay: FailoverRelayHandle | undefined;
     let proxy: ResolvedProxy | undefined;
     let relayClosed = false;
+    const releases: Array<() => Promise<void>> = [];
+    const resolveUpstream = async (proxyId: Uuid, upstreamId?: Uuid): Promise<ResolvedUpstreamProxy | undefined> => {
+      const resolved = await this.resolveProxy?.(profile.id, proxyId, upstreamId);
+      if (resolved?.release) releases.push(resolved.release);
+      return resolved;
+    };
+    const closeResources = async (): Promise<void> => {
+      if (relayClosed) return;
+      relayClosed = true;
+      if (backupExitRetryTimer) clearTimeout(backupExitRetryTimer);
+      let firstError: unknown;
+      if (relay) {
+        try { await relay.close(); } catch (error) { firstError = error; }
+      }
+      for (const release of releases.reverse()) {
+        try { await release(); } catch (error) { firstError ??= error; }
+      }
+      if (firstError) throw firstError;
+    };
     let backupExitRequested = false;
     let backupExitAttempts = 0;
     let backupExitRetryTimer: NodeJS.Timeout | undefined;
@@ -104,7 +130,7 @@ export class BrowserKernel {
       backupExitAttempts += 1;
       failoverRelay.updateBackupExitStatus('checking');
       // 只有备用真正生效才强制实时探测；启动时的健康缓存不能冒充当前出口证据。
-      void this.resolveProxyExit(profile.backupProxyId, true).then((health) => {
+      void this.resolveProxyExit(profile.backupProxyId, true, profile.backupProxyUpstreamId).then((health) => {
         if (relayClosed) return;
         if (!health?.exitIp) throw new Error('备用出口探测未返回 IP');
         failoverRelay?.updateBackupExit(health.exitIp, health.checkedAt);
@@ -120,63 +146,74 @@ export class BrowserKernel {
         backupExitRetryTimer.unref();
       });
     };
-    if (profile.proxyId) {
-      if (!this.resolveProxy) {
-        throw new ShadowEdgeError('E_PROXY_UNREACHABLE', '环境已配置代理，但内核没有代理解析器，已阻止直连启动');
+    try {
+      if (profile.proxyId) {
+        if (!this.resolveProxy) {
+          throw new ShadowEdgeError('E_PROXY_UNREACHABLE', '环境已配置代理，但内核没有代理解析器，已阻止直连启动');
+        }
+        const upstream = await resolveUpstream(profile.proxyId, profile.proxyUpstreamId);
+        if (!upstream) {
+          throw new ShadowEdgeError('E_PROXY_NOT_FOUND', '主代理无法解析，已阻止直连启动');
+        }
+        const { upstream: firstHop, fallbackUpstream, release: _primaryRelease, ...relayProxy } = upstream;
+        const backup = profile.backupProxyId && profile.proxyFailover?.enabled !== false
+          ? profile.backupProxyId === LOCAL_BACKUP_PROXY_ID
+            ? await (async (): Promise<ResolvedUpstreamProxy> => {
+              const local = this.resolveLocalBackup();
+              if (!profile.backupProxyUpstreamId) return local;
+              const resolvedHop = await resolveUpstream(profile.backupProxyUpstreamId);
+              if (!resolvedHop) throw new ShadowEdgeError('E_PROXY_NOT_FOUND', '备用前置代理无法解析');
+              const { upstream: _ignored, fallbackUpstream: _ignoredFallback, release: _release, ...hop } = resolvedHop;
+              return { ...local, upstream: hop, fallbackUpstream: undefined };
+            })()
+            : await resolveUpstream(profile.backupProxyId, profile.backupProxyUpstreamId)
+          : undefined;
+        if (profile.backupProxyId && profile.proxyFailover?.enabled !== false && !backup) {
+          throw new ShadowEdgeError('E_PROXY_NOT_FOUND', '备用代理无法解析，已阻止直连启动');
+        }
+        if (backup && profile.backupProxyId) {
+          const { upstream: backupFirstHop, fallbackUpstream: backupFallbackUpstream, release: _backupRelease, ...backupProxy } = backup;
+          failoverRelay = await startFailoverRelay(relayProxy, {
+            profileId: profile.id,
+            primaryProxyId: profile.proxyId,
+            backupProxyId: profile.backupProxyId,
+            upstream: firstHop,
+            fallbackUpstream,
+            backup: { proxy: backupProxy, upstream: backupFirstHop, fallbackUpstream: backupFallbackUpstream },
+            enabled: profile.proxyFailover?.enabled ?? true,
+            resourceRoutes: this.resolveProxyResourceRoutes?.(profile.id) ?? [],
+            checkPrimary: this.resolveProxyExit ? async () => {
+              const health = await this.resolveProxyExit!(profile.proxyId!, true, profile.proxyUpstreamId);
+              return health?.reachable === true;
+            } : undefined,
+            onResourceRouteLearned: (route) => this.onProxyResourceRouteLearned?.(route),
+            onStatus: (status) => {
+              this.proxyStatuses.set(profile.id, status);
+              this.emitProxyStatus(status);
+              void updateProxyStatus?.(status).catch(() => undefined);
+              if (status.active === 'backup' || status.active === 'partial-backup') refreshBackupExit();
+            },
+          });
+          relay = failoverRelay;
+        } else {
+          relay = await startRelay(relayProxy, { upstream: firstHop, fallbackUpstream });
+        }
+        proxy = { server: relay.server };
       }
-      const upstream = await this.resolveProxy(profile.proxyId);
-      if (!upstream) {
-        throw new ShadowEdgeError('E_PROXY_NOT_FOUND', '主代理无法解析，已阻止直连启动');
-      }
-      const { upstream: firstHop, fallbackUpstream, ...relayProxy } = upstream;
-      const backup = profile.backupProxyId && profile.proxyFailover?.enabled !== false
-        ? profile.backupProxyId === LOCAL_BACKUP_PROXY_ID
-          ? this.resolveLocalBackup()
-          : await this.resolveProxy(profile.backupProxyId)
-        : undefined;
-      if (profile.backupProxyId && profile.proxyFailover?.enabled !== false && !backup) {
-        throw new ShadowEdgeError('E_PROXY_NOT_FOUND', '备用代理无法解析，已阻止直连启动');
-      }
-      if (backup && profile.backupProxyId) {
-        const { upstream: backupFirstHop, fallbackUpstream: backupFallbackUpstream, ...backupProxy } = backup;
-        failoverRelay = await startFailoverRelay(relayProxy, {
-          profileId: profile.id,
-          primaryProxyId: profile.proxyId,
-          backupProxyId: profile.backupProxyId,
-          upstream: firstHop,
-          fallbackUpstream,
-          backup: { proxy: backupProxy, upstream: backupFirstHop, fallbackUpstream: backupFallbackUpstream },
-          enabled: profile.proxyFailover?.enabled ?? true,
-          onStatus: (status) => {
-            this.proxyStatuses.set(profile.id, status);
-            this.emitProxyStatus(status);
-            void updateProxyStatus?.(status).catch(() => undefined);
-            if (status.active === 'backup' || status.active === 'partial-backup') refreshBackupExit();
-          },
-        });
-        relay = failoverRelay;
-      } else {
-        relay = await startRelay(relayProxy, { upstream: firstHop, fallbackUpstream });
-      }
-      proxy = { server: relay.server };
+
+      // 在首个页面请求前验证内置安全目标，避免每次启动都让真实上传先失败一次。
+      if (failoverRelay) await runConnectionPreflight(profile, failoverRelay);
+    } catch (error) {
+      await closeResources().catch(() => undefined);
+      throw error;
     }
-
-    const closeRelay = async () => {
-      if (!relay || relayClosed) return;
-      relayClosed = true;
-      if (backupExitRetryTimer) clearTimeout(backupExitRetryTimer);
-      await relay.close();
-    };
-
-    // 在首个页面请求前验证内置安全目标，避免每次启动都让真实上传先失败一次。
-    if (failoverRelay) await runConnectionPreflight(profile, failoverRelay);
 
     const driver = this.drivers[0]!;
     let instance: RunningInstance;
     try {
       instance = await driver.launch({ profile, options, proxy });
     } catch (error) {
-      await closeRelay().catch(() => undefined);
+      await closeResources().catch(() => undefined);
       throw error;
     }
 
@@ -193,19 +230,11 @@ export class BrowserKernel {
           (target, generation) => failoverRelay?.reportPrimaryStreamFailure(target, generation),
           () => failoverRelay?.getDecisionGeneration() ?? 0,
         );
-        let updateProxyBanner: ((status: ProfileProxyStatus) => Promise<void>) | undefined;
-        let nativeAvailable = Boolean(instance.updateNativeProxyStatus);
+        let updateProxyTitle: ((status: ProfileProxyStatus) => Promise<void>) | undefined;
         const paintProxyStatus = async (status: ProfileProxyStatus): Promise<void> => {
-          if (nativeAvailable && instance.updateNativeProxyStatus) {
-            try {
-              if (await instance.updateNativeProxyStatus(status)) return;
-            } catch {
-              // 旧内核不支持自定义 Browser 域时，仅提示层回退，网络失败监听仍保持启用。
-            }
-            nativeAvailable = false;
-          }
-          updateProxyBanner ??= await installProxyStatusBanner(context());
-          await updateProxyBanner(status);
+          // 新旧内核统一使用标签页标题，不再调用原生 InfoBar，避免遮挡业务页面。
+          updateProxyTitle ??= await installProxyStatusTitle(context());
+          await updateProxyTitle(status);
         };
         updateProxyStatus = (status) => {
           const task = proxyStatusQueue.then(() => paintProxyStatus(status));
@@ -215,7 +244,7 @@ export class BrowserKernel {
         await updateProxyStatus(failoverStatus);
       } catch (error) {
         await instance.close().catch(() => undefined);
-        await closeRelay().catch(() => undefined);
+        await closeResources().catch(() => undefined);
         throw error;
       }
     }
@@ -227,7 +256,7 @@ export class BrowserKernel {
         await proxyStatusQueue;
         await innerClose();
       } finally {
-        await closeRelay();
+        await closeResources();
       }
     };
 
@@ -240,8 +269,14 @@ export class BrowserKernel {
       this.proxyStatuses.delete(profile.id);
       this.failoverRelays.delete(profile.id);
       void closeNetworkFailover?.().catch(() => undefined);
-      void closeRelay().catch(() => undefined);
-      this.onExit?.(profile.id);
+      void closeResources().catch(() => undefined);
+      this.onExit?.({
+        profileId: profile.id,
+        pid: instance.pid,
+        startedAt: instance.startedAt,
+        kernelUsed: instance.kernelUsed ?? driver.name,
+        reason: 'unexpected',
+      });
     });
 
     return {
@@ -280,7 +315,7 @@ export class BrowserKernel {
     this.proxyStatuses.delete(profileId);
     this.failoverRelays.delete(profileId);
     await instance.close();
-    // 中继由实例的 close 包装统一回收；天然退出则在 onExit 中回收。
+    // 中继与外部节点租约由实例 close 统一回收；自然退出在 onExit 中回收。
     if (captureError) throw captureError;
   }
 
@@ -289,7 +324,7 @@ export class BrowserKernel {
   }
 
 
-  /** 主进程恢复探测只订阅状态，不参与路由决策，当前会话仍由 FailoverRelay 固定。 */
+  /** 主进程可订阅实时状态；临时路由的自动恢复由 FailoverRelay 自己完成。 */
   subscribeProxyStatus(listener: (status: ProfileProxyStatus) => void): () => void {
     this.proxyStatusListeners.add(listener);
     return () => this.proxyStatusListeners.delete(listener);
@@ -318,7 +353,21 @@ export class BrowserKernel {
     return restored;
   }
 
-  /** 原生 InfoBar 的进程内诊断；旧内核或 Shadow DOM 回退返回 undefined。 */
+  upsertProxyResourceRoute(route: ProxyResourceRoute): void {
+    const relay = this.failoverRelays.get(route.profileId);
+    if (!relay) return;
+    relay.upsertResourceRoute(route);
+    this.proxyStatuses.set(route.profileId, relay.getStatus());
+  }
+
+  removeProxyResourceRoute(profileId: Uuid, target: ProxyTunnelTarget): void {
+    const relay = this.failoverRelays.get(profileId);
+    if (!relay) return;
+    relay.removeResourceRoute(target);
+    this.proxyStatuses.set(profileId, relay.getStatus());
+  }
+
+  /** 原生提示接口的进程内诊断；产品提示已统一由标签页标题承载。 */
   async inspectNativeProxyStatus(
     profileId: Uuid,
   ): Promise<{ visibleCount: number; message: string } | undefined> {

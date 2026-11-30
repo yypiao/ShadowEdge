@@ -209,21 +209,21 @@ export function WorkflowEditor({ workflow, persisted, onSaved, onDeleted }: Prop
   };
 
   return (
-    <form onSubmit={(event) => { event.preventDefault(); void save(); }}>
-      <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginBottom: 12 }}>
+    <form className="surface-card workflow-editor" onSubmit={(event) => { event.preventDefault(); void save(); }}>
+      <div className="workflow-editor-header">
         <input
-          aria-label="工作流名称"
+          className="input workflow-name-input" aria-label="工作流名称"
           placeholder="工作流名称"
           value={draft.name}
           onChange={(event) => setDraft({ ...draft, name: event.target.value })}
           style={{ ...inputStyle, flex: 1, fontSize: 14 }}
         />
-        <button type="submit" disabled={busy || !draft.name.trim() || nodes.length === 0}>
+        <button type="submit" className="button primary" disabled={busy || !draft.name.trim() || nodes.length === 0}>
           {busy ? '保存中…' : '保存工作流'}
         </button>
-        {persisted && <button type="button" disabled={busy} onClick={() => void remove()}>删除</button>}
+        {persisted && <button type="button" className="button danger" disabled={busy} onClick={() => void remove()}>删除</button>}
       </div>
-      <div style={{ display: 'flex', gap: 12, marginBottom: 12, fontSize: 11 }}>
+      <div className="workflow-limits">
         <label>最大执行步数
           <input type="number" min={1} max={100000} value={draft.graph.maxSteps ?? 10000}
             onChange={(event) => setDraft({ ...draft, graph: { ...draft.graph, maxSteps: event.target.valueAsNumber } })}
@@ -236,25 +236,26 @@ export function WorkflowEditor({ workflow, persisted, onSaved, onDeleted }: Prop
         </label>
       </div>
 
-      <div style={{ color: '#777', fontSize: 11, marginBottom: 12 }}>
+      <div className="workflow-meta">
         版本 {draft.version} · 支持分支/有限循环 · 变量：{'{{inputs.name}}'}、{'{{outputs.result}}'}、{'{{loop.节点ID.index}}'}
       </div>
 
-      <div style={{ display: 'grid', gap: 8 }}>
+      <div className="workflow-nodes">
         {nodes.map((node, index) => (
           <section
             key={node.id}
             data-node-id={node.id}
             data-node-kind={node.kind}
+            className="workflow-node"
             style={{ border: '1px solid #e5e7eb', borderRadius: 6, padding: 10 }}
           >
-            <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 8 }}>
+            <div className="workflow-node-header">
               <strong style={{ fontSize: 12, flex: 1 }}>{index + 1}. {KIND_LABEL[node.kind as SupportedKind]}</strong>
               <button type="button" aria-label={`上移节点 ${index + 1}`} disabled={hasControl || index === 0} onClick={() => move(index, -1)}>↑</button>
               <button type="button" aria-label={`下移节点 ${index + 1}`} disabled={hasControl || index === nodes.length - 1} onClick={() => move(index, 1)}>↓</button>
               <button type="button" aria-label={`删除节点 ${index + 1}`} disabled={hasControl && nodes.length > 1} onClick={() => replace(nodes.filter((item) => item.id !== node.id))}>×</button>
             </div>
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+            <div className="workflow-node-fields">
               {(node.kind === 'navigate' || node.kind === 'newTab') && (
                 <>
                   <label style={{ gridColumn: '1 / -1', fontSize: 11 }}>页面 URL
@@ -424,12 +425,13 @@ export function WorkflowEditor({ workflow, persisted, onSaved, onDeleted }: Prop
         ))}
       </div>
 
-      <div style={{ display: 'flex', gap: 8, marginTop: 10 }}>
-        <select aria-label="待添加节点类型" value={kind} onChange={(e) => setKind(e.target.value as SupportedKind)} style={inputStyle}>
+      <div className="add-node-bar">
+        <select className="select" aria-label="待添加节点类型" value={kind} onChange={(e) => setKind(e.target.value as SupportedKind)} style={inputStyle}>
           {Object.entries(KIND_LABEL).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
         </select>
         <button
           type="button"
+          className="button primary"
           onClick={() => {
             const node: RpaNode = { id: crypto.randomUUID(), kind, params: defaults(kind) };
             appendNode(node);

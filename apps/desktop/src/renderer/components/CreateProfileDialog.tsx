@@ -1,7 +1,13 @@
 import { useCallback, useEffect, useState } from 'react';
+import { DEFAULT_PROFILE_APPEARANCE } from '@shadowedge/core/profile-appearance';
 import type { FingerprintProfile, PlatformPolicy } from '@shadowedge/core';
+import type { ProfileAppearance } from '@shadowedge/core/profile-appearance';
+import { ProxySelect } from './ProxySelect.js';
+import { UpstreamProxySelect } from './UpstreamProxySelect.js';
+import { useClashVergeNodes } from './useClashVergeNodes.js';
 import { LOCAL_BACKUP_PROXY_ID } from '@shadowedge/core/proxy';
 import { toastError, useStore } from '../store.js';
+import { ProfileAppearanceEditor } from './ProfileAppearanceEditor.js';
 
 const FP_PLATFORMS = [
   { value: 'host', label: '跟随宿主机（推荐）' },
@@ -18,7 +24,9 @@ interface Props {
 
 export function CreateProfileDialog({ onClose, onCreated }: Props) {
   const { proxies, groups } = useStore();
+  const { nodes: clashNodes, loading: clashLoading } = useClashVergeNodes();
   const [name, setName] = useState('');
+  const [appearance, setAppearance] = useState<ProfileAppearance>({ ...DEFAULT_PROFILE_APPEARANCE });
   const [count, setCount] = useState(1);
   const [platformTag, setPlatformTag] = useState<string>('通用');
   const [policies, setPolicies] = useState<PlatformPolicy[]>([]);
@@ -26,7 +34,9 @@ export function CreateProfileDialog({ onClose, onCreated }: Props) {
   const [siteId, setSiteId] = useState('');
   const [fpPlatform, setFpPlatform] = useState<FpPlatform>('host');
   const [proxyId, setProxyId] = useState('');
+  const [proxyUpstreamId, setProxyUpstreamId] = useState('');
   const [backupProxyId, setBackupProxyId] = useState('');
+  const [backupProxyUpstreamId, setBackupProxyUpstreamId] = useState('');
   const [autoFailover, setAutoFailover] = useState(true);
   const [groupId, setGroupId] = useState('');
   const [startupUrls, setStartupUrls] = useState('');
@@ -50,6 +60,7 @@ export function CreateProfileDialog({ onClose, onCreated }: Props) {
     window.shadowedge.api['fingerprint:preview']({
         seed,
         proxyId: proxyId || undefined,
+        proxyUpstreamId: proxyUpstreamId || undefined,
         platform: fpPlatform,
         overrides: selectedSite && !proxyId
           ? { languages: [...selectedSite.languages], timezone: selectedSite.timezone }
@@ -58,7 +69,7 @@ export function CreateProfileDialog({ onClose, onCreated }: Props) {
       .then((fp) => { if (!cancelled) setPreview(fp); })
       .catch(toastError);
     return () => { cancelled = true; };
-  }, [seed, proxyId, fpPlatform, selectedSite?.id]);
+  }, [seed, proxyId, proxyUpstreamId, fpPlatform, selectedSite?.id]);
 
   const submit = useCallback(async () => {
     if (!name.trim()) {
@@ -72,10 +83,13 @@ export function CreateProfileDialog({ onClose, onCreated }: Props) {
     setSubmitting(true);
     try {
       const base = {
+        appearance,
         platformTag: platformTag === '通用' ? undefined : platformTag,
         platformSiteId: selectedSite?.id,
         proxyId: proxyId || undefined,
+        proxyUpstreamId: proxyUpstreamId || undefined,
         backupProxyId: backupProxyId || undefined,
+        backupProxyUpstreamId: backupProxyUpstreamId || undefined,
         proxyFailover: { enabled: autoFailover },
         groupId: groupId || undefined,
         startupUrls: startupUrls.split('\n').map((url) => url.trim()).filter(Boolean),
@@ -122,7 +136,7 @@ export function CreateProfileDialog({ onClose, onCreated }: Props) {
       toastError(error);
       setSubmitting(false);
     }
-  }, [name, count, platformTag, fpPlatform, proxyId, backupProxyId, autoFailover, groupId, startupUrls, notes, seed, selectedSite, onCreated]);
+  }, [name, appearance, count, platformTag, fpPlatform, proxyId, backupProxyId, backupProxyUpstreamId, proxyUpstreamId, autoFailover, groupId, startupUrls, notes, seed, selectedSite, onCreated]);
 
   const input: React.CSSProperties = {
     width: '100%', padding: '8px 10px', borderRadius: 6, border: '1px solid #d1d5db', fontSize: 13, boxSizing: 'border-box',
@@ -130,11 +144,11 @@ export function CreateProfileDialog({ onClose, onCreated }: Props) {
   const label: React.CSSProperties = { display: 'block', fontSize: 12, color: '#555', marginBottom: 4, marginTop: 12 };
 
   return (
-    <div
+    <div className="dialog-backdrop"
       style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.4)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 100 }}
       onClick={onClose}
     >
-      <div
+      <div className="dialog-panel" role="dialog" aria-modal="true" aria-label="新建环境"
         style={{ width: 560, maxHeight: '85vh', overflow: 'auto', background: '#fff', borderRadius: 12, padding: 24 }}
         onClick={(e) => e.stopPropagation()}
       >
@@ -197,6 +211,8 @@ export function CreateProfileDialog({ onClose, onCreated }: Props) {
           {groups.map((group) => <option key={group.id} value={group.id}>{group.name}</option>)}
         </select>
 
+        <ProfileAppearanceEditor value={appearance} fallbackName={name.trim()} onChange={setAppearance} />
+
         <span style={label}>启动页面（每行一个 HTTP(S) URL）</span>
         <textarea aria-label="启动页面" style={{ ...input, minHeight: 64, resize: 'vertical' }} value={startupUrls} onChange={(e) => setStartupUrls(e.target.value)} placeholder="https://example.com/dashboard" />
 
@@ -209,38 +225,63 @@ export function CreateProfileDialog({ onClose, onCreated }: Props) {
         </select>
 
         <span style={label}>主代理（可选）</span>
-        <select aria-label="主代理" style={input} value={proxyId} onChange={(e) => {
-          setProxyId(e.target.value);
-          if (!e.target.value) setBackupProxyId('');
-        }}>
-          <option value="">不使用代理（直连）</option>
-          {proxies.map((proxy) => (
-            <option key={proxy.id} value={proxy.id}>
-              {proxy.label} · {proxy.protocol}://{proxy.host}:{proxy.port}
-            </option>
-          ))}
-        </select>
+        <ProxySelect
+          ariaLabel="主代理"
+          style={input}
+          value={proxyId}
+          proxies={proxies}
+          clashNodes={clashNodes}
+          clashLoading={clashLoading}
+          onChange={(id) => {
+            setProxyId(id);
+            if (id === proxyUpstreamId) setProxyUpstreamId('');
+            if (id && id === backupProxyId) {
+              setBackupProxyId('');
+              setBackupProxyUpstreamId('');
+            }
+            if (!id) {
+              setProxyUpstreamId('');
+              setBackupProxyId('');
+              setBackupProxyUpstreamId('');
+            }
+          }}
+        />
         {proxyId && (
           <div style={{ fontSize: 11, color: '#1976d2', marginTop: 4 }}>
             已选择代理：指纹的时区 / 语言 / 地理坐标将自动跟随出口（预览加载约需数秒）
           </div>
         )}
+        {proxyId && <>
+          <span style={label}>主代理前置（可选）</span>
+          <UpstreamProxySelect ariaLabel="主代理前置" style={input} value={proxyUpstreamId} exitId={proxyId} proxies={proxies} clashNodes={clashNodes} clashLoading={clashLoading} onChange={setProxyUpstreamId} />
+        </>}
 
         <span style={label}>备用代理（主代理无法连接时自动使用）</span>
-        <select aria-label="备用代理" style={input} value={backupProxyId} onChange={(e) => setBackupProxyId(e.target.value)}>
-          <option value="">不配置备用代理</option>
-          <option value={LOCAL_BACKUP_PROXY_ID}>本地代理（系统自动发现）</option>
-          {proxies.filter((proxy) => proxy.id !== proxyId).map((proxy) => (
-            <option key={proxy.id} value={proxy.id}>{proxy.label} · {proxy.host}:{proxy.port}</option>
-          ))}
-        </select>
+        <ProxySelect
+          ariaLabel="备用代理"
+          style={input}
+          value={backupProxyId}
+          proxies={proxies}
+          clashNodes={clashNodes}
+          clashLoading={clashLoading}
+          onChange={(id) => {
+            setBackupProxyId(id);
+            if (!id || id === backupProxyUpstreamId) setBackupProxyUpstreamId('');
+          }}
+          directLabel="不配置备用代理"
+          excludeId={proxyId}
+        />
+        {backupProxyId && <>
+          <span style={label}>备用代理前置（可选）</span>
+          <UpstreamProxySelect ariaLabel="备用代理前置" style={input} value={backupProxyUpstreamId} exitId={backupProxyId} proxies={proxies} clashNodes={clashNodes} clashLoading={clashLoading} onChange={setBackupProxyUpstreamId} />
+        </>}
         {backupProxyId && (
           <label style={{ display: 'block', marginTop: 8, fontSize: 12, color: '#475569' }}>
             <input type="checkbox" checked={autoFailover} onChange={(e) => setAutoFailover(e.target.checked)} /> 自动故障切换
             <div style={{ marginTop: 5, color: '#1976d2' }}>
               {backupProxyId === LOCAL_BACKUP_PROXY_ID
                 ? '主代理失败时经本机代理访问，不会直连，无需填写地址。'
-                : '优先直连备用代理，直连失败时自动尝试本地代理，无需额外配置。'}
+                : '备用代理不可用时不会静默直连；Clash 节点使用独立线路，不修改 Clash Verge 全局节点。'}
             </div>
           </label>
         )}
@@ -272,12 +313,13 @@ export function CreateProfileDialog({ onClose, onCreated }: Props) {
           </div>
         )}
 
-        <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 20 }}>
+        <div className="dialog-actions" style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 20 }}>
           <button type="button" onClick={onClose} style={{ padding: '8px 16px', borderRadius: 6, border: '1px solid #d1d5db', background: '#fff', cursor: 'pointer' }}>
             取消
           </button>
           <button
             type="button"
+            className="primary"
             onClick={() => void submit()}
             disabled={submitting}
             style={{ padding: '8px 16px', borderRadius: 6, border: 'none', background: '#1976d2', color: '#fff', cursor: 'pointer', opacity: submitting ? 0.6 : 1 }}

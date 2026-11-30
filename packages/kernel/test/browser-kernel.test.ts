@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'vitest';
-import { LOCAL_BACKUP_PROXY_ID, type BrowserProfile, type ProfileProxyStatus } from '@shadowedge/core';
+import { describe, expect, it, vi } from 'vitest';
+import { LOCAL_BACKUP_PROXY_ID, type BrowserProcessExit, type BrowserProfile, type ProfileProxyStatus } from '@shadowedge/core';
 import { generateFingerprint } from '@shadowedge/fingerprint';
 import type { Page } from 'patchright';
 import { BrowserKernel } from '../src/index.js';
@@ -71,7 +71,7 @@ describe('BrowserKernel 生命周期', () => {
     let localResolutions = 0;
     const kernel = new BrowserKernel({
       drivers: [driver],
-      resolveProxy: async (proxyId) => {
+      resolveProxy: async (_profileId, proxyId) => {
         credentialLookups.push(proxyId);
         return { protocol: 'http', host: '127.0.0.1', port: 1 };
       },
@@ -93,10 +93,40 @@ describe('BrowserKernel 生命周期', () => {
     await kernel.close(profile.id);
   });
 
-  it('浏览器自行退出会清理运行记录并通知上层', async () => {
+  it('内置本地备用可使用环境指定的独立前置', async () => {
+    const driver = makeDriver('local-backup-upstream').driver;
+    const credentialLookups: Array<{ proxyId: string; upstreamId?: string }> = [];
+    let localResolutions = 0;
+    const kernel = new BrowserKernel({
+      drivers: [driver],
+      resolveProxy: async (_profileId, proxyId, upstreamId) => {
+        credentialLookups.push({ proxyId, ...(upstreamId ? { upstreamId } : {}) });
+        return { protocol: 'http', host: '127.0.0.1', port: 1 };
+      },
+      resolveLocalBackup: () => {
+        localResolutions += 1;
+        return { protocol: 'http', host: '127.0.0.1', port: 2 };
+      },
+    });
+    const profile: BrowserProfile = {
+      ...makeProfile('local-backup-upstream'),
+      proxyId: 'primary', proxyUpstreamId: 'primary-upstream',
+      backupProxyId: LOCAL_BACKUP_PROXY_ID, backupProxyUpstreamId: 'backup-upstream',
+      proxyFailover: { enabled: true },
+    };
+    await kernel.launch(profile, { profileId: profile.id });
+    expect(credentialLookups).toEqual([
+      { proxyId: 'primary', upstreamId: 'primary-upstream' },
+      { proxyId: 'backup-upstream' },
+    ]);
+    expect(localResolutions).toBe(1);
+    await kernel.close(profile.id);
+  });
+
+  it('浏览器自行退出会清理运行记录并上报诊断信息', async () => {
     const { driver, emitExit } = makeDriver();
-    const exited: string[] = [];
-    const kernel = new BrowserKernel({ drivers: [driver], onExit: (id) => exited.push(id) });
+    const exited: BrowserProcessExit[] = [];
+    const kernel = new BrowserKernel({ drivers: [driver], onExit: (exit) => exited.push(exit) });
     const profile = makeProfile();
     const result = await kernel.launch(profile, { profileId: profile.id });
     expect(result.pid).toBe(321);
@@ -104,17 +134,23 @@ describe('BrowserKernel 生命周期', () => {
 
     emitExit();
     expect(await kernel.listRunning()).toEqual([]);
-    expect(exited).toEqual([profile.id]);
+    expect(exited).toEqual([{
+      profileId: profile.id,
+      pid: 321,
+      startedAt: result.startedAt,
+      kernelUsed: 'test-driver',
+      reason: 'unexpected',
+    }]);
 
     await kernel.close(profile.id);
-    expect(exited).toEqual([profile.id]);
+    expect(exited).toHaveLength(1);
   });
 
   it('显式关闭幂等且不会误报异常退出', async () => {
     const state = makeDriver();
     const { driver, emitExit } = state;
     const exited: string[] = [];
-    const kernel = new BrowserKernel({ drivers: [driver], onExit: (id) => exited.push(id) });
+    const kernel = new BrowserKernel({ drivers: [driver], onExit: (exit) => exited.push(exit.profileId) });
     const profile = makeProfile();
     await kernel.launch(profile, { profileId: profile.id });
 
@@ -173,6 +209,59 @@ describe('BrowserKernel 生命周期', () => {
       'launch failed',
     );
     expect(await kernel.listRunning()).toEqual([]);
+  });
+
+  it('驱动启动失败会释放主备外部节点租约', async () => {
+    const released: string[] = [];
+    const driver: KernelDriver = {
+      name: 'broken-driver', launch: async () => { throw new Error('launch failed'); },
+    };
+    const kernel = new BrowserKernel({
+      drivers: [driver],
+      resolveProxy: async (_profileId, proxyId) => ({
+        protocol: 'http', host: '127.0.0.1', port: 1,
+        release: async () => { released.push(proxyId); },
+      }),
+    });
+    const profile = {
+      ...makeProfile('failed-lease'), proxyId: 'primary', backupProxyId: 'backup',
+      proxyFailover: { enabled: true },
+    };
+    await expect(kernel.launch(profile, { profileId: profile.id })).rejects.toThrow('launch failed');
+    expect(released).toEqual(['backup', 'primary']);
+    expect(await kernel.listRunning()).toEqual([]);
+  });
+
+  it('显式关闭与自然退出均只释放一次外部节点租约', async () => {
+    let releases = 0;
+    const state = makeDriver('lease-close');
+    const kernel = new BrowserKernel({
+      drivers: [state.driver],
+      resolveProxy: async () => ({
+        protocol: 'http', host: '127.0.0.1', port: 1,
+        release: async () => { releases += 1; },
+      }),
+    });
+    const profile = { ...makeProfile('lease-close'), proxyId: 'primary' };
+    await kernel.launch(profile, { profileId: profile.id });
+    await kernel.close(profile.id);
+    state.emitExit();
+    await kernel.close(profile.id);
+    expect(releases).toBe(1);
+
+    const natural = makeDriver('lease-exit');
+    const naturalKernel = new BrowserKernel({
+      drivers: [natural.driver],
+      resolveProxy: async () => ({
+        protocol: 'http', host: '127.0.0.1', port: 1,
+        release: async () => { releases += 1; },
+      }),
+    });
+    const exiting = { ...makeProfile('lease-exit'), proxyId: 'primary' };
+    await naturalKernel.launch(exiting, { profileId: exiting.id });
+    natural.emitExit();
+    await naturalKernel.close(exiting.id);
+    await vi.waitFor(() => expect(releases).toBe(2));
   });
 
   it('启动中拒绝重复启动，停止会等待启动收口后关闭实例', async () => {

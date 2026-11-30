@@ -38,8 +38,8 @@ export function ProfileBackupDialog({ mode, profileId, onClose, onImported }: Pr
   };
 
   return (
-    <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.4)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 100 }} onClick={onClose}>
-      <form onSubmit={(event) => { event.preventDefault(); void submit(); }} onClick={(event) => event.stopPropagation()} style={{ width: 440, padding: 24, borderRadius: 12, background: '#fff' }}>
+    <div className="dialog-backdrop" style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.4)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 100 }} onClick={onClose}>
+      <form className="dialog-panel" role="dialog" aria-modal="true" onSubmit={(event) => { event.preventDefault(); void submit(); }} onClick={(event) => event.stopPropagation()} style={{ width: 440, padding: 24, borderRadius: 12, background: '#fff' }}>
         <h3 style={{ marginTop: 0 }}>{exporting ? '导出加密环境备份' : '导入环境备份'}</h3>
         <p style={{ color: '#666', fontSize: 12, lineHeight: 1.6 }}>
           {exporting
@@ -54,7 +54,7 @@ export function ProfileBackupDialog({ mode, profileId, onClose, onImported }: Pr
         <label style={{ display: 'block', fontSize: 12 }}>备份口令（至少 12 个字符）
           <input aria-label="备份口令" type="password" required minLength={12} autoComplete="new-password" value={passphrase} onChange={(event) => setPassphrase(event.target.value)} style={{ width: '100%', marginTop: 5, padding: 8, boxSizing: 'border-box' }} />
         </label>
-        <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 20 }}>
+        <div className="dialog-actions" style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 20 }}>
           <button type="button" disabled={busy} onClick={onClose}>取消</button>
           <button type="submit" disabled={busy || passphrase.length < 12}>
             {busy ? '处理中…' : exporting ? '选择保存位置' : '选择备份文件'}

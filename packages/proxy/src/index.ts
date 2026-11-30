@@ -13,6 +13,8 @@ export type { UpstreamHop } from './tunnel.js';
 export { startRelay } from './relay.js';
 export { startFailoverRelay } from './failover-relay.js';
 export type { FailoverRelayHandle, FailoverRelayOptions } from './failover-relay.js';
+export { normalizeProxyHost, normalizeProxyTarget } from './resource-routes.js';
+export type { NormalizedProxyTarget } from './resource-routes.js';
 export type { RelayHandle, RelayProxy, RelayOptions } from './relay.js';
 
 /** 代理池管理器：组合、健康检查、出口一致性与偏好路由。 */
@@ -81,3 +83,6 @@ function parseCsvFormat(line: string): ReturnType<typeof parseLineFormat> {
   }
   return { protocol: protocol as ProxyProtocol, host: host!, port };
 }
+
+export { MihomoRouteManager, clashVergeCredential, listClashVergeNodes, defaultClashVergeConfigPath, defaultMihomoBinaryPath } from './mihomo.js';
+export type { LocalProxyEndpoint, MihomoRouteLease } from './mihomo.js';

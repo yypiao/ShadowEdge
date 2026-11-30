@@ -4,6 +4,7 @@ import { allRows, getRow, type ShadowEdgeDb } from './db.js';
 
 interface ProxyRow {
   id: string;
+  workspace_id: string | null;
   org_id: string;
   label: string;
   protocol: string;
@@ -15,6 +16,8 @@ interface ProxyRow {
   secret_iv: string | null;
   sticky_session: string | null;
   upstream_id: string | null;
+  provider: string | null;
+  external_ref: string | null;
   tags: string;
 }
 
@@ -24,6 +27,7 @@ export const VAULT_SECRET_REF = 'vault:proxy-secret';
 function rowToCredential(row: ProxyRow): ProxyCredential {
   return {
     id: row.id,
+    workspaceId: row.workspace_id ?? undefined,
     orgId: row.org_id,
     label: row.label,
     protocol: row.protocol as ProxyCredential['protocol'],
@@ -33,6 +37,8 @@ function rowToCredential(row: ProxyRow): ProxyCredential {
     secretRef: row.secret_ciphertext ? VAULT_SECRET_REF : undefined,
     stickySession: row.sticky_session ? (JSON.parse(row.sticky_session) as ProxyCredential['stickySession']) : undefined,
     upstreamId: row.upstream_id ?? undefined,
+    provider: row.provider === 'clash-verge' || row.provider === 'manual' ? row.provider : undefined,
+    externalRef: row.external_ref ?? undefined,
     tags: JSON.parse(row.tags) as string[],
   };
 }
@@ -58,6 +64,7 @@ export class ProxyRepository {
   }
 
   upsert(credential: ProxyCredential & { password?: string }): ProxyCredential {
+    const workspaceId = credential.workspaceId ?? this.get(credential.id)?.workspaceId ?? getRow<{ value: string }>(this.handle.db, "SELECT value FROM meta WHERE key='local_workspace_id'")?.value;
     let sealed: { ciphertext: string; wrappedKey: string; iv: string } | null = null;
     if (credential.password !== undefined) {
       // 编辑器会显式回显密码；此时空字符串代表用户主动清除，而不是“未提供”。
@@ -84,18 +91,20 @@ export class ProxyRepository {
 
     this.handle.db
       .prepare(
-        `INSERT INTO proxies (id, org_id, label, protocol, host, port, username,
-           secret_ciphertext, secret_wrapped_key, secret_iv, sticky_session, upstream_id, tags)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `INSERT INTO proxies (id, workspace_id, org_id, label, protocol, host, port, username,
+           secret_ciphertext, secret_wrapped_key, secret_iv, sticky_session, upstream_id, provider, external_ref, tags)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(id) DO UPDATE SET
-           org_id=excluded.org_id, label=excluded.label, protocol=excluded.protocol, host=excluded.host,
+           workspace_id=excluded.workspace_id, org_id=excluded.org_id, label=excluded.label, protocol=excluded.protocol, host=excluded.host,
            port=excluded.port, username=excluded.username,
            secret_ciphertext=excluded.secret_ciphertext, secret_wrapped_key=excluded.secret_wrapped_key,
            secret_iv=excluded.secret_iv, sticky_session=excluded.sticky_session,
-           upstream_id=excluded.upstream_id, tags=excluded.tags`,
+           upstream_id=excluded.upstream_id, provider=excluded.provider, external_ref=excluded.external_ref,
+           tags=excluded.tags`,
       )
       .run(
         credential.id,
+        workspaceId ?? null,
         credential.orgId,
         credential.label,
         credential.protocol,
@@ -107,11 +116,13 @@ export class ProxyRepository {
         sealed?.iv ?? null,
         credential.stickySession ? JSON.stringify(credential.stickySession) : null,
         credential.upstreamId ?? null,
+        credential.provider ?? null,
+        credential.externalRef ?? null,
         JSON.stringify(credential.tags),
       );
 
     const { password: _omitted, ...rest } = credential;
-    return { ...rest, secretRef: sealed ? VAULT_SECRET_REF : undefined };
+    return { ...rest, workspaceId, secretRef: sealed ? VAULT_SECRET_REF : undefined };
   }
 
   /** 解封代理密码；不得进入列表、日志或事件，单条编辑 IPC 可按需读取。 */

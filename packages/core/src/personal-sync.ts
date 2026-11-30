@@ -1,0 +1,89 @@
+import type { ConfigurationBinding, LocalConfigurationBindingView } from './identity.js';
+import type {
+  AccountCredential, BrowserProfile, IsoDateTime, ProfileGroup, ProxyCredential,
+  ProxyResourceRoute, RpaSchedule, RpaWorkflow, Uuid,
+} from './types.js';
+
+export type SyncResourceType =
+  | 'profile' | 'proxy' | 'profile-group' | 'account-credential'
+  | 'rpa-workflow' | 'rpa-schedule' | 'proxy-resource-route';
+
+export interface SyncCipherEnvelope {
+  ciphertext: string;
+  wrappedKey: string;
+  iv: string;
+  payloadHash: string;
+  keyVersion: number;
+  schemaVersion: number;
+}
+
+/** 服务端只能看到资源标识、版本与密文，正文始终由桌面主进程解封。 */
+export interface SyncObject {
+  workspaceId: Uuid;
+  resourceType: SyncResourceType;
+  resourceId: Uuid;
+  revision: number;
+  changeSeq?: number;
+  deleted: boolean;
+  envelope: SyncCipherEnvelope;
+}
+
+export interface SyncObjectInput extends SyncObject {
+  /** 服务端用于比较期望基线，不能与云端 latestChangeSeq 脱节。 */
+  baseChangeSeq: number;
+}
+
+export type SyncKeyStatus = 'ready' | 'recovery-required' | 'not-initialized';
+export type SyncConnectionStatus = 'local-only' | 'offline' | 'ready' | 'conflict' | 'error';
+
+export interface PersonalSyncStatus {
+  localWorkspaceId: Uuid;
+  connection: SyncConnectionStatus;
+  binding?: ConfigurationBinding;
+  bindingView?: LocalConfigurationBindingView;
+  keyStatus: SyncKeyStatus;
+  latestChangeSeq: number;
+  pendingResources: number;
+  conflictCount: number;
+  recoveryKeyAvailable: boolean;
+  lastSyncedAt?: IsoDateTime;
+  lastError?: string;
+}
+
+export interface SyncNowResult {
+  connection: SyncConnectionStatus;
+  pushed: number;
+  pulled: number;
+  conflicts: number;
+  latestChangeSeq: number;
+  syncedAt: IsoDateTime;
+}
+
+export interface SyncRecoveryKeyResult {
+  recoveryKey: string;
+  /** 恢复密钥只用于包裹 WorkspaceKey，不是登录密码。 */
+  warning: string;
+}
+
+export interface SyncRestoreInput {
+  recoveryKey?: string;
+  /** 本地与云端均有不同配置时必须显式确认；云端为空时服务端也拒绝调用。 */
+  replaceLocal: boolean;
+}
+
+export interface SyncRestoreResult {
+  restored: number;
+  latestChangeSeq: number;
+  restoredAt: IsoDateTime;
+}
+
+
+/** 第一层 WorkspaceKey 密文内部的资源正文；敏感字段只在主进程内存短暂出现。 */
+export type ConfigurationResourcePayload =
+  | { resourceType: 'profile'; resourceId: Uuid; value: BrowserProfile }
+  | { resourceType: 'proxy'; resourceId: Uuid; value: { credential: ProxyCredential; password?: string } }
+  | { resourceType: 'profile-group'; resourceId: Uuid; value: ProfileGroup }
+  | { resourceType: 'account-credential'; resourceId: Uuid; value: { credential: AccountCredential; password: string } }
+  | { resourceType: 'rpa-workflow'; resourceId: Uuid; value: RpaWorkflow }
+  | { resourceType: 'rpa-schedule'; resourceId: Uuid; value: { schedule: RpaSchedule; inputs?: Record<string, unknown> } }
+  | { resourceType: 'proxy-resource-route'; resourceId: Uuid; value: ProxyResourceRoute };

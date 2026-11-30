@@ -106,7 +106,7 @@ try {
 
   const firstPage = first.context.pages()[0] ?? await first.context.newPage();
   await firstPage.goto('data:text/html,<title>T53 A</title><h1>Native InfoBar A</h1>');
-  await capture(first.instance, 'a-checking', ['备用 IP 确认中']);
+  await capture(first.instance, 'a-checking', ['备用代理'], ['备用 IP', '主备代理均不可用']);
   check('no-shadow-dom-banner', await firstPage.locator('[data-shadowedge-proxy-status]').count() === 0);
 
   check('backup-retry-shown', await first.update(status(first.instance.profileId, 'backup', 'retry-scheduled')));
@@ -116,15 +116,15 @@ try {
     document.querySelector('[data-shadowedge-proxy-status]')?.remove();
     document.body.insertAdjacentHTML('beforeend', '<div id="page-attempt">page cannot alter browser UI</div>');
   });
-  await capture(first.instance, 'a-new-tab-retry', ['后台重试中']);
+  await capture(first.instance, 'a-new-tab-retry', ['备用代理'], ['备用 IP', '后台重试中']);
   check('new-tab-has-no-content-banner', await newTabPage.locator('[data-shadowedge-proxy-status]').count() === 0);
 
   check('backup-verified-shown', await first.update(status(
     first.instance.profileId, 'partial-backup', 'verified', '198.51.100.10',
   )));
-  await capture(first.instance, 'a-verified-ipv4', ['198.51.100.10']);
+  await capture(first.instance, 'a-verified-ipv4', ['部分备用'], ['备用 IP', '198.51.100.10']);
   check('ipv6-accepted', await first.update(status(
-    first.instance.profileId, 'backup', 'verified', '2001:db8::10',
+    first.instance.profileId, 'partial-backup', 'verified', '2001:db8::10',
   )));
 
   second = await launch('t53-native-b');
@@ -133,8 +133,8 @@ try {
   )));
   const secondPage = second.context.pages()[0] ?? await second.context.newPage();
   await secondPage.goto('data:text/html,<title>T53 B</title><h1>Native InfoBar B</h1>');
-  await capture(second.instance, 'b-verified-independent', ['198.51.100.20']);
-  await capture(first.instance, 'a-after-b-update', ['2001:db8::10'], ['198.51.100.20']);
+  await capture(second.instance, 'b-verified-independent', ['备用代理'], ['备用 IP', '198.51.100.20']);
+  await capture(first.instance, 'a-after-b-update', ['部分备用'], ['备用 IP', '2001:db8::10', '198.51.100.20']);
   check('instance-a-dom-unaffected', await firstPage.locator('#page-attempt').count() === 0
     && await secondPage.locator('[data-shadowedge-proxy-status]').count() === 0);
 
@@ -142,7 +142,7 @@ try {
   await firstPage.bringToFront();
   await capture(first.instance, 'a-primary-hidden', [], ['主代理不可用', '部分资源使用备用代理', '2001:db8::10']);
   check('failed-shown', await second.update(status(second.instance.profileId, 'unavailable')));
-  await capture(second.instance, 'b-failed', ['主备代理均无法连接']);
+  await capture(second.instance, 'b-failed', ['主备代理均不可用'], ['备用 IP']);
 
   const firstPid = first.instance.pid;
   await first.instance.close();
@@ -155,7 +155,7 @@ try {
   )));
 
   const report = {
-    startedAt, finishedAt: new Date().toISOString(), adapterVersion: '2026-11-11.1',
+    startedAt, finishedAt: new Date().toISOString(), adapterVersion: '2026-11-17.2',
     executablePath, checks, nativeStates: checks.filter((item) => item.id.startsWith('capture-')).map((item) => item.details),
   };
   const temporary = `${outputPath}.tmp`;

@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react';
 import { LOCAL_AUDIT_TARGET_TYPES } from '@shadowedge/core/audit';
 import type { LocalAuditEvent, LocalAuditTargetType } from '@shadowedge/core/audit';
+import { Icon } from '../components/Icon.js';
+import { PageHeader } from '../components/PageHeader.js';
 import { toastError, useStore } from '../store.js';
 
 const PAGE_SIZE = 50;
@@ -21,12 +23,15 @@ const ACTION_LABELS: Record<string, string> = {
   'profile:launch': '启动环境',
   'profile:launch-failed': '环境启动失败',
   'profile:startup-url-failed': '启动页面加载失败',
-  'profile:exit': '环境进程退出',
+  'profile:exit': '环境自行退出',
   'profile:close': '关闭环境',
   'profile:export': '导出环境',
   'profile:import': '导入环境',
   'profile:switch-site': '切换平台站点',
   'profile:restorePrimaryProxy': '切回主代理',
+  'profile:upsertProxyResourceRoute': '保存固定资源路由',
+  'profile:learnProxyResourceRoute': '自动学习固定资源路由',
+  'profile:deleteProxyResourceRoute': '删除固定资源路由',
   'profile:kernel-upgrade-prepare': '准备内核升级',
   'profile:kernel-upgrade-commit': '确认内核升级',
   'profile-group:save': '保存环境分组',
@@ -98,93 +103,42 @@ export function AuditPage() {
   };
 
   return (
-    <section style={{ maxWidth: 1180 }}>
-      <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: 8 }}>
-        <h2 style={{ margin: 0, flex: 1 }}>操作日志</h2>
-        <select
-          aria-label="日志资源类型"
-          value={targetType}
-          onChange={(event) => {
-            setTargetType(event.target.value as LocalAuditTargetType | '');
-            setCursors([]);
-          }}
-          style={{ padding: 8 }}
-        >
-          <option value="">全部资源</option>
-          {LOCAL_AUDIT_TARGET_TYPES.map((type) => (
-            <option key={type} value={type}>
-              {TARGET_LABELS[type]}
-            </option>
-          ))}
-        </select>
-        <button type="button" onClick={() => setReload((value) => value + 1)} disabled={loading}>
-          {loading ? '读取中…' : '刷新'}
-        </button>
-      </div>
-      <p style={{ color: '#666', fontSize: 13 }}>
-        仅展示本机操作记录；详情已脱敏，不包含密码、Cookie、令牌或 URL
-        查询参数。日志只读，不能在此修改或删除。
-      </p>
-      <div style={{ border: '1px solid #e5e7eb', borderRadius: 8, overflow: 'hidden' }}>
-        <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 13 }}>
-          <thead style={{ background: '#f9fafb' }}>
-            <tr>
-              <th style={{ textAlign: 'left', padding: 10 }}>时间</th>
-              <th style={{ textAlign: 'left', padding: 10 }}>操作</th>
-              <th style={{ textAlign: 'left', padding: 10 }}>资源</th>
-              <th style={{ textAlign: 'left', padding: 10 }}>对象</th>
-              <th style={{ textAlign: 'left', padding: 10 }}>详情</th>
-            </tr>
-          </thead>
+    <div className="content-container">
+      <PageHeader eyebrow="SECURITY AUDIT" title="操作日志"
+        description="追踪本机关键操作与资源变更，所有详情均已脱敏，日志只读且不可修改。"
+        actions={<>
+          <select className="select toolbar-select" aria-label="日志资源类型" value={targetType} onChange={(event) => { setTargetType(event.target.value as LocalAuditTargetType | ''); setCursors([]); }}>
+            <option value="">全部资源</option>
+            {LOCAL_AUDIT_TARGET_TYPES.map((type) => <option key={type} value={type}>{TARGET_LABELS[type]}</option>)}
+          </select>
+          <button type="button" className="button" onClick={() => setReload((value) => value + 1)} disabled={loading}><Icon name="activity" size={14} />{loading ? '读取中…' : '刷新'}</button>
+        </>} />
+
+      <div className="security-banner"><Icon name="shield" size={16} /><span>不包含密码、Cookie、令牌或 URL 查询参数，仅用于本地安全审计。</span><span className="audit-count">{events.length} 条记录</span></div>
+
+      <section className="surface-card table-card">
+        <div className="table-scroll"><table className="data-table">
+          <thead><tr><th>时间</th><th>操作</th><th>资源</th><th>对象</th><th>详情</th></tr></thead>
           <tbody>
             {events.map((event) => (
-              <tr key={event.seq} style={{ borderTop: '1px solid #eef0f2', verticalAlign: 'top' }}>
-                <td style={{ padding: 10, whiteSpace: 'nowrap' }}>{formatTime(event.at)}</td>
-                <td style={{ padding: 10 }}>
-                  <div>{ACTION_LABELS[event.action] ?? event.action}</div>
-                  <small style={{ color: '#888' }}>{event.action}</small>
-                </td>
-                <td style={{ padding: 10 }}>{TARGET_LABELS[event.targetType]}</td>
-                <td style={{ padding: 10, maxWidth: 210, overflowWrap: 'anywhere' }}>
-                  {targetName(event)}
-                </td>
-                <td style={{ padding: 10, maxWidth: 360, overflowWrap: 'anywhere', color: '#555' }}>
-                  {event.detail ? JSON.stringify(event.detail) : '—'}
-                </td>
+              <tr key={event.seq}>
+                <td className="time-cell">{formatTime(event.at)}</td>
+                <td><div className="action-cell"><span className="action-icon"><Icon name="activity" size={13} /></span><div><strong>{ACTION_LABELS[event.action] ?? event.action}</strong><small>{event.action}</small></div></div></td>
+                <td><span className="type-badge">{TARGET_LABELS[event.targetType]}</span></td>
+                <td className="target-cell">{targetName(event)}</td>
+                <td className="detail-cell">{event.detail ? JSON.stringify(event.detail) : '—'}</td>
               </tr>
             ))}
-            {!loading && events.length === 0 && (
-              <tr>
-                <td colSpan={5} style={{ padding: 32, textAlign: 'center', color: '#888' }}>
-                  暂无匹配的操作记录
-                </td>
-              </tr>
-            )}
+            {loading && events.length === 0 && <tr><td colSpan={5}><div className="table-empty"><span className="loading-spinner" /><p>正在读取操作记录…</p></div></td></tr>}
+            {!loading && events.length === 0 && <tr><td colSpan={5}><div className="table-empty"><Icon name="scroll" size={26} /><p>暂无匹配的操作记录</p></div></td></tr>}
           </tbody>
-        </table>
-      </div>
-      <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 12 }}>
-        <button
-          type="button"
-          disabled={cursors.length === 0 || loading}
-          onClick={() => setCursors((items) => items.slice(0, -1))}
-        >
-          上一页
-        </button>
-        <span style={{ alignSelf: 'center', color: '#666', fontSize: 13 }}>
-          第 {cursors.length + 1} 页
-        </span>
-        <button
-          type="button"
-          disabled={events.length < PAGE_SIZE || loading}
-          onClick={() => {
-            const last = events[events.length - 1];
-            if (last) setCursors((items) => [...items, last.seq]);
-          }}
-        >
-          下一页
-        </button>
-      </div>
-    </section>
+        </table></div>
+        <div className="table-footer"><span>每页最多 {PAGE_SIZE} 条 · 按时间倒序</span><div className="pagination">
+          <button type="button" className="button small" disabled={cursors.length === 0 || loading} onClick={() => setCursors((items) => items.slice(0, -1))}>上一页</button>
+          <span>第 {cursors.length + 1} 页</span>
+          <button type="button" className="button small" disabled={events.length < PAGE_SIZE || loading} onClick={() => { const last = events[events.length - 1]; if (last) setCursors((items) => [...items, last.seq]); }}>下一页</button>
+        </div></div>
+      </section>
+    </div>
   );
 }

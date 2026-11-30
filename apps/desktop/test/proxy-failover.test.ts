@@ -7,7 +7,7 @@ import { EnvelopeCrypto } from '@shadowedge/crypto';
 import { BrowserKernel, type KernelDriver } from '@shadowedge/kernel';
 import { createHandlers, type Handlers } from '../src/main/handlers.js';
 import { AccountRepository } from '../src/main/services/account-repository.js';
-import { openDatabase, type ShadowEdgeDb } from '../src/main/services/db.js';
+import { getRow, openDatabase, type ShadowEdgeDb } from '../src/main/services/db.js';
 import { GroupRepository } from '../src/main/services/group-repository.js';
 import { KernelRuntimeService } from '../src/main/services/kernel-runtime.js';
 import { AuditLog, SessionRepository } from '../src/main/services/local-records.js';
@@ -31,7 +31,7 @@ describe('主备代理配置与持久化', () => {
   let proxies: ProxyRepository;
   let handlers: Handlers;
   let primaryReachable = false;
-  const healthChecks: Array<{ proxyId: string; forceRefresh?: boolean }> = [];
+  const healthChecks: Array<{ proxyId: string; forceRefresh?: boolean; upstreamId?: string }> = [];
 
   beforeEach(() => {
     primaryReachable = false;
@@ -56,8 +56,8 @@ describe('主备代理配置与持久化', () => {
       storageStateRepo: new StorageStateRepository(handle, crypto), audit: new AuditLog(handle),
       sessions: new SessionRepository(handle), kernelRuntime: new KernelRuntimeService(join(dir, 'runtime'), {}),
       kernel, profilesDir: join(dir, 'profiles'),
-      probeProxyHealth: async (proxyId, forceRefresh) => {
-        healthChecks.push({ proxyId, forceRefresh });
+      probeProxyHealth: async (proxyId, forceRefresh, upstreamId) => {
+        healthChecks.push({ proxyId, forceRefresh, ...(upstreamId ? { upstreamId } : {}) });
         const reachable = proxyId === 'primary' && primaryReachable;
         return {
           proxyId, checkedAt: new Date().toISOString(), reachable,
@@ -121,7 +121,7 @@ describe('主备代理配置与持久化', () => {
     expect(await handlers['proxy:revealSecret']('primary')).toBeUndefined();
   });
 
-  it('拒绝主备相同、只有备用以及循环代理链', async () => {
+  it('拒绝主备相同、只有备用、节点级前置以及非法代理', async () => {
     await handlers['proxy:upsert'](proxy('primary'));
     await handlers['proxy:upsert'](proxy('backup'));
     await expect(handlers['profile:create']({
@@ -131,11 +131,53 @@ describe('主备代理配置与持久化', () => {
       name: 'backup-only', backupProxyId: 'backup',
     })).rejects.toMatchObject({ code: 'E_PROFILE_INVALID' });
 
-    await handlers['proxy:upsert'](proxy('chain-b', 'primary'));
-    await expect(handlers['proxy:upsert'](proxy('primary', 'chain-b')))
+    await expect(handlers['proxy:upsert'](proxy('chain-b', 'primary')))
       .rejects.toMatchObject({ code: 'E_PROXY_INVALID' });
     await expect(handlers['proxy:upsert']({ ...proxy('bad'), port: 0 }))
       .rejects.toMatchObject({ code: 'E_PROXY_INVALID' });
+  });
+
+  it('主备前置独立落库、参与链路检查并受删除保护', async () => {
+    for (const id of ['primary', 'backup', 'primary-upstream', 'backup-upstream']) {
+      await handlers['proxy:upsert'](proxy(id));
+    }
+    const created = await handlers['profile:create']({
+      name: 'profile-upstreams', fingerprintSeed: 'profile-upstreams',
+      proxyId: 'primary', proxyUpstreamId: 'primary-upstream',
+      backupProxyId: 'backup', backupProxyUpstreamId: 'backup-upstream',
+    });
+    expect(created).toMatchObject({
+      proxyUpstreamId: 'primary-upstream', backupProxyUpstreamId: 'backup-upstream',
+    });
+    expect(profiles.get(created.id)).toMatchObject({
+      proxyUpstreamId: 'primary-upstream', backupProxyUpstreamId: 'backup-upstream',
+    });
+    expect(proxies.get('primary')?.upstreamId).toBeUndefined();
+    expect(proxies.get('backup')?.upstreamId).toBeUndefined();
+
+    healthChecks.length = 0;
+    await handlers['profile:checkProxyChain'](created.id);
+    expect(healthChecks).toEqual([
+      { proxyId: 'primary', forceRefresh: true, upstreamId: 'primary-upstream' },
+      { proxyId: 'backup', forceRefresh: true, upstreamId: 'backup-upstream' },
+    ]);
+    await expect(handlers['proxy:delete']('primary-upstream')).rejects.toMatchObject({ code: 'E_PROXY_IN_USE' });
+    await expect(handlers['proxy:delete']('backup-upstream')).rejects.toMatchObject({ code: 'E_PROXY_IN_USE' });
+    await expect(handlers['profile:create']({
+      name: 'self-upstream', proxyId: 'primary', proxyUpstreamId: 'primary',
+    })).rejects.toMatchObject({ code: 'E_PROXY_INVALID' });
+    await expect(handlers['profile:create']({
+      name: 'missing-upstream', proxyId: 'primary', proxyUpstreamId: 'missing',
+    })).rejects.toMatchObject({ code: 'E_PROXY_NOT_FOUND' });
+
+    const cleared = await handlers['profile:update']({
+      id: created.id,
+      patch: { proxyUpstreamId: undefined, backupProxyUpstreamId: undefined },
+    });
+    expect(cleared.proxyUpstreamId).toBeUndefined();
+    expect(cleared.backupProxyUpstreamId).toBeUndefined();
+    await handlers['proxy:delete']('primary-upstream');
+    await handlers['proxy:delete']('backup-upstream');
   });
 
   it('手动切回必须绕过健康缓存确认主链路，失败时保持原路由', async () => {
@@ -168,6 +210,39 @@ describe('主备代理配置与持久化', () => {
     ]);
   });
 
+  it('固定资源规则规范化并持久化，运行中增删通过内核生效', async () => {
+    await handlers['proxy:upsert'](proxy('primary'));
+    await handlers['proxy:upsert'](proxy('backup'));
+    const created = await handlers['profile:create']({
+      name: 'resource-routes', fingerprintSeed: 'resource-routes',
+      proxyId: 'primary', backupProxyId: 'backup',
+    });
+    const upsert = vi.spyOn(kernel, 'upsertProxyResourceRoute');
+    const remove = vi.spyOn(kernel, 'removeProxyResourceRoute');
+    const saved = await handlers['profile:upsertProxyResourceRoute']({
+      profileId: created.id, host: 'CDN.Example.COM.',
+    });
+    expect(saved).toMatchObject({
+      host: 'cdn.example.com', port: 443, scheme: 'https', mode: 'backup-only', source: 'manual',
+    });
+    expect(upsert).toHaveBeenCalledWith(saved);
+    expect(await handlers['profile:listProxyResourceRoutes'](created.id)).toEqual([saved]);
+    expect(new ProfileRepository(handle).listProxyResourceRoutes(created.id)).toEqual([saved]);
+
+    await handlers['profile:deleteProxyResourceRoute']({ profileId: created.id, host: 'cdn.example.com' });
+    expect(remove).toHaveBeenCalledWith(created.id, expect.objectContaining({ host: 'cdn.example.com', port: 443 }));
+    expect(await handlers['profile:listProxyResourceRoutes'](created.id)).toEqual([]);
+    await expect(handlers['profile:upsertProxyResourceRoute']({
+      profileId: created.id, host: 'https://cdn.example.com/path',
+    })).rejects.toMatchObject({ code: 'E_PROXY_INVALID' });
+    const withoutBackup = await handlers['profile:create']({
+      name: 'route-without-backup', fingerprintSeed: 'route-without-backup', proxyId: 'primary',
+    });
+    await expect(handlers['profile:upsertProxyResourceRoute']({
+      profileId: withoutBackup.id, host: 'cdn.example.com',
+    })).rejects.toMatchObject({ code: 'E_PROFILE_INVALID' });
+  });
+
   it('内置本地代理无需凭据记录即可持久化、诊断，且保留 ID 不可被占用', async () => {
     await handlers['proxy:upsert'](proxy('primary'));
     const created = await handlers['profile:create']({
@@ -186,6 +261,59 @@ describe('主备代理配置与持久化', () => {
       code: 'E_PROXY_INVALID',
     });
     await expect(handlers['proxy:delete']('primary')).rejects.toMatchObject({ code: 'E_PROXY_IN_USE' });
+  });
+
+  it('内置本地代理可作为主代理保存，主备前置分别参与链路诊断', async () => {
+    for (const id of ['backup', 'primary-upstream', 'backup-upstream']) {
+      await handlers['proxy:upsert'](proxy(id));
+    }
+    const created = await handlers['profile:create']({
+      name: 'local-primary', fingerprintSeed: 'local-primary',
+      proxyId: LOCAL_BACKUP_PROXY_ID, proxyUpstreamId: 'primary-upstream',
+      backupProxyId: 'backup', backupProxyUpstreamId: 'backup-upstream',
+    });
+    expect(created).toMatchObject({
+      proxyId: LOCAL_BACKUP_PROXY_ID, proxyUpstreamId: 'primary-upstream',
+      backupProxyId: 'backup', backupProxyUpstreamId: 'backup-upstream',
+    });
+    expect(proxies.get(LOCAL_BACKUP_PROXY_ID)).toBeUndefined();
+
+    const updated = await handlers['profile:update']({
+      id: created.id,
+      patch: {
+        proxyId: LOCAL_BACKUP_PROXY_ID, proxyUpstreamId: 'primary-upstream',
+        backupProxyUpstreamId: 'backup-upstream',
+      },
+    });
+    expect(updated.proxyId).toBe(LOCAL_BACKUP_PROXY_ID);
+    healthChecks.length = 0;
+    const chain = await handlers['profile:checkProxyChain'](created.id);
+    expect(chain.primary?.proxyId).toBe(LOCAL_BACKUP_PROXY_ID);
+    expect(chain.backup?.proxyId).toBe('backup');
+    expect(healthChecks).toEqual([
+      { proxyId: LOCAL_BACKUP_PROXY_ID, forceRefresh: true, upstreamId: 'primary-upstream' },
+      { proxyId: 'backup', forceRefresh: true, upstreamId: 'backup-upstream' },
+    ]);
+  });
+
+  it('内置本地代理可同时作为主备前置并参与各自链路诊断', async () => {
+    for (const id of ['primary', 'backup']) await handlers['proxy:upsert'](proxy(id));
+    const created = await handlers['profile:create']({
+      name: 'local-upstreams', fingerprintSeed: 'local-upstreams',
+      proxyId: 'primary', proxyUpstreamId: LOCAL_BACKUP_PROXY_ID,
+      backupProxyId: 'backup', backupProxyUpstreamId: LOCAL_BACKUP_PROXY_ID,
+    });
+    expect(created).toMatchObject({
+      proxyUpstreamId: LOCAL_BACKUP_PROXY_ID,
+      backupProxyUpstreamId: LOCAL_BACKUP_PROXY_ID,
+    });
+    expect(proxies.get(LOCAL_BACKUP_PROXY_ID)).toBeUndefined();
+    healthChecks.length = 0;
+    await handlers['profile:checkProxyChain'](created.id);
+    expect(healthChecks).toEqual([
+      { proxyId: 'primary', forceRefresh: true, upstreamId: LOCAL_BACKUP_PROXY_ID },
+      { proxyId: 'backup', forceRefresh: true, upstreamId: LOCAL_BACKUP_PROXY_ID },
+    ]);
   });
 
   it('migration 13 为旧环境补主备字段且不改变原代理', async () => {
@@ -216,5 +344,88 @@ describe('主备代理配置与持久化', () => {
     const migrated = handle.db.prepare('SELECT backup_proxy_id, proxy_failover_enabled FROM profiles WHERE id = ?')
       .get(created.id);
     expect(migrated).toEqual({ backup_proxy_id: null, proxy_failover_enabled: 1 });
+  });
+
+  it('migration 15 从旧库升级不丢环境，固定资源规则跨磁盘关闭重开持久化', async () => {
+    await handlers['proxy:upsert'](proxy('primary'));
+    await handlers['proxy:upsert'](proxy('backup'));
+    const created = await handlers['profile:create']({
+      name: 'migration-15', fingerprintSeed: 'migration-15', proxyId: 'primary', backupProxyId: 'backup',
+    });
+    const path = join(dir, 'migration-15.db');
+    handle.db.exec(`ATTACH DATABASE '${path}' AS disk`);
+    for (const table of ['profiles', 'schema_migrations']) {
+      const sql = getRow<{ sql: string }>(handle.db, "SELECT sql FROM sqlite_master WHERE name = ?", table)?.sql;
+      if (!sql) throw new Error(`missing test schema ${table}`);
+      handle.db.exec(sql.replace(`CREATE TABLE ${table}`, `CREATE TABLE disk.${table}`));
+      handle.db.exec(`INSERT INTO disk.${table} SELECT * FROM main.${table}`);
+    }
+    handle.db.exec('DETACH DATABASE disk');
+    handle.close();
+
+    const { DatabaseSync } = await import('node:sqlite');
+    const legacy = new DatabaseSync(path);
+    legacy.exec('DELETE FROM schema_migrations WHERE id = 15');
+    legacy.close();
+    handle = openDatabase(path);
+    const diskProfiles = new ProfileRepository(handle);
+    expect(diskProfiles.get(created.id)).toMatchObject({
+      id: created.id, proxyId: 'primary', backupProxyId: 'backup',
+    });
+    expect(diskProfiles.listProxyResourceRoutes(created.id)).toEqual([]);
+    const now = new Date().toISOString();
+    diskProfiles.saveProxyResourceRoute({
+      profileId: created.id, host: 'cdn.example.com', port: 443, scheme: 'https',
+      mode: 'backup-only', source: 'learned', evidenceCount: 3,
+      lastEvidenceAt: now, createdAt: now, updatedAt: now,
+    });
+    handle.close();
+
+    handle = openDatabase(path);
+    expect(new ProfileRepository(handle).listProxyResourceRoutes(created.id)).toEqual([
+      expect.objectContaining({ host: 'cdn.example.com', source: 'learned', evidenceCount: 3 }),
+    ]);
+  });
+
+  it('migration 17 将旧主备节点前置迁移到环境并清空节点绑定', async () => {
+    for (const id of ['primary', 'backup', 'primary-upstream', 'backup-upstream']) {
+      await handlers['proxy:upsert'](proxy(id));
+    }
+    const created = await handlers['profile:create']({
+      name: 'migration-17', fingerprintSeed: 'migration-17', proxyId: 'primary', backupProxyId: 'backup',
+    });
+    const path = join(dir, 'migration-17.db');
+    handle.db.exec(`ATTACH DATABASE '${path}' AS disk`);
+    for (const table of ['profiles', 'proxies', 'schema_migrations']) {
+      const sql = getRow<{ sql: string }>(handle.db, "SELECT sql FROM sqlite_master WHERE name = ?", table)?.sql;
+      if (!sql) throw new Error(`missing test schema ${table}`);
+      handle.db.exec(sql.replace(`CREATE TABLE ${table}`, `CREATE TABLE disk.${table}`));
+      handle.db.exec(`INSERT INTO disk.${table} SELECT * FROM main.${table}`);
+    }
+    handle.db.exec('DETACH DATABASE disk');
+    handle.close();
+
+    const { DatabaseSync } = await import('node:sqlite');
+    const legacy = new DatabaseSync(path);
+    legacy.exec('ALTER TABLE profiles DROP COLUMN proxy_upstream_id');
+    legacy.exec('ALTER TABLE profiles DROP COLUMN backup_proxy_upstream_id');
+    legacy.exec(`UPDATE proxies SET upstream_id = CASE id
+      WHEN 'primary' THEN 'primary-upstream'
+      WHEN 'backup' THEN 'backup-upstream'
+      ELSE upstream_id END`);
+    legacy.exec('DELETE FROM schema_migrations WHERE id = 17');
+    legacy.close();
+
+    handle = openDatabase(path);
+    expect(new ProfileRepository(handle).get(created.id)).toMatchObject({
+      proxyId: 'primary', proxyUpstreamId: 'primary-upstream',
+      backupProxyId: 'backup', backupProxyUpstreamId: 'backup-upstream',
+    });
+    expect(handle.db.prepare('SELECT id, upstream_id FROM proxies ORDER BY id').all()).toEqual([
+      { id: 'backup', upstream_id: null },
+      { id: 'backup-upstream', upstream_id: null },
+      { id: 'primary', upstream_id: null },
+      { id: 'primary-upstream', upstream_id: null },
+    ]);
   });
 });

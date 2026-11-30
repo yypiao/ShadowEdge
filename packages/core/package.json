@@ -15,6 +15,10 @@
       "types": "./dist/ipc.d.ts",
       "import": "./dist/ipc.js"
     },
+    "./profile-appearance": {
+      "types": "./dist/profile-appearance.d.ts",
+      "import": "./dist/profile-appearance.js"
+    },
     "./proxy": {
       "types": "./dist/proxy.d.ts",
       "import": "./dist/proxy.js"

@@ -4,6 +4,7 @@ import type {
   BrowserStorageState,
   AccountCredential,
   ProfileBackupEnvelope,
+  ProxyResourceRoute,
   ProxyCredential,
   RpaSchedule,
   RpaWorkflow,
@@ -20,7 +21,7 @@ import type { ProfileRepository } from './profile-repository.js';
 import type { ProxyRepository } from './proxy-repository.js';
 import type { StorageStateRepository } from './storage-state-repository.js';
 import { managedProfilePath } from './profile-directory.js';
-import { captureStorageState, countIndexedDatabases, countOpfsFiles, withinOpfsBudget } from './profile-state.js';
+import { captureStorageState, countIndexedDatabases, countOpfsFiles, isRestorableTabUrl, withinOpfsBudget } from './profile-state.js';
 import { isValidProfileHistorySnapshot } from './profile-history.js';
 import { normalizeProfileName } from './profile-input.js';
 import { getPlatformPolicyCatalog, siteForProfile } from './platform-policies.js';
@@ -35,6 +36,7 @@ interface BackupSchedule {
 }
 interface BackupPayload {
   profile: BrowserProfile;
+  proxyResourceRoutes?: ProxyResourceRoute[];
   proxies: BackupProxy[];
   storageState: BrowserStorageState;
   accounts?: BackupAccount[];
@@ -76,22 +78,11 @@ function requirePassphrase(passphrase: string): void {
   }
 }
 
-function proxyChain(proxyRepo: ProxyRepository, proxyId?: Uuid): BackupProxy[] {
-  if (proxyId === LOCAL_BACKUP_PROXY_ID) return [];
-  const result: BackupProxy[] = [];
-  const visited = new Set<Uuid>();
-  let current = proxyId;
-  while (current) {
-    if (visited.has(current) || result.length >= 8) {
-      throw new ShadowEdgeError('E_BACKUP_INVALID', '代理链存在循环或超过 8 跳');
-    }
-    visited.add(current);
-    const credential = proxyRepo.get(current);
-    if (!credential) throw new ShadowEdgeError('E_PROXY_NOT_FOUND', `代理 ${current} 不存在`);
-    result.push({ ...credential, password: proxyRepo.reveal(current) });
-    current = credential.upstreamId;
-  }
-  return result;
+function backupProxy(proxyRepo: ProxyRepository, proxyId?: Uuid): BackupProxy[] {
+  if (!proxyId || proxyId === LOCAL_BACKUP_PROXY_ID) return [];
+  const credential = proxyRepo.get(proxyId);
+  if (!credential) throw new ShadowEdgeError('E_PROXY_NOT_FOUND', `代理 ${proxyId} 不存在`);
+  return [{ ...credential, upstreamId: undefined, password: proxyRepo.reveal(proxyId) }];
 }
 
 export async function exportProfileBackup(
@@ -117,11 +108,14 @@ export async function exportProfileBackup(
     })) ?? [];
   const proxies = new Map<Uuid, BackupProxy>();
   for (const proxy of [
-    ...proxyChain(deps.proxyRepo, profile.proxyId),
-    ...proxyChain(deps.proxyRepo, profile.backupProxyId),
+    ...backupProxy(deps.proxyRepo, profile.proxyId),
+    ...backupProxy(deps.proxyRepo, profile.proxyUpstreamId),
+    ...backupProxy(deps.proxyRepo, profile.backupProxyId),
+    ...backupProxy(deps.proxyRepo, profile.backupProxyUpstreamId),
   ]) proxies.set(proxy.id, proxy);
   const payload: BackupPayload = {
     profile,
+    proxyResourceRoutes: deps.profileRepo.listProxyResourceRoutes(profileId),
     proxies: [...proxies.values()],
     storageState,
     accounts,
@@ -177,15 +171,28 @@ export function importProfileBackup(
   for (const workflow of payload.workflows ?? []) workflowIds.set(workflow.id, randomUUID() as Uuid);
   const id = randomUUID() as Uuid;
   const now = new Date().toISOString();
+  const sourceProxies = new Map(payload.proxies.map((proxy) => [proxy.id, proxy]));
+  const primaryUpstreamId = payload.profile.proxyUpstreamId ??
+    (payload.profile.proxyId ? sourceProxies.get(payload.profile.proxyId)?.upstreamId : undefined);
+  const backupUpstreamId = payload.profile.backupProxyUpstreamId ??
+    (payload.profile.backupProxyId ? sourceProxies.get(payload.profile.backupProxyId)?.upstreamId : undefined);
   const profile: BrowserProfile = {
     ...payload.profile,
     id,
     orgId: 'local',
     name: normalizeProfileName(input.name ?? `${payload.profile.name}（导入）`),
-    proxyId: payload.profile.proxyId ? proxyIds.get(payload.profile.proxyId) : undefined,
+    proxyId: payload.profile.proxyId === LOCAL_BACKUP_PROXY_ID
+      ? LOCAL_BACKUP_PROXY_ID
+      : payload.profile.proxyId ? proxyIds.get(payload.profile.proxyId) : undefined,
+    proxyUpstreamId: primaryUpstreamId === LOCAL_BACKUP_PROXY_ID
+      ? LOCAL_BACKUP_PROXY_ID
+      : primaryUpstreamId ? proxyIds.get(primaryUpstreamId) : undefined,
     backupProxyId: payload.profile.backupProxyId === LOCAL_BACKUP_PROXY_ID
       ? LOCAL_BACKUP_PROXY_ID
       : payload.profile.backupProxyId ? proxyIds.get(payload.profile.backupProxyId) : undefined,
+    backupProxyUpstreamId: backupUpstreamId === LOCAL_BACKUP_PROXY_ID
+      ? LOCAL_BACKUP_PROXY_ID
+      : backupUpstreamId ? proxyIds.get(backupUpstreamId) : undefined,
     kernelVersion: payload.profile.kernelVersion ?? deps.defaultKernelVersion,
     platformPolicyVersion: payload.profile.platformPolicyVersion ??
       (payload.profile.platformTag || payload.profile.platformSiteId
@@ -212,13 +219,16 @@ export function importProfileBackup(
         const { password, secretRef: _secretRef, ...credential } = proxy;
         deps.proxyRepo.upsert({
           ...credential,
+          upstreamId: undefined,
           password,
           id: proxyIds.get(proxy.id)!,
           orgId: 'local',
-          upstreamId: proxy.upstreamId ? proxyIds.get(proxy.upstreamId) : undefined,
         });
       }
       deps.profileRepo.save(profile);
+      for (const route of payload.proxyResourceRoutes ?? []) {
+        deps.profileRepo.saveProxyResourceRoute({ ...route, profileId: id, updatedAt: now });
+      }
       deps.storageStateRepo.save(id, payload.storageState);
       for (const account of payload.accounts ?? []) {
         const { password, ...credential } = account;
@@ -302,9 +312,11 @@ function parsePayload(value: unknown): BackupPayload {
   const accounts = value.accounts ?? [];
   const workflows = value.workflows ?? [];
   const schedules = value.schedules ?? [];
+  const proxyResourceRoutes = value.proxyResourceRoutes ?? [];
   if (!Array.isArray(accounts) || !accounts.every(isBackupAccount) ||
     !Array.isArray(workflows) || !workflows.every(isBackupWorkflow) ||
-    !Array.isArray(schedules) || !schedules.every(isBackupSchedule)) {
+    !Array.isArray(schedules) || !schedules.every(isBackupSchedule) ||
+    !Array.isArray(proxyResourceRoutes) || !proxyResourceRoutes.every(isProxyResourceRoute)) {
     throw new ShadowEdgeError('E_BACKUP_INVALID', '备份账号或 RPA 载荷结构无效');
   }
   return {
@@ -314,7 +326,18 @@ function parsePayload(value: unknown): BackupPayload {
     accounts,
     workflows,
     schedules,
+    proxyResourceRoutes,
   };
+}
+
+function isProxyResourceRoute(value: unknown): value is ProxyResourceRoute {
+  return isRecord(value) && typeof value.profileId === 'string' && typeof value.host === 'string' &&
+    !/[\s/?#@]/.test(value.host) && Number.isInteger(value.port) && Number(value.port) >= 1 && Number(value.port) <= 65535 &&
+    (value.scheme === 'http' || value.scheme === 'https') && value.mode === 'backup-only' &&
+    (value.source === 'manual' || value.source === 'learned') &&
+    typeof value.evidenceCount === 'number' && Number.isInteger(value.evidenceCount) && value.evidenceCount >= 0 &&
+    typeof value.createdAt === 'string' && typeof value.updatedAt === 'string' &&
+    (value.lastEvidenceAt === undefined || typeof value.lastEvidenceAt === 'string');
 }
 
 function isBrowserProfile(value: unknown): value is BrowserProfile {
@@ -328,6 +351,8 @@ function isBrowserProfile(value: unknown): value is BrowserProfile {
     (value.kernelUpgradeSourceId !== undefined && typeof value.kernelUpgradeSourceId !== 'string') ||
     (value.proxyId !== undefined && typeof value.proxyId !== 'string') ||
     (value.backupProxyId !== undefined && typeof value.backupProxyId !== 'string') ||
+    (value.proxyUpstreamId !== undefined && typeof value.proxyUpstreamId !== 'string') ||
+    (value.backupProxyUpstreamId !== undefined && typeof value.backupProxyUpstreamId !== 'string') ||
     (value.proxyFailover !== undefined && (!isRecord(value.proxyFailover) || typeof value.proxyFailover.enabled !== 'boolean')) ||
     !isRecord(value.storage) || typeof value.storage.userDataDir !== 'string' ||
     !['auto', 'manual', 'local-only'].includes(String(value.storage.syncMode)) ||
@@ -365,8 +390,11 @@ function isStorageState(value: unknown): value is BrowserStorageState {
         Array.isArray(snapshot.items) && snapshot.items.length <= 10000 &&
         snapshot.items.every((item) => isRecord(item) &&
           typeof item.name === 'string' && typeof item.value === 'string')));
+  const validOpenTabs = value.openTabs === undefined ||
+    (Array.isArray(value.openTabs) && value.openTabs.length <= 1000 &&
+      value.openTabs.every((url) => typeof url === 'string' && url.length <= 2048 && isRestorableTabUrl(url)));
   const validHistory = value.history === undefined || isValidProfileHistorySnapshot(value.history);
-  if (!validCookies || !validOrigins || !validSession || !validHistory) return false;
+  if (!validCookies || !validOrigins || !validSession || !validOpenTabs || !validHistory) return false;
   return withinOpfsBudget({ origins: value.origins });
 }
 
@@ -425,7 +453,8 @@ function validateProxyGraph(payload: BackupPayload): void {
     if (ids.has(proxy.id)) throw new ShadowEdgeError('E_BACKUP_INVALID', '备份代理 ID 重复');
     ids.add(proxy.id);
   }
-  if (payload.profile.proxyId && !ids.has(payload.profile.proxyId)) {
+  if (payload.profile.proxyId && payload.profile.proxyId !== LOCAL_BACKUP_PROXY_ID &&
+    !ids.has(payload.profile.proxyId)) {
     throw new ShadowEdgeError('E_BACKUP_INVALID', '环境绑定的主代理未包含在备份中');
   }
   if (payload.profile.backupProxyId && payload.profile.backupProxyId !== LOCAL_BACKUP_PROXY_ID &&
@@ -436,9 +465,25 @@ function validateProxyGraph(payload: BackupPayload): void {
     throw new ShadowEdgeError('E_BACKUP_INVALID', '主代理与备用代理不能相同');
   }
   const byId = new Map(payload.proxies.map((proxy) => [proxy.id, proxy]));
+  for (const [upstreamId, exitId, label] of [
+    [payload.profile.proxyUpstreamId, payload.profile.proxyId, '主'],
+    [payload.profile.backupProxyUpstreamId, payload.profile.backupProxyId, '备'],
+  ] as const) {
+    if (!upstreamId) continue;
+    if (!exitId || (upstreamId !== LOCAL_BACKUP_PROXY_ID && !ids.has(upstreamId))) {
+      throw new ShadowEdgeError('E_BACKUP_INVALID', `环境${label}代理前置未包含在备份中`);
+    }
+    if (upstreamId === exitId) throw new ShadowEdgeError('E_BACKUP_INVALID', `环境${label}代理前置不能与出口相同`);
+  }
   for (const proxy of payload.proxies) {
+    if (proxy.provider === 'clash-verge' && proxy.upstreamId) {
+      throw new ShadowEdgeError('E_BACKUP_INVALID', 'Clash Verge 节点不能再叠加上游代理链');
+    }
     if (proxy.upstreamId && !ids.has(proxy.upstreamId)) {
       throw new ShadowEdgeError('E_BACKUP_INVALID', '备份代理链缺少上游节点');
+    }
+    if (proxy.upstreamId && byId.get(proxy.upstreamId)?.provider === 'clash-verge') {
+      throw new ShadowEdgeError('E_BACKUP_INVALID', 'Clash Verge 节点不能作为普通代理的上游');
     }
     const visited = new Set<Uuid>();
     let current: Uuid | undefined = proxy.id;
@@ -451,14 +496,23 @@ function validateProxyGraph(payload: BackupPayload): void {
 }
 
 function isBackupProxy(value: unknown): value is BackupProxy {
-  return isRecord(value) && typeof value.id === 'string' && typeof value.label === 'string' &&
-    (value.protocol === 'http' || value.protocol === 'socks5') &&
-    typeof value.host === 'string' && Number.isInteger(value.port) &&
-    Number(value.port) >= 1 && Number(value.port) <= 65535 &&
-    (value.username === undefined || typeof value.username === 'string') &&
-    (value.password === undefined || typeof value.password === 'string') &&
-    (value.upstreamId === undefined || typeof value.upstreamId === 'string') &&
-    Array.isArray(value.tags) && value.tags.every((tag) => typeof tag === 'string');
+  if (!isRecord(value) || typeof value.id !== 'string' || typeof value.label !== 'string' ||
+    typeof value.host !== 'string' || !Number.isInteger(value.port) ||
+    (value.username !== undefined && typeof value.username !== 'string') ||
+    (value.password !== undefined && typeof value.password !== 'string') ||
+    (value.upstreamId !== undefined && typeof value.upstreamId !== 'string') ||
+    (value.provider !== undefined && value.provider !== 'manual' && value.provider !== 'clash-verge') ||
+    (value.externalRef !== undefined && typeof value.externalRef !== 'string') ||
+    !Array.isArray(value.tags) || !value.tags.every((tag) => typeof tag === 'string')) return false;
+  if (value.provider === 'clash-verge') {
+    return value.protocol === 'http' && value.host === '127.0.0.1' && value.port === 0 &&
+      typeof value.externalRef === 'string' && value.externalRef.trim().length > 0 &&
+      value.externalRef.length <= 512 && value.upstreamId === undefined &&
+      value.username === undefined && value.password === undefined && value.secretRef === undefined &&
+      value.stickySession === undefined;
+  }
+  return (value.protocol === 'http' || value.protocol === 'socks5') &&
+    Number(value.port) >= 1 && Number(value.port) <= 65535;
 }
 
 function isBackupAccount(value: unknown): value is BackupAccount {
@@ -498,6 +552,12 @@ function isBackupSchedule(value: unknown): value is BackupSchedule {
 }
 
 function validateBackupRelations(payload: BackupPayload): void {
+  if ((payload.proxyResourceRoutes ?? []).some((route) => route.profileId !== payload.profile.id)) {
+    throw new ShadowEdgeError('E_BACKUP_INVALID', '固定资源路由与环境归属不一致');
+  }
+  if ((payload.proxyResourceRoutes?.length ?? 0) > 0 && !payload.profile.backupProxyId) {
+    throw new ShadowEdgeError('E_BACKUP_INVALID', '固定资源路由缺少对应的备用代理');
+  }
   const workflowIds = new Set<Uuid>();
   for (const workflow of payload.workflows ?? []) {
     if (workflowIds.has(workflow.id)) throw new ShadowEdgeError('E_BACKUP_INVALID', '备份工作流 ID 重复');

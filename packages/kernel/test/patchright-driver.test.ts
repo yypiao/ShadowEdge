@@ -32,6 +32,22 @@ describe('Patchright 驱动启动配置', () => {
     expect(args).toContain('--force-webrtc-ip-handling-policy=disable_non_proxied_udp');
   });
 
+  it('多实例分别使用自身环境名并保留额外参数顺序', () => {
+    const spec = makeSpec({ extraArgs: ['--window-name=caller-override'] });
+    spec.profile.name = '英国2 · TikTok';
+    const { args } = buildLaunchConfig(spec);
+    expect(args).toContain('--window-name=英国2 · TikTok');
+    expect(args.indexOf('--window-name=英国2 · TikTok')).toBeLessThan(
+      args.indexOf('--window-name=caller-override'),
+    );
+
+    const other = makeSpec();
+    other.profile.name = '美国3 · Amazon';
+    const otherArgs = buildLaunchConfig(other).args;
+    expect(otherArgs).toContain('--window-name=美国3 · Amazon');
+    expect(otherArgs).not.toContain('--window-name=英国2 · TikTok');
+  });
+
   it('headless 一律拒绝（T0 探针可识别）', () => {
     expect(() => buildLaunchConfig(makeSpec({ headless: true }))).toThrowError(/headless/);
   });
@@ -47,6 +63,21 @@ describe('Patchright 驱动启动配置', () => {
     expect(contextOptions.extraHTTPHeaders?.['sec-ch-ua-platform']).toBe('"Windows"');
     expect(contextOptions.headless).toBe(false);
     expect(contextOptions.chromiumSandbox).toBe(true);
+  });
+
+  it('允许站点写入剪贴板但不允许读取，并保留画像地理位置权限', () => {
+    const spec = makeSpec();
+    spec.profile.fingerprint.geolocation = { latitude: 1, longitude: 2, accuracy: 3 };
+    const { contextOptions } = buildLaunchConfig(spec);
+    expect(contextOptions.permissions).toContain('clipboard-write');
+    expect(contextOptions.permissions).not.toContain('clipboard-read');
+    expect(contextOptions.permissions).toContain('geolocation');
+
+    const withoutGeolocation = makeSpec();
+    withoutGeolocation.profile.fingerprint.geolocation = undefined;
+    expect(buildLaunchConfig(withoutGeolocation).contextOptions.permissions).toEqual([
+      'clipboard-write',
+    ]);
   });
 
   it('代理映射含凭据', () => {
@@ -69,5 +100,22 @@ describe('Patchright 驱动启动配置', () => {
     const a = buildLaunchConfig(makeSpec());
     const b = buildLaunchConfig(makeSpec());
     expect(a.injectionScript).toBe(b.injectionScript);
+  });
+});
+
+describe('实例个性化启动参数', () => {
+  it('原生窗口使用独立短名称，缺省仍使用环境名称', () => {
+    const base = makeSpec();
+    const configured = buildLaunchConfig({
+      ...base,
+      profile: {
+        ...base.profile,
+        appearance: { icon: 'briefcase', color: 'orange', label: 'US-01' },
+      },
+    });
+    expect(configured.args).toContain('--window-name=US-01');
+
+    const fallback = buildLaunchConfig(base);
+    expect(fallback.args).toContain(`--window-name=${base.profile.name}`);
   });
 });
