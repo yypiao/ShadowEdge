@@ -129,6 +129,8 @@ describe('环境备份加密与导入', () => {
       id: 'source-account', profileId: 'source-profile', label: 'shop', origin: 'https://example.com',
       username: 'Ada', usernameSelector: '#email', passwordSelector: '#password',
       password: 'account-secret', createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
+      totp: { selector: '#otp', digits: 6, period: 30 },
+      totpSecret: 'GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ',
     }];
     payload.workflows = [{
       id: 'source-workflow', orgId: 'local', name: 'workflow', version: 1,
@@ -383,6 +385,8 @@ describe('环境备份加密与导入', () => {
     const restoredAccounts = accounts.list(result.profile.id);
     expect(restoredAccounts).toHaveLength(1);
     expect(accounts.reveal(restoredAccounts[0]!.id).password).toBe('account-secret');
+    expect(restoredAccounts[0]!.totp).toEqual({ selector: '#otp', digits: 6, period: 30 });
+    expect(accounts.reveal(restoredAccounts[0]!.id).totpSecret).toBe('GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ');
     const workflows = rpa.listWorkflows();
     expect(workflows).toHaveLength(1);
     expect(workflows[0]!.id).not.toBe('source-workflow');

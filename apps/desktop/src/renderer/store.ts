@@ -51,7 +51,12 @@ export const useStore = create<AppState>((set) => ({
   toast: (level, message) => {
     toastSeq += 1;
     const id = toastSeq;
-    set((state) => ({ toasts: [...state.toasts, { id, level, message }] }));
+    set((state) => ({
+      toasts: [
+        ...state.toasts.filter((toast) => toast.message !== message || toast.level !== level),
+        { id, level, message },
+      ].slice(-3),
+    }));
     setTimeout(() => {
       useStore.getState().dismissToast(id);
     }, 5000);
@@ -62,7 +67,8 @@ export const useStore = create<AppState>((set) => ({
 
 export function errorMessage(error: unknown): string {
   const message = error instanceof Error ? error.message : String(error);
-  return message.replace(/^Error invoking remote method '[^']+': (Error: )?/, '');
+  return message.replace(/^Error invoking remote method '[^']+': (Error: )?/, '')
+    .replace(/^ShadowEdgeError:\s*/, '');
 }
 
 /** 统一把 IPC 错误转成 toast，避免每个页面各写一套 try/catch 样板。 */

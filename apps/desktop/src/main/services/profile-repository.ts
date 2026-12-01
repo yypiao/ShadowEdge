@@ -13,6 +13,8 @@ interface ProfileRow {
   kernel_version: string | null;
   kernel_upgrade_source_id: string | null;
   group_id: string | null;
+  tags: string;
+  deleted_at: string | null;
   kernel: string;
   fingerprint: string;
   catalog_version: string | null;
@@ -73,6 +75,8 @@ function rowToProfile(row: ProfileRow): BrowserProfile {
     kernelVersion: row.kernel_version ?? undefined,
     kernelUpgradeSourceId: row.kernel_upgrade_source_id ?? undefined,
     groupId: row.group_id ?? undefined,
+    tags: JSON.parse(row.tags || '[]') as string[],
+    deletedAt: row.deleted_at ?? undefined,
     kernel: row.kernel as BrowserProfile['kernel'],
     fingerprint: rowToFingerprint(row),
     proxyId: row.proxy_id ?? undefined,
@@ -107,18 +111,23 @@ export class ProfileRepository {
     return this.handle.transaction(fn);
   }
 
-  list(query?: { groupId?: Uuid; keyword?: string }): BrowserProfile[] {
-    const rows = allRows<ProfileRow>(this.handle.db, 'SELECT * FROM profiles ORDER BY updated_at DESC');
-    const all = rows.map(rowToProfile);
-    if (!query) return all;
-    return all.filter(
-      (p) =>
-        (!query.groupId || p.groupId === query.groupId) &&
-        (!query.keyword || p.name.toLowerCase().includes(query.keyword.toLowerCase())),
+  list(query?: { groupId?: Uuid; keyword?: string; tag?: string; view?: 'active' | 'trash' }): BrowserProfile[] {
+    const where = query?.view === 'trash' ? 'WHERE deleted_at IS NOT NULL' : 'WHERE deleted_at IS NULL';
+    const rows = allRows<ProfileRow>(this.handle.db, `SELECT * FROM profiles ${where} ORDER BY updated_at DESC`);
+    const keyword = query?.keyword?.trim().toLowerCase();
+    return rows.map(rowToProfile).filter((profile) =>
+      (!query?.groupId || profile.groupId === query.groupId) &&
+      (!query?.tag || profile.tags.includes(query.tag)) &&
+      (!keyword || profile.name.toLowerCase().includes(keyword) || profile.tags.some((tag) => tag.toLowerCase().includes(keyword))),
     );
   }
 
   get(id: Uuid): BrowserProfile | undefined {
+    const row = getRow<ProfileRow>(this.handle.db, 'SELECT * FROM profiles WHERE id = ? AND deleted_at IS NULL', id);
+    return row ? rowToProfile(row) : undefined;
+  }
+
+  getIncludingDeleted(id: Uuid): BrowserProfile | undefined {
     const row = getRow<ProfileRow>(this.handle.db, 'SELECT * FROM profiles WHERE id = ?', id);
     return row ? rowToProfile(row) : undefined;
   }
@@ -156,16 +165,16 @@ export class ProfileRepository {
     const workspaceId = profile.workspaceId ?? this.get(profile.id)?.workspaceId ?? getRow<{ value: string }>(this.handle.db, "SELECT value FROM meta WHERE key='local_workspace_id'")?.value;
     this.handle.db
       .prepare(
-        `INSERT INTO profiles (id, workspace_id, org_id, name, appearance, platform_tag, platform_site_id, platform_policy_version, kernel_version, kernel_upgrade_source_id, group_id, kernel, fingerprint, catalog_version, proxy_id, proxy_upstream_id, backup_proxy_id, backup_proxy_upstream_id, proxy_failover_enabled,
+        `INSERT INTO profiles (id, workspace_id, org_id, name, appearance, platform_tag, platform_site_id, platform_policy_version, kernel_version, kernel_upgrade_source_id, group_id, tags, deleted_at, kernel, fingerprint, catalog_version, proxy_id, proxy_upstream_id, backup_proxy_id, backup_proxy_upstream_id, proxy_failover_enabled,
            owner_id, shared_with, storage, startup_urls, notes, status, last_used_at, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(id) DO UPDATE SET
            workspace_id=excluded.workspace_id, org_id=excluded.org_id, name=excluded.name, appearance=excluded.appearance,
            platform_tag=excluded.platform_tag,
            platform_site_id=excluded.platform_site_id, platform_policy_version=excluded.platform_policy_version,
            kernel_version=excluded.kernel_version,
            kernel_upgrade_source_id=excluded.kernel_upgrade_source_id,
-           group_id=excluded.group_id, kernel=excluded.kernel, fingerprint=excluded.fingerprint,
+           group_id=excluded.group_id, tags=excluded.tags, deleted_at=excluded.deleted_at, kernel=excluded.kernel, fingerprint=excluded.fingerprint,
            catalog_version=excluded.catalog_version, proxy_id=excluded.proxy_id,
            proxy_upstream_id=excluded.proxy_upstream_id,
            backup_proxy_id=excluded.backup_proxy_id, backup_proxy_upstream_id=excluded.backup_proxy_upstream_id,
@@ -186,6 +195,8 @@ export class ProfileRepository {
         profile.kernelVersion ?? null,
         profile.kernelUpgradeSourceId ?? null,
         profile.groupId ?? null,
+        JSON.stringify(profile.tags ?? []),
+        profile.deletedAt ?? null,
         profile.kernel,
         JSON.stringify(profile.fingerprint),
         profile.fingerprint.catalogVersion,
@@ -224,6 +235,16 @@ export class ProfileRepository {
       }
       return count;
     });
+  }
+
+  moveToTrash(id: Uuid, at: string): void {
+    this.handle.db.prepare(
+      "UPDATE profiles SET deleted_at = ?, status = 'idle', updated_at = ? WHERE id = ? AND deleted_at IS NULL",
+    ).run(at, at, id);
+  }
+
+  restore(id: Uuid, at: string): void {
+    this.handle.db.prepare('UPDATE profiles SET deleted_at = NULL, updated_at = ? WHERE id = ?').run(at, id);
   }
 
   delete(id: Uuid): void {

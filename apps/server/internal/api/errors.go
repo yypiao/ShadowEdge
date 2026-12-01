@@ -1,0 +1,55 @@
+package api
+
+import (
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"net/http"
+)
+
+type Error struct {
+	Code      string         `json:"code"`
+	Message   string         `json:"message"`
+	Details   map[string]any `json:"details,omitempty"`
+	Retryable bool           `json:"retryable"`
+}
+
+func (e *Error) Error() string { return e.Message }
+
+func NewError(code, message string) *Error {
+	return &Error{Code: code, Message: message}
+}
+
+func RetryableError(code, message string) *Error {
+	return &Error{Code: code, Message: message, Retryable: true}
+}
+
+func errorStatus(code string) int {
+	switch code {
+	case "E_PERMISSION_DENIED":
+		return http.StatusForbidden
+	case "E_AUTH_REQUIRED", "E_AUTH_SESSION_EXPIRED":
+		return http.StatusUnauthorized
+	case "E_SYNC_CONFLICT", "E_CONFIGURATION_BIND_CONFLICT":
+		return http.StatusConflict
+	case "E_AUTH_RATE_LIMITED":
+		return http.StatusTooManyRequests
+	default:
+		return http.StatusBadRequest
+	}
+}
+
+func WriteError(w http.ResponseWriter, err error) {
+	var apiErr *Error
+	if !errors.As(err, &apiErr) {
+		slog.Error("未处理异常", "error", err)
+		apiErr = RetryableError("E_INTERNAL", "服务器内部错误")
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.WriteHeader(http.StatusInternalServerError)
+		_ = json.NewEncoder(w).Encode(apiErr)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(errorStatus(apiErr.Code))
+	_ = json.NewEncoder(w).Encode(apiErr)
+}

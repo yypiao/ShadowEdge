@@ -117,7 +117,8 @@ export class ConfigurationTransfer {
       }
       case 'account-credential':
         this.deps.accountRepo.upsert({
-          ...resource.value.credential, id: resource.resourceId, password: resource.value.password,
+          ...resource.value.credential, id: resource.resourceId,
+          password: resource.value.password, totpSecret: resource.value.totpSecret,
         });
         this.deps.db.db.prepare('UPDATE account_credentials SET created_at=?,updated_at=? WHERE id=?')
           .run(resource.value.credential.createdAt, resource.value.credential.updatedAt, resource.resourceId);

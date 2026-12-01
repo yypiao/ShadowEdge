@@ -20,6 +20,7 @@ import { ProxyRepository } from '../src/main/services/proxy-repository.js';
 const executablePath = process.env.SHADOWEDGE_KERNEL_EXECUTABLE;
 const SMOKE = process.env.SHADOWEDGE_SMOKE === '1' && executablePath !== undefined;
 const PASSWORD = 'real-account-secret';
+const TOTP_SECRET = 'GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ';
 
 describe.skipIf(!SMOKE)('账号自动填充真实 Chromium 链路', () => {
   let dir: string;
@@ -42,9 +43,11 @@ describe.skipIf(!SMOKE)('账号自动填充真实 Chromium 链路', () => {
       response.end(`<!doctype html>
         <input id="email" type="email">
         <input id="password" type="password">
+        <input id="otp" type="text" inputmode="numeric">
         <button id="login" onclick="document.querySelector('#result').textContent =
           document.querySelector('#email').value + ':' +
-          (document.querySelector('#password').value === '${PASSWORD}' ? 'ok' : 'bad')">Login</button>
+          (document.querySelector('#password').value === '${PASSWORD}' ? 'ok' : 'bad') + ':' +
+          document.querySelector('#otp').value">Login</button>
         <output id="result"></output>`);
     });
     await new Promise<void>((resolve, reject) => {
@@ -89,6 +92,8 @@ describe.skipIf(!SMOKE)('账号自动填充真实 Chromium 链路', () => {
       passwordSelector: '#password',
       submitSelector: '#login',
       password: PASSWORD,
+      totp: { selector: '#otp', digits: 6, period: 30 },
+      totpSecret: TOTP_SECRET,
     });
     expect(credential).not.toHaveProperty('password');
     expect(await handlers['account:list'](profile.id)).toEqual([credential]);
@@ -147,9 +152,11 @@ describe.skipIf(!SMOKE)('账号自动填充真实 Chromium 链路', () => {
         profileId: profile.id,
         origin,
         submitted: false,
+        secondFactorFilled: true,
       });
       const submitted = await handlers['account:autofill']({ id: credential.id, submit: true });
       expect(submitted.submitted).toBe(true);
+      expect(submitted.secondFactorFilled).toBe(true);
       const extracted = await runGraph({
         entry: 'extract-result',
         nodes: {
@@ -160,11 +167,12 @@ describe.skipIf(!SMOKE)('账号自动填充真实 Chromium 链路', () => {
           },
         },
       });
-      expect(extracted.outputs).toEqual({ result: 'alice:ok' });
+      expect(extracted.outputs).toEqual({ result: expect.stringMatching(/^alice:ok:\d{6}$/) });
       const audit = handle.db
         .prepare("SELECT detail FROM audit_local WHERE action LIKE 'account:%'")
         .all();
       expect(JSON.stringify(audit)).not.toContain(PASSWORD);
+      expect(JSON.stringify(audit)).not.toContain(TOTP_SECRET);
       expect(JSON.stringify(audit)).not.toContain('"username":"alice"');
     } finally {
       if (launched) await handlers['profile:close'](profile.id);

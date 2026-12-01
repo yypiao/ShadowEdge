@@ -95,7 +95,7 @@ export type ConfigurationResourcePayload =
   | { resourceType: 'profile'; resourceId: Uuid; value: BrowserProfile }
   | { resourceType: 'proxy'; resourceId: Uuid; value: { credential: ProxyCredential; password?: string } }
   | { resourceType: 'profile-group'; resourceId: Uuid; value: ProfileGroup }
-  | { resourceType: 'account-credential'; resourceId: Uuid; value: { credential: AccountCredential; password: string } }
+  | { resourceType: 'account-credential'; resourceId: Uuid; value: { credential: AccountCredential; password: string; totpSecret?: string } }
   | { resourceType: 'rpa-workflow'; resourceId: Uuid; value: RpaWorkflow }
   | { resourceType: 'rpa-schedule'; resourceId: Uuid; value: { schedule: RpaSchedule; inputs?: Record<string, unknown> } }
   | { resourceType: 'proxy-resource-route'; resourceId: Uuid; value: ProxyResourceRoute };

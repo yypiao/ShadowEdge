@@ -39,6 +39,7 @@ export function CreateProfileDialog({ onClose, onCreated }: Props) {
   const [backupProxyUpstreamId, setBackupProxyUpstreamId] = useState('');
   const [autoFailover, setAutoFailover] = useState(true);
   const [groupId, setGroupId] = useState('');
+  const [tags, setTags] = useState('');
   const [startupUrls, setStartupUrls] = useState('');
   const [notes, setNotes] = useState('');
   const [seed, setSeed] = useState<string>(() => crypto.randomUUID());
@@ -92,6 +93,7 @@ export function CreateProfileDialog({ onClose, onCreated }: Props) {
         backupProxyUpstreamId: backupProxyUpstreamId || undefined,
         proxyFailover: { enabled: autoFailover },
         groupId: groupId || undefined,
+        tags: tags.split(/[,，]/).map((tag) => tag.trim()).filter(Boolean),
         startupUrls: startupUrls.split('\n').map((url) => url.trim()).filter(Boolean),
         notes: notes.trim() || undefined,
         platform: fpPlatform,
@@ -136,7 +138,7 @@ export function CreateProfileDialog({ onClose, onCreated }: Props) {
       toastError(error);
       setSubmitting(false);
     }
-  }, [name, appearance, count, platformTag, fpPlatform, proxyId, backupProxyId, backupProxyUpstreamId, proxyUpstreamId, autoFailover, groupId, startupUrls, notes, seed, selectedSite, onCreated]);
+  }, [name, appearance, count, platformTag, fpPlatform, proxyId, backupProxyId, backupProxyUpstreamId, proxyUpstreamId, autoFailover, groupId, tags, startupUrls, notes, seed, selectedSite, onCreated]);
 
   const input: React.CSSProperties = {
     width: '100%', padding: '8px 10px', borderRadius: 6, border: '1px solid #d1d5db', fontSize: 13, boxSizing: 'border-box',
@@ -210,6 +212,9 @@ export function CreateProfileDialog({ onClose, onCreated }: Props) {
           <option value="">未分组</option>
           {groups.map((group) => <option key={group.id} value={group.id}>{group.name}</option>)}
         </select>
+
+        <span style={label}>标签（可选，逗号分隔）</span>
+        <input aria-label="环境标签" style={input} value={tags} onChange={(event) => setTags(event.target.value)} placeholder="重点, 美区, 已验证" />
 
         <ProfileAppearanceEditor value={appearance} fallbackName={name.trim()} onChange={setAppearance} />
 

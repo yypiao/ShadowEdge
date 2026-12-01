@@ -3,6 +3,7 @@ import { existsSync } from 'node:fs';
 import { join, resolve, sep } from 'node:path';
 import type {
   BrowserProfile,
+  BrowserStorageState,
   ErrorPayload,
   FingerprintProfile,
   IpcApi,
@@ -59,9 +60,9 @@ import { autofillAccount } from './services/account-autofill.js';
 import { runLaunchGate } from './services/launch-gate.js';
 import type { GroupRepository } from './services/group-repository.js';
 import { deleteProfileWithDirectory, managedProfilePath, removeProfileDirectory } from './services/profile-directory.js';
-import { normalizeCreateInput, normalizeUpdateInput } from './services/profile-input.js';
+import { mergeProfileTags, normalizeCreateInput, normalizeTags, normalizeUpdateInput } from './services/profile-input.js';
 import { checkPlatformRegion, findPlatformSite, listPlatformPolicyCatalog } from './services/platform-policies.js';
-import { captureStorageState, openStartupPages, resolveStartupUrls, restoreOrCheckpointState, restoreSessionStorage, storageStateFailure, trackOpenTabs } from './services/profile-state.js';
+import { captureStorageState, openStartupPages, resolveStartupUrls, restoreOrCheckpointState, restoreSessionStorage, storageStateFailure, trackOpenTabs, trackSessionCookies } from './services/profile-state.js';
 import { captureProfileHistory, restoreProfileHistory } from './services/profile-history.js';
 import { commitKernelUpgrade, prepareKernelUpgrade } from './services/kernel-upgrade.js';
 import { RpaRecorder } from './services/rpa-recorder.js';
@@ -534,6 +535,7 @@ export function createHandlers(deps: HandlerDeps): Handlers {
         platformSiteId: selectedSite?.id,
         platformPolicyVersion: input.platformTag ? CURRENT_PLATFORM_POLICY_CATALOG_VERSION : undefined,
         groupId: input.groupId,
+        tags: input.tags ?? [],
         kernel: 'chromium-patched',
         kernelVersion,
         // 缺省跟随宿主机平台（紫鸟式同系微调哲学）；显式指定则尊重用户选择
@@ -571,7 +573,7 @@ export function createHandlers(deps: HandlerDeps): Handlers {
     'profile:update': async ({ id, patch }) => {
       const profile = requireProfile(id);
       const normalized = normalizeUpdateInput(patch);
-      requireGroup(normalized.groupId);
+      requireGroup(normalized.groupId ?? undefined);
       if (normalized.proxyId) requireProfileProxy(normalized.proxyId);
       if (normalized.backupProxyId && normalized.backupProxyId !== LOCAL_BACKUP_PROXY_ID) requireProfileProxy(normalized.backupProxyId);
       requireProfileUpstream(normalized.proxyUpstreamId, normalized.proxyId ?? profile.proxyId);
@@ -603,6 +605,7 @@ export function createHandlers(deps: HandlerDeps): Handlers {
       const updated: BrowserProfile = {
         ...profile,
         ...profilePatch,
+        groupId: normalized.groupId === null ? undefined : normalized.groupId ?? profile.groupId,
         fingerprint,
         // 普通编辑会脱离一键站点策略；需要区域约束时通过 switchSite 明确重选。
         platformSiteId: normalized.platformTag !== undefined || normalized.startupUrls !== undefined
@@ -635,6 +638,28 @@ export function createHandlers(deps: HandlerDeps): Handlers {
       }
       deps.audit.record('profile:update', 'profile', id, { fields: Object.keys(normalized) });
       return updated;
+    },
+
+    'profile:updateMany': async (input) => {
+      if (input.profileIds.length === 0 || input.profileIds.length > 100) {
+        throw new ShadowEdgeError('E_PROFILE_INVALID', '每次批量编辑需选择 1–100 个环境');
+      }
+      const addTags = normalizeTags(input.addTags);
+      const removeTags = normalizeTags(input.removeTags);
+      if (input.groupId === undefined && addTags.length === 0 && removeTags.length === 0) {
+        throw new ShadowEdgeError('E_PROFILE_INVALID', '请至少选择一项分组或标签修改');
+      }
+      return settleSequential(input.profileIds, (id) => {
+        const profile = requireProfile(id);
+        const tags = mergeProfileTags(profile.tags, addTags, removeTags);
+        return handlers['profile:update']({
+          id,
+          patch: {
+            ...(input.groupId === undefined ? {} : { groupId: input.groupId }),
+            ...(addTags.length > 0 || removeTags.length > 0 ? { tags } : {}),
+          },
+        });
+      });
     },
 
     'profile:prepareKernelUpgrade': async ({ profileId, targetVersion }) => {
@@ -706,8 +731,31 @@ export function createHandlers(deps: HandlerDeps): Handlers {
     'profile:delete': async (id) => {
       const profile = requireProfile(id);
       if (kernel.isActive(id)) {
-        throw new ShadowEdgeError('E_PROFILE_BUSY', '环境仍在运行或启动中，请先停止后再删除');
+        throw new ShadowEdgeError('E_PROFILE_BUSY', '环境仍在运行或启动中，请先停止后再移入回收站');
       }
+      const now = new Date().toISOString();
+      deps.profileRepo.moveToTrash(id, now);
+      deps.audit.record('profile:trash', 'profile', id);
+      return { ...profile, status: 'idle', deletedAt: now, updatedAt: now };
+    },
+
+    'profile:restore': async (id) => {
+      const profile = deps.profileRepo.getIncludingDeleted(id);
+      if (!profile) throw new ShadowEdgeError('E_PROFILE_NOT_FOUND', `环境 ${id} 不存在`);
+      if (profile.deletedAt) {
+        const now = new Date().toISOString();
+        deps.profileRepo.restore(id, now);
+        deps.audit.record('profile:restore', 'profile', id);
+        return { ...profile, deletedAt: undefined, updatedAt: now };
+      }
+      return profile;
+    },
+
+    'profile:deletePermanent': async (id) => {
+      const profile = deps.profileRepo.getIncludingDeleted(id);
+      if (!profile) throw new ShadowEdgeError('E_PROFILE_NOT_FOUND', `环境 ${id} 不存在`);
+      if (!profile.deletedAt) throw new ShadowEdgeError('E_PROFILE_INVALID', '请先将环境移入回收站，再执行永久删除');
+      if (kernel.isActive(id)) throw new ShadowEdgeError('E_PROFILE_BUSY', '环境仍在运行，无法永久删除');
       deleteProfileWithDirectory(deps.profileRepo, profilesDir, profile);
       deps.audit.record('profile:delete', 'profile', id);
     },
@@ -899,19 +947,20 @@ export function createHandlers(deps: HandlerDeps): Handlers {
                 await restoreSessionStorage(kernel.getAutomationContext(profile.id), pendingState);
               }
               stopTabTracking(profile.id);
-              tabTrackers.set(profile.id, trackOpenTabs(
-                kernel.getAutomationContext(profile.id),
-                (openTabs) => {
-                  try {
-                    const state = { ...(runtimeState ?? { cookies: [], origins: [] }), openTabs };
-                    runtimeState = state;
-                    deps.storageStateRepo.save(profile.id, state);
-                  } catch (error) {
-                    // 标签页记忆失败不应中断正在运行的业务浏览器。
-                    deps.logger.warn('增量保存标签页失败', { profileId: profile.id, error: String(error) });
-                  }
-                },
-              ));
+              const context = kernel.getAutomationContext(profile.id);
+              const checkpoint = (patch: Partial<BrowserStorageState>): void => {
+                try {
+                  const state = { ...(runtimeState ?? { cookies: [], origins: [] }), ...patch };
+                  runtimeState = state;
+                  deps.storageStateRepo.save(profile.id, state);
+                } catch (error) {
+                  // 增量检查点失败不中断业务浏览器，正常关闭仍会尝试完整快照。
+                  deps.logger.warn('增量保存环境状态失败', { profileId: profile.id, error: String(error) });
+                }
+              };
+              const stopOpenTabs = trackOpenTabs(context, (openTabs) => checkpoint({ openTabs }));
+              const stopCookies = trackSessionCookies(context, (cookies) => checkpoint({ cookies }));
+              tabTrackers.set(profile.id, () => { stopOpenTabs(); stopCookies(); });
               for (const failure of startupFailures) {
                 deps.audit.record('profile:startup-url-failed', 'profile', profile.id, {
                   url: failure.url,
@@ -1185,6 +1234,7 @@ export function createHandlers(deps: HandlerDeps): Handlers {
         profileId: result.profileId,
         origin: result.origin,
         submitted: result.submitted,
+        secondFactorFilled: result.secondFactorFilled,
       });
       return result;
     },

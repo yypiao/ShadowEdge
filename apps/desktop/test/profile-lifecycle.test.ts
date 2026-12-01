@@ -145,6 +145,8 @@ describe('桌面环境启动生命周期', () => {
     });
     await handlers['profile:close'](profile.id);
     await handlers['profile:delete'](profile.id);
+    expect(profiles.getIncludingDeleted(profile.id)?.deletedAt).toBeDefined();
+    await handlers['profile:deletePermanent'](profile.id);
     expect(profiles.get(profile.id)).toBeUndefined();
   });
 });

@@ -28,6 +28,7 @@ export function EditProfileDialog({ profile, onClose, onSaved, focusFingerprint 
   const [backupProxyUpstreamId, setBackupProxyUpstreamId] = useState(profile.backupProxyUpstreamId ?? '');
   const [autoFailover, setAutoFailover] = useState(profile.proxyFailover?.enabled ?? true);
   const [groupId, setGroupId] = useState(profile.groupId ?? '');
+  const [tags, setTags] = useState(profile.tags.join(', '));
   const [startupUrls, setStartupUrls] = useState(profile.startupUrls.join('\n'));
   const [notes, setNotes] = useState(profile.notes ?? '');
   const [timezone, setTimezone] = useState(profile.fingerprint.timezone);
@@ -79,7 +80,8 @@ export function EditProfileDialog({ profile, onClose, onSaved, focusFingerprint 
           backupProxyId: backupProxyId || undefined,
           backupProxyUpstreamId: backupProxyUpstreamId || undefined,
           proxyFailover: { enabled: autoFailover },
-          groupId: groupId || undefined,
+          groupId: groupId || null,
+          tags: tags.split(/[,，]/).map((tag) => tag.trim()).filter(Boolean),
           startupUrls: startupUrls.split('\n').map((url) => url.trim()).filter(Boolean),
           notes: notes.trim() || undefined,
           fingerprintOverrides: {
@@ -121,6 +123,9 @@ export function EditProfileDialog({ profile, onClose, onSaved, focusFingerprint 
             <option value="">未分组</option>
             {groups.map((group) => <option key={group.id} value={group.id}>{group.name}</option>)}
           </select>
+        </label>
+        <label style={label}>环境标签（逗号分隔）
+          <input aria-label="编辑环境标签" style={input} value={tags} onChange={(event) => setTags(event.target.value)} placeholder="重点, 美区, 已验证" />
         </label>
         <ProfileAppearanceEditor value={appearance} fallbackName={name.trim()} onChange={setAppearance} />
         <label style={label}>主代理（下次启动生效）

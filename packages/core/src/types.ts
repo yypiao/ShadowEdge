@@ -206,6 +206,10 @@ export interface BrowserProfile {
   /** 创建或显式切换站点时固定的策略目录快照，不随默认目录升级。 */
   platformPolicyVersion?: string;
   groupId?: Uuid;
+  /** 用户自定义管理标签，仅用于本地筛选与批量管理，不进入浏览器指纹。 */
+  tags: string[];
+  /** 回收站时间；缺省表示正常环境。永久删除前保留本地数据。 */
+  deletedAt?: IsoDateTime;
   kernel: KernelType;
   /** 签名分发内核的固定版本；不随全局激活版本自动漂移。开发路径模式可为空。 */
   kernelVersion?: string;
@@ -432,6 +436,7 @@ export interface ProfileCreateInput {
   platformTag?: string;
   platformSiteId?: string;
   groupId?: Uuid;
+  tags?: string[];
   proxyId?: Uuid;
   proxyUpstreamId?: Uuid;
   backupProxyId?: Uuid;
@@ -467,7 +472,9 @@ export interface ProfileUpdateInput {
   name?: string;
   appearance?: ProfileAppearance;
   platformTag?: string;
-  groupId?: Uuid;
+  /** null 表示明确移出分组；undefined 表示不修改。 */
+  groupId?: Uuid | null;
+  tags?: string[];
   proxyId?: Uuid;
   proxyUpstreamId?: Uuid;
   backupProxyId?: Uuid;
@@ -477,6 +484,14 @@ export interface ProfileUpdateInput {
   notes?: string;
   /** 手动地理纠偏；显式值优先于代理自动跟随，undefined 的 geolocation 表示清除坐标。 */
   fingerprintOverrides?: FingerprintEnvironmentOverrides;
+}
+
+/** 批量整理仅开放分组和标签；核心画像、代理与存储状态必须逐项编辑。 */
+export interface ProfileBatchUpdateInput {
+  profileIds: Uuid[];
+  groupId?: Uuid | null;
+  addTags?: string[];
+  removeTags?: string[];
 }
 
 export interface PlatformSitePolicy {
@@ -743,6 +758,13 @@ export interface RpaRun {
 // 账号凭据（密码明文永远不进入跨进程返回契约）
 // ---------------------------------------------------------------------------
 
+export interface AccountTotpSettings {
+  /** 仅允许匹配当前 Origin 页面内的验证码输入框。 */
+  selector: string;
+  digits: 6 | 8;
+  period: 30;
+}
+
 export interface AccountCredential {
   id: Uuid;
   profileId: Uuid;
@@ -753,6 +775,8 @@ export interface AccountCredential {
   usernameSelector: string;
   passwordSelector: string;
   submitSelector?: string;
+  /** 只暴露配置状态与目标选择器，密钥和实时验证码不进入渲染契约。 */
+  totp?: AccountTotpSettings;
   createdAt: IsoDateTime;
   updatedAt: IsoDateTime;
 }
@@ -761,6 +785,10 @@ export type AccountCredentialInput = Omit<AccountCredential, 'id' | 'createdAt' 
   id?: Uuid;
   /** 新建必填；更新省略时保留原密文。 */
   password?: string;
+  /** 配置或替换 TOTP 时提供；省略时保留原密钥。 */
+  totpSecret?: string;
+  /** 只有显式禁用才清除已保存的二步验证配置与密文。 */
+  disableTotp?: boolean;
 };
 
 export interface AccountAutofillResult {
@@ -768,6 +796,7 @@ export interface AccountAutofillResult {
   profileId: Uuid;
   origin: string;
   submitted: boolean;
+  secondFactorFilled: boolean;
 }
 
 // ---------------------------------------------------------------------------

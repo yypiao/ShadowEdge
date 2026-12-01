@@ -19,7 +19,9 @@ const TARGET_LABELS: Record<LocalAuditTargetType, string> = {
 const ACTION_LABELS: Record<string, string> = {
   'profile:create': '创建环境',
   'profile:update': '编辑环境',
-  'profile:delete': '删除环境',
+  'profile:trash': '环境移入回收站',
+  'profile:restore': '恢复环境',
+  'profile:delete': '永久删除环境',
   'profile:launch': '启动环境',
   'profile:launch-failed': '环境启动失败',
   'profile:startup-url-failed': '启动页面加载失败',

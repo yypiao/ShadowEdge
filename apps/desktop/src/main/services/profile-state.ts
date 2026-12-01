@@ -197,6 +197,75 @@ export function trackOpenTabs(
   return dispose;
 }
 
+interface SessionCookiePage {
+  on(event: 'framenavigated', listener: () => void): void;
+  off(event: 'framenavigated', listener: () => void): void;
+}
+
+interface SessionCookieContext<P extends SessionCookiePage> {
+  pages(): P[];
+  cookies(): Promise<BrowserStorageState['cookies']>;
+  on(event: 'page', listener: (page: P) => void): void;
+  on(event: 'close', listener: () => void): void;
+  off(event: 'page', listener: (page: P) => void): void;
+  off(event: 'close', listener: () => void): void;
+}
+
+/** 会话 Cookie 不一定写入磁盘；导航后与低频检查点可避免直接关窗丢失刚完成的登录。 */
+export function trackSessionCookies<P extends SessionCookiePage>(
+  context: SessionCookieContext<P>,
+  save: (cookies: BrowserStorageState['cookies']) => void,
+): () => void {
+  let disposed = false;
+  let timer: NodeJS.Timeout | undefined;
+  let captureVersion = 0;
+  const persist = async (): Promise<void> => {
+    if (disposed) return;
+    const version = ++captureVersion;
+    try {
+      const cookies = await context.cookies();
+      // 较慢的旧快照不能覆盖更新后的登录状态。
+      if (!disposed && version === captureVersion) save(cookies);
+    } catch {
+      // 窗口销毁时 CDP 会立即断开；正常退出仍由完整关闭快照兜底。
+    }
+  };
+  const schedule = (): void => {
+    if (disposed) return;
+    if (timer) clearTimeout(timer);
+    timer = setTimeout(() => {
+      timer = undefined;
+      void persist();
+    }, 250);
+  };
+  const listeners = new Map<P, () => void>();
+  const watch = (page: P): void => {
+    if (disposed || listeners.has(page)) return;
+    const changed = (): void => schedule();
+    listeners.set(page, changed);
+    page.on('framenavigated', changed);
+  };
+  const dispose = (): void => {
+    if (disposed) return;
+    disposed = true;
+    captureVersion += 1;
+    if (timer) clearTimeout(timer);
+    timer = undefined;
+    clearInterval(interval);
+    context.off('page', watch);
+    context.off('close', dispose);
+    for (const [page, changed] of listeners) page.off('framenavigated', changed);
+    listeners.clear();
+  };
+  const interval = setInterval(schedule, 30000);
+  interval.unref();
+  context.on('page', watch);
+  context.on('close', dispose);
+  for (const page of context.pages()) watch(page);
+  void persist();
+  return dispose;
+}
+
 interface StartupNavigationPage {
   url(): string;
   goto(url: string, options: { waitUntil: 'domcontentloaded'; timeout: number }): Promise<unknown>;

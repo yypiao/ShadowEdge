@@ -29,7 +29,7 @@ import { getPlatformPolicyCatalog, siteForProfile } from './platform-policies.js
 const KDF_ITERATIONS = 210000;
 
 type BackupProxy = ProxyCredential & { password?: string };
-type BackupAccount = AccountCredential & { password: string };
+type BackupAccount = AccountCredential & { password: string; totpSecret?: string };
 interface BackupSchedule {
   schedule: RpaSchedule;
   inputs?: Record<string, unknown>;
@@ -95,10 +95,10 @@ export async function exportProfileBackup(
   if (!profile) throw new ShadowEdgeError('E_PROFILE_NOT_FOUND', `环境 ${profileId} 不存在`);
   const context = deps.kernel.getAutomationContext(profileId);
   const storageState = await captureStorageState(context);
-  const accounts = deps.accountRepo?.list(profileId).map((credential) => ({
-    ...credential,
-    password: deps.accountRepo!.reveal(credential.id).password,
-  })) ?? [];
+  const accounts = deps.accountRepo?.list(profileId).map((credential) => {
+    const { credential: _credential, ...secrets } = deps.accountRepo!.reveal(credential.id);
+    return { ...credential, ...secrets };
+  }) ?? [];
   const workflows = deps.rpaRepo?.listWorkflows() ?? [];
   const schedules = deps.rpaRepo?.listSchedules()
     .filter((schedule) => schedule.profileIds.includes(profileId))
@@ -231,12 +231,13 @@ export function importProfileBackup(
       }
       deps.storageStateRepo.save(id, payload.storageState);
       for (const account of payload.accounts ?? []) {
-        const { password, ...credential } = account;
+        const { password, totpSecret, ...credential } = account;
         deps.accountRepo!.upsert({
           ...credential,
           id: randomUUID() as Uuid,
           profileId: id,
           password,
+          totpSecret,
         });
       }
       for (const workflow of payload.workflows ?? []) {
@@ -520,7 +521,10 @@ function isBackupAccount(value: unknown): value is BackupAccount {
     typeof value.label === 'string' && typeof value.origin === 'string' &&
     typeof value.username === 'string' && typeof value.usernameSelector === 'string' &&
     typeof value.passwordSelector === 'string' && typeof value.password === 'string' && value.password.length > 0 &&
-    (value.submitSelector === undefined || typeof value.submitSelector === 'string');
+    (value.submitSelector === undefined || typeof value.submitSelector === 'string') &&
+    (value.totpSecret === undefined || typeof value.totpSecret === 'string') &&
+    (value.totp === undefined || (isRecord(value.totp) && typeof value.totp.selector === 'string' &&
+      (value.totp.digits === 6 || value.totp.digits === 8) && value.totp.period === 30));
 }
 
 function isRpaGraph(value: unknown): value is RpaWorkflow['graph'] {

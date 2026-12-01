@@ -8,7 +8,7 @@
     "node": ">=22"
   },
   "scripts": {
-    "build": "tsc -b packages/core packages/crypto packages/fingerprint packages/proxy packages/kernel packages/rpa packages/sync packages/sdk apps/server",
+    "build": "tsc -b packages/core packages/crypto packages/fingerprint packages/proxy packages/kernel packages/rpa packages/sync packages/sdk",
     "dev": "pnpm --parallel -r dev",
     "dev:desktop": "pnpm --filter @shadowedge/desktop dev",
     "dev:server": "pnpm --filter @shadowedge/server dev",
@@ -22,7 +22,10 @@
     "probe:matrix": "node scripts/probe/run.mjs",
     "update-ua-catalog": "pnpm --filter @shadowedge/fingerprint build && pnpm --filter @shadowedge/fingerprint update-catalog",
     "probe:compare": "node scripts/probe/compare.mjs",
-    "open:latest": "node scripts/open-latest-browser.mjs"
+    "open:latest": "node scripts/open-latest-browser.mjs",
+    "build:server": "pnpm --filter @shadowedge/server build",
+    "test:server": "pnpm --filter @shadowedge/server test",
+    "test:all": "pnpm test && pnpm test:server"
   },
   "devDependencies": {
     "@eslint/js": "^9.17.0",
@@ -34,6 +37,7 @@
     "tsx": "^4.19.2",
     "typescript": "^5.7.2",
     "typescript-eslint": "^8.72.1",
-    "vitest": "^5.0.5"
+    "vitest": "^5.0.5",
+    "mysql2": "^3.24.6"
   }
 }

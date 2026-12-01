@@ -12,7 +12,7 @@
 - [x] 同步管理器（`sync/`）
 - [x] OpenAPI 客户端（`sdk/`）
 - [x] Electron 主进程 + IPC 桥接 + React 渲染层
-- [x] Fastify 后端（`apps/server/`）
+- [x] Go 后端（`apps/server/`）
 - [ ] 架构文档、路线图、反检测技术方案
 
 ## Phase 1 — 可运行桌面客户端

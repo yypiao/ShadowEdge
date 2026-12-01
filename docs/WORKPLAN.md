@@ -42,7 +42,7 @@
 
 ### 阶段 0 — 骨架（已完成 ✅）
 
-- monorepo、core 契约、IPC 白名单、8 个领域包、Electron/Fastify 骨架
+- monorepo、core 契约、IPC 白名单、8 个领域包、Electron/Go 服务端骨架
 - seed 指纹生成器、信封加密、18 个单测全绿
 
 ### 阶段 1 — 指纹护城河（当前，先做）
