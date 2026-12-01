@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { BrowserOpfsEntrySnapshot, BrowserStorageState } from '@shadowedge/core';
-import { countOpfsFiles, ensureContextHasPage, resolveStartupUrls, withinOpfsBudget } from '../src/main/services/profile-state.js';
+import { countOpfsFiles, ensureContextHasPage, resolveStartupUrls, trackSessionCookies, withinOpfsBudget } from '../src/main/services/profile-state.js';
 
 function stateWithOpfs(...origins: BrowserOpfsEntrySnapshot[][]): BrowserStorageState {
   return {
@@ -77,5 +77,52 @@ describe('持久化浏览器状态恢复', () => {
     await ensureContextHasPage(context);
 
     expect(pages).toHaveLength(1);
+  });
+
+  it('导航后增量保存会话 Cookie，关闭跟踪后不再写入旧快照', async () => {
+    class FakePage {
+      private readonly listeners = new Set<() => void>();
+      on(_event: 'framenavigated', listener: () => void): void { this.listeners.add(listener); }
+      off(_event: 'framenavigated', listener: () => void): void { this.listeners.delete(listener); }
+      navigate(): void { for (const listener of this.listeners) listener(); }
+    }
+    class FakeContext {
+      readonly page = new FakePage();
+      private readonly pageListeners = new Set<(page: FakePage) => void>();
+      readonly closeListeners = new Set<() => void>();
+      cookieJar: BrowserStorageState['cookies'] = [];
+      pages(): FakePage[] { return [this.page]; }
+      async cookies(): Promise<BrowserStorageState['cookies']> { return this.cookieJar; }
+      on(event: 'page', listener: (page: FakePage) => void): void;
+      on(event: 'close', listener: () => void): void;
+      on(event: 'page' | 'close', listener: ((page: FakePage) => void) | (() => void)): void {
+        if (event === 'page') this.pageListeners.add(listener as (page: FakePage) => void);
+        else this.closeListeners.add(listener as () => void);
+      }
+      off(event: 'page', listener: (page: FakePage) => void): void;
+      off(event: 'close', listener: () => void): void;
+      off(event: 'page' | 'close', listener: ((page: FakePage) => void) | (() => void)): void {
+        if (event === 'page') this.pageListeners.delete(listener as (page: FakePage) => void);
+        else this.closeListeners.delete(listener as () => void);
+      }
+    }
+    const context = new FakeContext();
+    const page = context.page;
+    const saved: BrowserStorageState['cookies'][] = [];
+    const dispose = trackSessionCookies(context, (value) => saved.push(value));
+    await expect.poll(() => saved.length).toBe(1);
+
+    context.cookieJar = [{
+      name: 'shop_session', value: 'alice', domain: 'shop.test', path: '/', expires: -1,
+      httpOnly: true, secure: true, sameSite: 'Lax',
+    }];
+    page.navigate();
+    await expect.poll(() => saved.at(-1)?.[0]?.value, { timeout: 3000 }).toBe('alice');
+    const count = saved.length;
+    dispose();
+    for (const listener of context.closeListeners) listener();
+    page.navigate();
+    await new Promise((resolve) => setTimeout(resolve, 350));
+    expect(saved.length).toBe(count);
   });
 });

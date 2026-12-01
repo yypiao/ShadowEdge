@@ -98,6 +98,7 @@ input::placeholder, textarea::placeholder { color: #a1a8b8; opacity: 1; }
 .stat-icon.amber { color: #b08439; background: #fff7e9; }
 .stat-value { color: #252b3a; font-size: 23px; font-weight: 680; line-height: 1; letter-spacing: -.5px; }
 .stat-label { margin-top: 7px; color: #858da0; font-size: 11px; }
+.session-restore-banner strong { margin-right: 8px; color: #596579; font-weight: 650; }
 
 .profile-panel { border: 1px solid var(--line); border-radius: 12px; background: #fff; box-shadow: 0 2px 8px rgba(31,40,68,.025); overflow: hidden; }
 .profile-toolbar { display: flex; align-items: center; gap: 9px; padding: 14px 16px; border-bottom: 1px solid #edeef3; }

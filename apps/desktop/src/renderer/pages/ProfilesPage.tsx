@@ -162,6 +162,7 @@ export function ProfilesPage() {
   const close = async (profileId: string) => {
     try {
       await window.shadowedge.api['profile:close'](profileId);
+      useStore.getState().toast('info', '环境已停止，登录态已加密保存');
     } catch (error) {
       toastError(error);
     }
@@ -306,6 +307,11 @@ export function ProfilesPage() {
         <div className="stat-card"><div className="stat-icon amber"><Icon name="globe" size={19} /></div><div><div className="stat-value">{configuredCount}</div><div className="stat-label">已配置代理</div></div></div>
         <div className="stat-card"><div className="stat-icon red"><Icon name="alert" size={19} /></div><div><div className="stat-value">{errorCount}</div><div className="stat-label">异常环境</div></div></div>
       </section>
+
+      <div className="security-banner session-restore-banner">
+        <Icon name="shield" size={16} />
+        <span><strong>登录态自动保护</strong>重新打开环境会恢复 Cookie、站点数据和上次页面；停止环境或退出应用时会生成完整加密快照。</span>
+      </div>
 
       <section className="profile-panel" aria-label="环境列表">
         <div className="profile-view-tabs" aria-label="环境视图">

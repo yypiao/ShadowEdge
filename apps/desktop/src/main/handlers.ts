@@ -3,6 +3,7 @@ import { existsSync } from 'node:fs';
 import { join, resolve, sep } from 'node:path';
 import type {
   BrowserProfile,
+  BrowserStorageState,
   ErrorPayload,
   FingerprintProfile,
   IpcApi,
@@ -61,7 +62,7 @@ import type { GroupRepository } from './services/group-repository.js';
 import { deleteProfileWithDirectory, managedProfilePath, removeProfileDirectory } from './services/profile-directory.js';
 import { mergeProfileTags, normalizeCreateInput, normalizeTags, normalizeUpdateInput } from './services/profile-input.js';
 import { checkPlatformRegion, findPlatformSite, listPlatformPolicyCatalog } from './services/platform-policies.js';
-import { captureStorageState, openStartupPages, resolveStartupUrls, restoreOrCheckpointState, restoreSessionStorage, storageStateFailure, trackOpenTabs } from './services/profile-state.js';
+import { captureStorageState, openStartupPages, resolveStartupUrls, restoreOrCheckpointState, restoreSessionStorage, storageStateFailure, trackOpenTabs, trackSessionCookies } from './services/profile-state.js';
 import { captureProfileHistory, restoreProfileHistory } from './services/profile-history.js';
 import { commitKernelUpgrade, prepareKernelUpgrade } from './services/kernel-upgrade.js';
 import { RpaRecorder } from './services/rpa-recorder.js';
@@ -940,19 +941,20 @@ export function createHandlers(deps: HandlerDeps): Handlers {
                 await restoreSessionStorage(kernel.getAutomationContext(profile.id), pendingState);
               }
               stopTabTracking(profile.id);
-              tabTrackers.set(profile.id, trackOpenTabs(
-                kernel.getAutomationContext(profile.id),
-                (openTabs) => {
-                  try {
-                    const state = { ...(runtimeState ?? { cookies: [], origins: [] }), openTabs };
-                    runtimeState = state;
-                    deps.storageStateRepo.save(profile.id, state);
-                  } catch (error) {
-                    // 标签页记忆失败不应中断正在运行的业务浏览器。
-                    deps.logger.warn('增量保存标签页失败', { profileId: profile.id, error: String(error) });
-                  }
-                },
-              ));
+              const context = kernel.getAutomationContext(profile.id);
+              const checkpoint = (patch: Partial<BrowserStorageState>): void => {
+                try {
+                  const state = { ...(runtimeState ?? { cookies: [], origins: [] }), ...patch };
+                  runtimeState = state;
+                  deps.storageStateRepo.save(profile.id, state);
+                } catch (error) {
+                  // 增量检查点失败不中断业务浏览器，正常关闭仍会尝试完整快照。
+                  deps.logger.warn('增量保存环境状态失败', { profileId: profile.id, error: String(error) });
+                }
+              };
+              const stopOpenTabs = trackOpenTabs(context, (openTabs) => checkpoint({ openTabs }));
+              const stopCookies = trackSessionCookies(context, (cookies) => checkpoint({ cookies }));
+              tabTrackers.set(profile.id, () => { stopOpenTabs(); stopCookies(); });
               for (const failure of startupFailures) {
                 deps.audit.record('profile:startup-url-failed', 'profile', profile.id, {
                   url: failure.url,
