@@ -334,7 +334,10 @@ describe.skipIf(!SMOKE)('真实 Chromium 按站点按 Tab 网络路由', () => {
       resolveProxy: async (_profileId, proxyId) => {
         const server = proxies.get(proxyId);
         if (!server) throw new Error('未知测试代理');
-        return { protocol: 'http', host: '127.0.0.1', port: portOf(server) };
+        return {
+          protocol: 'http', host: '127.0.0.1', port: portOf(server),
+          label: proxyId === 'first-primary' ? '英国 3 · 宁波' : '第二环境主代理',
+        };
       },
     });
     first = makeProfile(dir, 'first');
@@ -383,7 +386,7 @@ describe.skipIf(!SMOKE)('真实 Chromium 按站点按 Tab 网络路由', () => {
       '--unsafely-treat-insecure-origin-as-secure='
       + `http://worker-page.example:${portOf(web)},http://worker-platform-page.tiktok.com:${portOf(web)}`,
     ];
-    await kernel.launch(first, { profileId: first.id, extraArgs });
+    await kernel.launch(first, { profileId: first.id, primaryExitIp: '203.0.113.10', extraArgs });
     await kernel.launch(second, { profileId: second.id, extraArgs });
   }, 90000);
 
@@ -407,6 +410,10 @@ describe.skipIf(!SMOKE)('真实 Chromium 按站点按 Tab 网络路由', () => {
     const initial = await kernel.inspectTabNetworkRouting(first.id, platformPage);
     expect(initial).toMatchObject({ mode: 'auto', controlVisible: true, platformTab: false });
     expect(initial.tabId).toBeGreaterThan(0);
+    const native = await kernel.inspectNativeProxyStatus(first.id);
+    expect(native).toMatchObject({ visibleCount: 1 });
+    expect(native?.message).toContain('主代理 · 英国 3 · 宁波');
+    expect(native?.message).toContain('出口 IP：203.0.113.10');
 
     await platformPage.goto(url('seller.tiktok.com', '/cookie'), { waitUntil: 'domcontentloaded' });
     const platformProxyConnections = targetCount(firstProxy, 'seller.tiktok.com');

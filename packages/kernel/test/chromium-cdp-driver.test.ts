@@ -6,6 +6,7 @@ import {
   browserChildEnvironment,
   encodeFingerprintPortrait,
   resolveKernelExecutable,
+  nativeProxyStatusUpdate,
 } from '../src/drivers/chromium-cdp.js';
 import type { KernelDriver, RunningInstance } from '../src/driver.js';
 
@@ -25,10 +26,41 @@ function makeSpec(): Parameters<KernelDriver['launch']>[0] {
     createdAt: now,
     updatedAt: now,
   };
-  return { profile, options: { profileId: 'p1' } };
+  return { profile, options: { profileId: 'p1' }, routeDisplay: { hasProxy: false } };
 }
 
 describe('chromium-cdp 驱动', () => {
+  it('原生线路状态使用当前生效出口，并保留用户配置名称与地址', () => {
+    const display = {
+      hasProxy: true,
+      primaryLabel: '英国 3 · 宁波',
+      primaryAddress: '115.238.144.149:9998',
+      backupLabel: 'AWS 日本 10',
+      backupAddress: '192.0.2.10:8080',
+      primaryExitIp: '203.0.113.10',
+    };
+    const base = {
+      profileId: 'p1', primaryProxyId: 'primary', backupProxyId: 'backup',
+      switchedHostCount: 0, routes: [],
+    };
+    expect(nativeProxyStatusUpdate({ ...base, active: 'primary' }, display)).toMatchObject({
+      active: 'primary', exitIp: '203.0.113.10', primaryLabel: '英国 3 · 宁波',
+      primaryAddress: '115.238.144.149:9998', backupLabel: 'AWS 日本 10',
+    });
+    expect(nativeProxyStatusUpdate({
+      ...base, active: 'backup', switchedHostCount: 1,
+      routes: [{
+        profileId: 'p1', scope: 'profile', active: 'backup', backupProxyId: 'backup',
+        changedAt: new Date().toISOString(), kind: 'temporary-profile', pinnedForSession: false,
+        backupExitIp: '198.51.100.20',
+      }],
+    }, display)).toMatchObject({ active: 'backup', exitIp: '198.51.100.20' });
+    expect(nativeProxyStatusUpdate({ ...base, active: 'unavailable' }, display).exitIp).toBeUndefined();
+    expect(nativeProxyStatusUpdate(
+      { ...base, active: 'primary' }, { ...display, hasProxy: false },
+    ).exitIp).toBeUndefined();
+  });
+
   it('resolveKernelExecutable：路径不存在时返回 undefined 走回退', () => {
     const configured = process.env.SHADOWEDGE_KERNEL_EXECUTABLE;
     delete process.env.SHADOWEDGE_KERNEL_EXECUTABLE;

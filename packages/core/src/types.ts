@@ -513,6 +513,8 @@ export interface LaunchOptions {
   remoteDebugging?: boolean;
   /** 忽略代理健康检查强制启动，仅用于排障。 */
   ignoreProxyCheck?: boolean;
+  /** 启动闸门实测的主代理出口；由主进程覆盖写入，仅用于原生线路展示。 */
+  primaryExitIp?: string;
   extraArgs?: string[];
 }
 

@@ -154,7 +154,7 @@ export async function resolveDesktopProxy(
     let clashExit = false;
     if (proxyId === LOCAL_BACKUP_PROXY_ID) {
       // 内置本地代理不是代理库凭据；主备入口共用同一套自动发现与显式前置链路。
-      endpoint = { ...resolveLocalUpstream() };
+      endpoint = { ...resolveLocalUpstream(), label: '本地代理' };
     } else {
       const credential = deps.proxyRepo.get(proxyId);
       if (!credential) throw new ShadowEdgeError('E_PROXY_NOT_FOUND', `代理 ${proxyId} 不存在`);
@@ -167,13 +167,14 @@ export async function resolveDesktopProxy(
           throw new ShadowEdgeError('E_PROXY_PROVIDER_UNAVAILABLE', 'Clash Verge 路由服务未启用', { retryable: true });
         }
         const lease = await deps.mihomoRoutes.acquire(credential.externalRef);
-        endpoint = { ...lease.endpoint };
+        endpoint = { ...lease.endpoint, label: credential.label };
         releases.push(lease.release);
       } else {
         endpoint = {
           protocol: credential.protocol === 'socks5' ? 'socks5' : 'http',
           host: credential.host,
           port: credential.port,
+          label: credential.label,
           username: credential.username,
           password: deps.proxyRepo.reveal(proxyId),
         };
@@ -185,6 +186,7 @@ export async function resolveDesktopProxy(
       const {
         upstream: _nestedUpstream,
         fallbackUpstream: _fallbackUpstream,
+        label: _upstreamLabel,
         release: upstreamRelease,
         ...hop
       } = resolvedHop;
@@ -818,14 +820,19 @@ export function createHandlers(deps: HandlerDeps): Handlers {
         if (kernel.isActive(profile.id)) {
           throw new ShadowEdgeError('E_PROFILE_BUSY', `环境 ${profile.id} 已在运行或启动中`);
         }
+        let primaryExitIp: string | undefined;
         await runLaunchGate(
           { profile, ignoreProxyCheck: options.ignoreProxyCheck },
           {
-            checkProxy: (proxyId) => getProxyHealth(
-              proxyId,
-              false,
-              proxyId === profile.proxyId ? profile.proxyUpstreamId : profile.backupProxyUpstreamId,
-            ),
+            checkProxy: async (proxyId) => {
+              const health = await getProxyHealth(
+                proxyId,
+                false,
+                proxyId === profile.proxyId ? profile.proxyUpstreamId : profile.backupProxyUpstreamId,
+              );
+              if (proxyId === profile.proxyId && health.reachable) primaryExitIp = health.exitIp;
+              return health;
+            },
           },
         );
         deps.profileRepo.save({ ...profile, status: 'launching' });
@@ -841,7 +848,7 @@ export function createHandlers(deps: HandlerDeps): Handlers {
             await restoreProfileHistory(managedProfilePath(profilesDir, profile.id), pendingState?.history);
             restoredHistoryDirectory = pendingState?.history !== undefined;
           }
-          const result = await kernel.launch(profile, options);
+          const result = await kernel.launch(profile, { ...options, primaryExitIp });
           launchCompleted = true;
           // 同步检查避免在 await 间隙浏览器退出后，又被这里写回 running。
           if (!kernel.isActive(profile.id)) {

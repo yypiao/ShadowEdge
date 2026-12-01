@@ -8,7 +8,7 @@ import {
   PatchrightDriver,
   readBrowserProcessId,
 } from './patchright.js';
-import type { KernelDriver, KernelLaunchSpec, RunningInstance } from '../driver.js';
+import type { KernelDriver, KernelLaunchSpec, NativeProxyRouteDisplay, RunningInstance } from '../driver.js';
 import { createKernelLaunchAuthorization, KERNEL_LAUNCH_KEK_ENV } from '../launch-token.js';
 import { applyMacDockProfileAppearance } from '../mac-dock-tile.js';
 
@@ -25,15 +25,39 @@ const log = createConsoleLogger({ driver: 'chromium-cdp' });
 
 type NativeProxyRoute = 'primary' | 'backup' | 'partial-backup' | 'failed';
 
+export interface NativeProxyStatusUpdate {
+  active: NativeProxyRoute;
+  exitIp?: string;
+  backupExitStatus?: ProfileProxyStatus['backupExitStatus'];
+  hasProxy: boolean;
+  primaryLabel?: string;
+  primaryAddress?: string;
+  backupLabel?: string;
+  backupAddress?: string;
+}
+
+export function nativeProxyStatusUpdate(
+  status: ProfileProxyStatus,
+  display: NativeProxyRouteDisplay,
+): NativeProxyStatusUpdate {
+  return {
+    active: status.active === 'unavailable' ? 'failed' : status.active,
+    exitIp: display.hasProxy && status.active === 'backup'
+      ? status.routes.find((route) => route.active === 'backup' && route.backupExitIp)?.backupExitIp
+      : display.hasProxy && status.active !== 'unavailable' ? display.primaryExitIp : undefined,
+    backupExitStatus: status.backupExitStatus,
+    hasProxy: display.hasProxy,
+    primaryLabel: display.primaryLabel,
+    primaryAddress: display.primaryAddress,
+    backupLabel: display.backupLabel,
+    backupAddress: display.backupAddress,
+  };
+}
+
 interface ShadowEdgeProxyStatusSession {
   send(
     method: 'Browser.setShadowEdgeProxyStatus',
-    params: {
-      authorization: string;
-      active: NativeProxyRoute;
-      exitIp?: string;
-      backupExitStatus?: ProfileProxyStatus['backupExitStatus'];
-    },
+    params: { authorization: string } & NativeProxyStatusUpdate,
   ): Promise<{ shown: boolean }>;
   send(
     method: 'Browser.getShadowEdgeProxyStatus',
@@ -105,6 +129,7 @@ interface NativeProxyStatusUpdater {
 export async function createNativeProxyStatusUpdater(
   context: BrowserContext,
   authorization: string,
+  display: NativeProxyRouteDisplay,
 ): Promise<NativeProxyStatusUpdater | undefined> {
   const browser = context.browser();
   if (!browser) return undefined;
@@ -117,12 +142,9 @@ export async function createNativeProxyStatusUpdater(
   const update = (status: ProfileProxyStatus): Promise<boolean> => {
     const task = queue.then(async () => {
       if (closed) return false;
-      const active: NativeProxyRoute = status.active === 'unavailable' ? 'failed' : status.active;
       const result = await nativeSession.send('Browser.setShadowEdgeProxyStatus', {
         authorization,
-        active,
-        exitIp: status.routes.find((route) => route.active === 'backup' && route.backupExitIp)?.backupExitIp,
-        backupExitStatus: status.backupExitStatus,
+        ...nativeProxyStatusUpdate(status, display),
       });
       return result.shown;
     });
@@ -217,7 +239,7 @@ export class ChromiumCdpDriver implements KernelDriver {
     try {
       context = await chromium.launchPersistentContext(userDataDir, {
         ...contextOptions,
-        // Patchright 默认禁用全部 InfoBar；自研内核必须保留浏览器进程原生代理提示。
+        // 保留旧内核的原生提示回退；新内核使用右上角线路控件，不再展示 InfoBar。
         ignoreDefaultArgs: ['--disable-infobars'],
         args: [
           ...contextOptions.args,
@@ -243,7 +265,7 @@ export class ChromiumCdpDriver implements KernelDriver {
     }
     await context.addInitScript({ content: injectionScript });
     await applyMacDockProfileAppearance(context, spec.profile);
-    const nativeProxyStatus = await createNativeProxyStatusUpdater(context, authorization.token)
+    const nativeProxyStatus = await createNativeProxyStatusUpdater(context, authorization.token, spec.routeDisplay)
       .catch(() => undefined);
     const routers = new Map<Page, NativeTabNetworkRouter>();
     const routerFor = async (page: Page): Promise<NativeTabNetworkRouter> => {
@@ -256,7 +278,7 @@ export class ChromiumCdpDriver implements KernelDriver {
     const showNativeRouting = async (page: Page): Promise<void> => {
       await (await routerFor(page)).inspect();
     };
-    // 原生全局 InfoBar 会覆盖后续新 Tab；这里注册事件并确保启动页立即显示。
+    // 新 Tab 创建后同步一次原生路由状态，确保紧凑控件与当前页面一致。
     const onPage = (page: Page): void => {
       void showNativeRouting(page).catch(() => undefined);
     };

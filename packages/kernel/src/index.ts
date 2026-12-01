@@ -4,6 +4,7 @@ import { LOCAL_BACKUP_PROXY_ID, ShadowEdgeError } from '@shadowedge/core';
 import { resolveLocalUpstream, startFailoverRelay, startRelay, type FailoverRelayHandle, type RelayHandle } from '@shadowedge/proxy';
 import type {
   KernelDriver,
+  NativeProxyRouteDisplay,
   ResolvedProxy,
   ResolvedUpstreamProxy,
   RunningInstance,
@@ -16,6 +17,7 @@ import { runConnectionPreflight } from './connection-preflight.js';
 export type {
   KernelDriver,
   KernelLaunchSpec,
+  NativeProxyRouteDisplay,
   ResolvedProxy,
   ResolvedUpstreamProxy,
   RunningInstance,
@@ -101,6 +103,10 @@ export class BrowserKernel {
     let closeNetworkFailover: (() => Promise<void>) | undefined;
     let failoverRelay: FailoverRelayHandle | undefined;
     let proxy: ResolvedProxy | undefined;
+    const routeDisplay: NativeProxyRouteDisplay = {
+      hasProxy: Boolean(profile.proxyId),
+      primaryExitIp: options.primaryExitIp,
+    };
     let relayClosed = false;
     const releases: Array<() => Promise<void>> = [];
     const resolveUpstream = async (proxyId: Uuid, upstreamId?: Uuid): Promise<ResolvedUpstreamProxy | undefined> => {
@@ -155,7 +161,9 @@ export class BrowserKernel {
         if (!upstream) {
           throw new ShadowEdgeError('E_PROXY_NOT_FOUND', '主代理无法解析，已阻止直连启动');
         }
-        const { upstream: firstHop, fallbackUpstream, release: _primaryRelease, ...relayProxy } = upstream;
+        routeDisplay.primaryLabel = upstream.label;
+        routeDisplay.primaryAddress = `${upstream.host}:${upstream.port}`;
+        const { upstream: firstHop, fallbackUpstream, release: _primaryRelease, label: _primaryLabel, ...relayProxy } = upstream;
         const backup = profile.backupProxyId && profile.proxyFailover?.enabled !== false
           ? profile.backupProxyId === LOCAL_BACKUP_PROXY_ID
             ? await (async (): Promise<ResolvedUpstreamProxy> => {
@@ -163,7 +171,7 @@ export class BrowserKernel {
               if (!profile.backupProxyUpstreamId) return local;
               const resolvedHop = await resolveUpstream(profile.backupProxyUpstreamId);
               if (!resolvedHop) throw new ShadowEdgeError('E_PROXY_NOT_FOUND', '备用前置代理无法解析');
-              const { upstream: _ignored, fallbackUpstream: _ignoredFallback, release: _release, ...hop } = resolvedHop;
+              const { upstream: _ignored, fallbackUpstream: _ignoredFallback, release: _release, label: _hopLabel, ...hop } = resolvedHop;
               return { ...local, upstream: hop, fallbackUpstream: undefined };
             })()
             : await resolveUpstream(profile.backupProxyId, profile.backupProxyUpstreamId)
@@ -172,7 +180,11 @@ export class BrowserKernel {
           throw new ShadowEdgeError('E_PROXY_NOT_FOUND', '备用代理无法解析，已阻止直连启动');
         }
         if (backup && profile.backupProxyId) {
-          const { upstream: backupFirstHop, fallbackUpstream: backupFallbackUpstream, release: _backupRelease, ...backupProxy } = backup;
+          routeDisplay.backupLabel = profile.backupProxyId === LOCAL_BACKUP_PROXY_ID
+            ? '本地代理'
+            : backup.label;
+          routeDisplay.backupAddress = `${backup.host}:${backup.port}`;
+          const { upstream: backupFirstHop, fallbackUpstream: backupFallbackUpstream, release: _backupRelease, label: _backupLabel, ...backupProxy } = backup;
           failoverRelay = await startFailoverRelay(relayProxy, {
             profileId: profile.id,
             primaryProxyId: profile.proxyId,
@@ -211,7 +223,7 @@ export class BrowserKernel {
     const driver = this.drivers[0]!;
     let instance: RunningInstance;
     try {
-      instance = await driver.launch({ profile, options, proxy });
+      instance = await driver.launch({ profile, options, proxy, routeDisplay });
     } catch (error) {
       await closeResources().catch(() => undefined);
       throw error;
@@ -222,17 +234,29 @@ export class BrowserKernel {
       this.proxyStatuses.set(profile.id, failoverStatus);
       this.emitProxyStatus(failoverStatus);
     }
-    if (instance.getContext && failoverStatus) {
+    if (instance.getContext && (failoverStatus || instance.updateNativeProxyStatus)) {
       try {
         const context = instance.getContext;
-        closeNetworkFailover = await installNetworkFailureFailover(
-          context(),
-          (target, generation) => failoverRelay?.reportPrimaryStreamFailure(target, generation),
-          () => failoverRelay?.getDecisionGeneration() ?? 0,
-        );
+        if (failoverStatus) {
+          closeNetworkFailover = await installNetworkFailureFailover(
+            context(),
+            (target, generation) => failoverRelay?.reportPrimaryStreamFailure(target, generation),
+            () => failoverRelay?.getDecisionGeneration() ?? 0,
+          );
+        }
+        let nativeStatusAvailable = Boolean(instance.updateNativeProxyStatus);
         let updateProxyTitle: ((status: ProfileProxyStatus) => Promise<void>) | undefined;
         const paintProxyStatus = async (status: ProfileProxyStatus): Promise<void> => {
-          // 新旧内核统一使用标签页标题，不再调用原生 InfoBar，避免遮挡业务页面。
+          if (nativeStatusAvailable && instance.updateNativeProxyStatus) {
+            try {
+              await instance.updateNativeProxyStatus(status);
+              return;
+            } catch {
+              // 旧内核没有原生状态接口时保留标题提示，不能因展示能力缺失阻断环境启动。
+              nativeStatusAvailable = false;
+            }
+          }
+          if (!failoverStatus) return;
           updateProxyTitle ??= await installProxyStatusTitle(context());
           await updateProxyTitle(status);
         };
@@ -241,7 +265,14 @@ export class BrowserKernel {
           proxyStatusQueue = task.catch(() => undefined);
           return task;
         };
-        await updateProxyStatus(failoverStatus);
+        await updateProxyStatus(failoverStatus ?? {
+          profileId: profile.id,
+          active: 'primary',
+          primaryProxyId: profile.proxyId,
+          backupProxyId: profile.backupProxyId,
+          switchedHostCount: 0,
+          routes: [],
+        });
       } catch (error) {
         await instance.close().catch(() => undefined);
         await closeResources().catch(() => undefined);

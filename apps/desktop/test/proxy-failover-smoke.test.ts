@@ -265,7 +265,7 @@ describe.skipIf(!SMOKE)('真实 Chromium 主备代理自动故障分流', () => 
 
     expect(await firstPage.title()).not.toContain('⚠');
     const nativeBeforeRestore = await kernel.inspectNativeProxyStatus(first.id);
-    if (nativeBeforeRestore) expect(nativeBeforeRestore.visibleCount).toBe(0);
+    if (nativeBeforeRestore) expect(nativeBeforeRestore.visibleCount).toBe(1);
     firstPrimary.setMode('allow');
     expect(kernel.restorePrimaryProxy(first.id)).toMatchObject({
       active: 'primary', switchedHostCount: 0, routes: [], backupExitStatus: undefined,
@@ -280,8 +280,8 @@ describe.skipIf(!SMOKE)('真实 Chromium 主备代理自动故障分流', () => 
     expect(kernel.getProxyStatus(first.id)).toMatchObject({ active: 'primary', routes: [] });
     if (nativeBeforeRestore) {
       await expect.poll(async () => (await kernel.inspectNativeProxyStatus(first.id))?.visibleCount)
-        .toBe(0);
-      expect((await kernel.inspectNativeProxyStatus(third.id))?.visibleCount).toBe(0);
+        .toBe(1);
+      expect((await kernel.inspectNativeProxyStatus(third.id))?.visibleCount).toBe(1);
       expect(await thirdPage.title()).not.toContain('⚠');
     }
 
@@ -314,6 +314,8 @@ describe.skipIf(!SMOKE)('真实 Chromium 主备代理自动故障分流', () => 
     expect(await bannerText(globalBackupPage)).toBe('');
     await expect.poll(() => kernel.getProxyStatus(third.id)?.routes[0]?.backupExitIp, { timeout: 5000 }).toBe('198.51.100.70');
     expect(kernel.getProxyStatus(third.id)?.active).toBe('backup');
+    const nativeBackup = await kernel.inspectNativeProxyStatus(third.id);
+    if (nativeBackup) expect(nativeBackup.message).toContain('出口 IP：198.51.100.70');
     await kernel.close(third.id);
     primaryHealthOverrides.delete('third-primary');
   }, 90000);
@@ -371,7 +373,7 @@ describe.skipIf(!SMOKE)('真实 Chromium 主备代理自动故障分流', () => 
     expect(firstBackup.targets.filter((item) => item.startsWith('video.tiktok.com:'))).toHaveLength(backupConnectionsBefore + 1);
     expect(await page.title()).not.toContain('⚠');
     const native = await kernel.inspectNativeProxyStatus(localProfile.id);
-    if (native) expect(native.visibleCount).toBe(0);
+    if (native) expect(native.visibleCount).toBe(1);
     else expect(await bannerText(page)).toBe('');
     await kernel.close(localProfile.id);
     expect(kernel.getProxyStatus(localProfile.id)).toBeUndefined();
@@ -422,7 +424,14 @@ describe.skipIf(!SMOKE)('真实 Chromium 主备代理自动故障分流', () => 
     const page = context.pages()[0] ?? await context.newPage();
     await page.goto(`http://seller.tiktok.com:${portOf(web)}/`, { waitUntil: 'domcontentloaded', timeout: 15000 });
     await expect.poll(() => kernel.getProxyStatus(profile.id)?.active, { timeout: 5000 }).toBe('backup');
-    await expect.poll(() => page.title()).toContain('⚠ 备用代理');
+    const native = await kernel.inspectNativeProxyStatus(profile.id);
+    if (native) {
+      await expect.poll(async () => (await kernel.inspectNativeProxyStatus(profile.id))?.message)
+        .toContain('当前线路：备用代理');
+      expect(await page.title()).not.toContain('⚠');
+    } else {
+      await expect.poll(() => page.title()).toContain('⚠ 备用代理');
+    }
     expect(kernel.getProxyStatus(profile.id)?.routes).toEqual(expect.arrayContaining([
       expect.objectContaining({ kind: 'temporary-profile', scope: 'profile', pinnedForSession: false }),
       expect.objectContaining({ kind: 'fixed-resource', host: 'fixed.tiktok.com' }),

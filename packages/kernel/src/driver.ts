@@ -10,6 +10,8 @@ export interface ResolvedProxy {
 
 /** 已解析的真实代理（handlers 层从加密仓储取出后注入，内核不接触密文存储）。 */
 export interface ResolvedUpstreamProxy {
+  /** 用户配置中的线路名称；仅用于原生状态展示，不参与网络连接。 */
+  label?: string;
   /** 外部节点路由的会话租约；中继与驱动均不得接触此生命周期回调。 */
   release?: () => Promise<void>;
   protocol: 'http' | 'socks5';
@@ -35,11 +37,21 @@ export interface ResolvedUpstreamProxy {
   };
 }
 
+export interface NativeProxyRouteDisplay {
+  hasProxy: boolean;
+  primaryLabel?: string;
+  primaryAddress?: string;
+  backupLabel?: string;
+  backupAddress?: string;
+  primaryExitIp?: string;
+}
+
 /** 驱动无关的启动规格：由 BrowserKernel 门面组装，驱动只负责执行。 */
 export interface KernelLaunchSpec {
   profile: BrowserProfile;
   options: LaunchOptions;
   proxy?: ResolvedProxy;
+  routeDisplay: NativeProxyRouteDisplay;
 }
 
 export interface RunningInstance {

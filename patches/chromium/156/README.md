@@ -39,6 +39,7 @@
 | 0013 | 0013-prevent-non-idempotent-connection-replay.patch | 复用连接写正文失败时，默认非幂等请求不再由网络事务自动换连接重放；显式幂等请求保留原生重试 | 原生参数化测试覆盖显式幂等 POST 可重试与普通 POST 不重试；真实 16MiB 上传中断不重复接收 |
 | 0014 | 0014-window-name-label.patch | 将环境名接入原生 `--window-name`，在 macOS 标签栏左侧显示固定名称，160px 超长省略；补齐路由测试桩 | 多实例名称启动配置隔离；原生测试覆盖默认隐藏、长名称、水平顺序和垂直居中 |
 | 0015 | 0015-consolidate-proxy-status.patch | 将备用/部分备用/失败状态合并进现有路由 InfoBar；清除旧独立状态条，详细出口与失败域名留在主应用 | 真实双实例探针 24 项通过；覆盖新 Tab、主路由隐藏、参数鉴权与实例隔离 |
+| 0016 | 0016-compact-network-route-status.patch | 路由状态迁移到右上角紧凑按钮；点击展示实际主备线路、代理地址和出口 IP；清除旧 InfoBar | 定向原生编译、主备出口单元回归、真实 Chromium 控件与路由冒烟 |
 
 **0005 关键教训**：加噪必须放在带 `ExceptionState` 的 IDL 入口重载，而非无异常版——
 内部 C++ 路径（如 OfflineAudioContext 渲染结果拷贝）走无异常版，若在空 buffer 上

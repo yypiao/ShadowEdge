@@ -48,6 +48,38 @@ function makeDriver(profileId = 'lifecycle') {
 }
 
 describe('BrowserKernel 生命周期', () => {
+  it('启动规格携带用户配置的主备线路名称、地址和实测主出口', async () => {
+    let captured: Parameters<KernelDriver['launch']>[0] | undefined;
+    const state = makeDriver('route-display');
+    const driver: KernelDriver = {
+      name: 'capture-route-display',
+      launch: async (spec) => {
+        captured = spec;
+        return state.driver.launch(spec);
+      },
+    };
+    const kernel = new BrowserKernel({
+      drivers: [driver],
+      resolveProxy: async (_profileId, proxyId) => ({
+        protocol: 'http', host: proxyId === 'primary' ? '192.0.2.1' : '192.0.2.2',
+        port: proxyId === 'primary' ? 8001 : 8002,
+        label: proxyId === 'primary' ? '英国 3 · 宁波' : 'AWS 日本 10',
+      }),
+    });
+    const profile = {
+      ...makeProfile('route-display'), proxyId: 'primary', backupProxyId: 'backup',
+      proxyFailover: { enabled: true },
+    };
+    await kernel.launch(profile, { profileId: profile.id, primaryExitIp: '203.0.113.10' });
+    expect(captured?.routeDisplay).toEqual({
+      hasProxy: true,
+      primaryLabel: '英国 3 · 宁波', primaryAddress: '192.0.2.1:8001',
+      backupLabel: 'AWS 日本 10', backupAddress: '192.0.2.2:8002',
+      primaryExitIp: '203.0.113.10',
+    });
+    await kernel.close(profile.id);
+  });
+
   it('主备会话启动即同步 primary 初始状态，避免沿用上次会话的备用提示', async () => {
     const driver = makeDriver('proxy-initial').driver;
     const events: ProfileProxyStatus[] = [];
