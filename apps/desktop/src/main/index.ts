@@ -31,6 +31,7 @@ import { StorageStateRepository } from './services/storage-state-repository.js';
 import { readProfileBackupDialog, saveProfileBackupDialog } from './services/backup-dialog.js';
 import { GroupRepository } from './services/group-repository.js';
 import { migrateProfileDirectories } from './services/profile-directory.js';
+import { recoverWorkspaceBackupDirectories } from './services/workspace-backup.js';
 import { sendRendererEvent } from './services/renderer-events.js';
 import { SecureJsonStore } from './services/secure-store.js';
 import { AuthClient } from './services/auth-client.js';
@@ -164,6 +165,7 @@ function registerIpc(): void {
   const accountRepo = new AccountRepository(handle, keyring);
   const profilesDir = join(dataDir, 'profiles');
   migrateProfileDirectories(profiles, profilesDir, process.cwd());
+  recoverWorkspaceBackupDirectories(handle, profilesDir);
   const sessions = new SessionRepository(handle);
   // 上次异常退出留下的未关闭会话统一收口，避免状态假活。
   const orphans = sessions.sweepOrphans();
@@ -222,6 +224,8 @@ function registerIpc(): void {
     mihomoRoutes,
     authClient,
     personalSync,
+    configurationTransfer,
+    db: handle,
     emit: (event, payload) => sendRendererEvent(mainWindow, event, payload),
     profileRepo: profiles,
     groupRepo,

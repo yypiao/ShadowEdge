@@ -1,4 +1,4 @@
-import { readFileSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { dialog } from 'electron';
 import { ShadowEdgeError } from '@shadowedge/core';
 
@@ -14,17 +14,18 @@ export async function saveProfileBackupDialog(
   }
   const result = await dialog.showSaveDialog({
     defaultPath: fileName,
-    filters: [{ name: '钧界 加密环境备份', extensions: ['sebackup'] }],
+  filters: [{ name: '钧界 加密备份', extensions: ['sebackup'] }],
   });
   if (result.canceled || !result.filePath) return undefined;
   writeFileSync(result.filePath, contents, { encoding: 'utf8', mode: 0o600 });
+  chmodSync(result.filePath, 0o600);
   return result.filePath;
 }
 
 export async function readProfileBackupDialog(): Promise<string | undefined> {
   const result = await dialog.showOpenDialog({
     properties: ['openFile'],
-    filters: [{ name: '钧界 加密环境备份', extensions: ['sebackup'] }],
+    filters: [{ name: '钧界 加密备份', extensions: ['sebackup'] }],
   });
   const path = result.filePaths[0];
   if (result.canceled || !path) return undefined;

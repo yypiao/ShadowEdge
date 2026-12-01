@@ -28,9 +28,9 @@ import { getPlatformPolicyCatalog, siteForProfile } from './platform-policies.js
 
 const KDF_ITERATIONS = 210000;
 
-type BackupProxy = ProxyCredential & { password?: string };
-type BackupAccount = AccountCredential & { password: string; totpSecret?: string };
-interface BackupSchedule {
+export type BackupProxy = ProxyCredential & { password?: string };
+export type BackupAccount = AccountCredential & { password: string; totpSecret?: string };
+export interface BackupSchedule {
   schedule: RpaSchedule;
   inputs?: Record<string, unknown>;
 }
@@ -331,7 +331,7 @@ function parsePayload(value: unknown): BackupPayload {
   };
 }
 
-function isProxyResourceRoute(value: unknown): value is ProxyResourceRoute {
+export function isProxyResourceRoute(value: unknown): value is ProxyResourceRoute {
   return isRecord(value) && typeof value.profileId === 'string' && typeof value.host === 'string' &&
     !/[\s/?#@]/.test(value.host) && Number.isInteger(value.port) && Number(value.port) >= 1 && Number(value.port) <= 65535 &&
     (value.scheme === 'http' || value.scheme === 'https') && value.mode === 'backup-only' &&
@@ -341,7 +341,7 @@ function isProxyResourceRoute(value: unknown): value is ProxyResourceRoute {
     (value.lastEvidenceAt === undefined || typeof value.lastEvidenceAt === 'string');
 }
 
-function isBrowserProfile(value: unknown): value is BrowserProfile {
+export function isBrowserProfile(value: unknown): value is BrowserProfile {
   if (!isRecord(value) || typeof value.id !== 'string' ||
     typeof value.name !== 'string' || value.name.length > 120 ||
     (value.platformTag !== undefined && typeof value.platformTag !== 'string') ||
@@ -371,7 +371,7 @@ function isBrowserProfile(value: unknown): value is BrowserProfile {
   }
 }
 
-function isStorageState(value: unknown): value is BrowserStorageState {
+export function isStorageState(value: unknown): value is BrowserStorageState {
   if (!isRecord(value) || !Array.isArray(value.cookies) || !Array.isArray(value.origins)) return false;
   const validCookies = value.cookies.every((cookie): cookie is BrowserStorageState['cookies'][number] => isRecord(cookie) &&
     ['name', 'value', 'domain', 'path'].every((key) => typeof cookie[key] === 'string') &&
@@ -496,7 +496,7 @@ function validateProxyGraph(payload: BackupPayload): void {
   }
 }
 
-function isBackupProxy(value: unknown): value is BackupProxy {
+export function isBackupProxy(value: unknown): value is BackupProxy {
   if (!isRecord(value) || typeof value.id !== 'string' || typeof value.label !== 'string' ||
     typeof value.host !== 'string' || !Number.isInteger(value.port) ||
     (value.username !== undefined && typeof value.username !== 'string') ||
@@ -516,7 +516,7 @@ function isBackupProxy(value: unknown): value is BackupProxy {
     Number(value.port) >= 1 && Number(value.port) <= 65535;
 }
 
-function isBackupAccount(value: unknown): value is BackupAccount {
+export function isBackupAccount(value: unknown): value is BackupAccount {
   return isRecord(value) && typeof value.id === 'string' && typeof value.profileId === 'string' &&
     typeof value.label === 'string' && typeof value.origin === 'string' &&
     typeof value.username === 'string' && typeof value.usernameSelector === 'string' &&
@@ -533,7 +533,7 @@ function isRpaGraph(value: unknown): value is RpaWorkflow['graph'] {
     (value.timeoutMs === undefined || typeof value.timeoutMs === 'number');
 }
 
-function isBackupWorkflow(value: unknown): value is RpaWorkflow {
+export function isBackupWorkflow(value: unknown): value is RpaWorkflow {
   if (!isRecord(value) || typeof value.id !== 'string' || typeof value.name !== 'string' ||
     !Number.isInteger(value.version) || !isRpaGraph(value.graph) ||
     typeof value.createdBy !== 'string' || typeof value.updatedAt !== 'string') return false;
@@ -544,7 +544,7 @@ function isBackupWorkflow(value: unknown): value is RpaWorkflow {
   }
 }
 
-function isBackupSchedule(value: unknown): value is BackupSchedule {
+export function isBackupSchedule(value: unknown): value is BackupSchedule {
   if (!isRecord(value) || !isRecord(value.schedule) ||
     (value.inputs !== undefined && !isRecord(value.inputs))) return false;
   const schedule = value.schedule;

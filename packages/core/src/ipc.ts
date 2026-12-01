@@ -21,6 +21,9 @@ import type {
   ProfileGroup,
   ProfileBackupExportResult,
   ProfileBackupImportResult,
+  WorkspaceBackupExportResult,
+  WorkspaceBackupPreviewResult,
+  WorkspaceBackupRestoreResult,
   Platform,
   PlatformPolicyCatalog,
   ProfileSiteSwitchResult,
@@ -139,6 +142,21 @@ export interface IpcApi {
     /** 测试/ SDK 可传密文；桌面缺省经主进程原生文件选择器读取。 */
     contents?: string;
   }) => ProfileBackupImportResult;
+  'workspace:exportBackup': (input: {
+    passphrase: string;
+    /** 默认不包含 Cookie、站点数据、标签页与历史记录。 */
+    includeLoginState: boolean;
+  }) => WorkspaceBackupExportResult;
+  'workspace:previewBackup': (input: {
+    passphrase: string;
+    /** 测试/ SDK 可传密文；桌面缺省经主进程原生文件选择器读取。 */
+    contents?: string;
+  }) => WorkspaceBackupPreviewResult;
+  'workspace:restoreBackup': (input: {
+    /** 由预览通道签发的一次性短期凭据，避免再次选择文件或重复输入口令。 */
+    ticket: string;
+    replaceLocal: boolean;
+  }) => WorkspaceBackupRestoreResult;
 
   /** 预览画像；传 proxyId 时时区/语言/地理自动跟随代理出口（T9），显式 overrides 优先。 */
   'fingerprint:preview': (input: {
@@ -266,6 +284,9 @@ export const IPC_CHANNELS: IpcChannel[] = [
   'profile:closeMany',
   'profile:export',
   'profile:import',
+  'workspace:exportBackup',
+  'workspace:previewBackup',
+  'workspace:restoreBackup',
   'fingerprint:preview',
   'fingerprint:audit',
   'fingerprint:resolveProxyOverrides',

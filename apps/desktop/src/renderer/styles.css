@@ -556,3 +556,49 @@ input[type="checkbox"] { width: 14px; height: 14px; margin: 0; border-radius: 4p
 .batch-edit-hint { margin: 10px 0 0; color: #7b8496 !important; font-size: 11px; }
 .batch-edit-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 20px; }
 @media (max-width: 1080px) { .selection-bar { flex-wrap: wrap; } .selection-actions { width: 100%; margin-left: 0; } }
+
+/* 工作区备份把高风险恢复拆成可审阅的两步，主操作始终固定在底部。 */
+.workspace-backup-backdrop { position: fixed; inset: 0; z-index: 100; display: flex; align-items: center; justify-content: center; }
+.workspace-backup-dialog { width: 590px; padding: 24px; overflow-y: auto; }
+.workspace-backup-dialog .dialog-actions { display: flex; justify-content: flex-end; gap: 8px; }
+.workspace-backup-dialog.backup-success .dialog-actions { justify-content: center; }
+.workspace-backup-heading { display: flex; align-items: flex-start; gap: 12px; margin-bottom: 17px; }
+.workspace-backup-heading-icon { display: grid; flex: 0 0 auto; width: 39px; height: 39px; place-items: center; border-radius: 10px; color: #6170cf; background: #f0f2ff; }
+.workspace-backup-heading h3 { margin: 0 !important; }
+.workspace-backup-heading p { margin: 5px 0 0; font-size: 11px; }
+.workspace-backup-tabs { display: flex; width: 100%; box-sizing: border-box; }
+.workspace-backup-tabs button { display: flex; flex: 1; align-items: center; justify-content: center; gap: 6px; }
+.workspace-login-option { margin: 3px 0 18px; padding: 12px; border: 1px solid #e7e9f1; border-radius: 9px; background: #fafbfc; }
+.workspace-login-option small { line-height: 1.55; }
+.workspace-passphrase { display: block; margin-top: 16px; color: #505a6e; font-size: 11px; font-weight: 550; }
+.workspace-passphrase input { display: block; width: 100%; box-sizing: border-box; margin-top: 7px; }
+.workspace-passphrase small { display: block; margin-top: 6px; color: #979faf; font-size: 9px; font-weight: 400; }
+.workspace-restore-intro { display: flex; align-items: flex-start; gap: 11px; min-height: 85px; box-sizing: border-box; padding: 15px; border: 1px dashed #dce1eb; border-radius: 9px; color: #7b86a0; background: #fafbfc; }
+.workspace-restore-intro svg { flex: 0 0 auto; margin-top: 1px; }
+.workspace-restore-intro strong { color: #596378; font-size: 11px; }
+.workspace-restore-intro p { margin: 5px 0 0; font-size: 10px; }
+.workspace-backup-preview { padding: 14px; border: 1px solid #e1e5ef; border-radius: 10px; background: #fafbfe; }
+.backup-preview-title { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.backup-preview-title > div { display: flex; flex-direction: column; gap: 4px; }
+.backup-preview-title strong { color: #47536b; font-size: 12px; }
+.backup-preview-title > div > span { color: #949dae; font-size: 9px; }
+.backup-state-badge { flex: 0 0 auto; padding: 4px 7px; border-radius: 5px; color: #778196; background: #eceff4; font-size: 9px; }
+.backup-state-badge.included { color: #496d59; background: #e8f4ec; }
+.backup-summary-grid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 5px; margin-top: 13px; }
+.backup-summary-grid > div { display: flex; min-width: 0; flex-direction: column; align-items: center; gap: 4px; padding: 8px 2px; border-radius: 7px; background: #fff; }
+.backup-summary-grid strong { color: #3f4d6d; font-size: 15px; }
+.backup-summary-grid span { color: #929bad; font-size: 8px; white-space: nowrap; }
+.backup-cookie-note { margin-top: 10px; color: #8a94a6; font-size: 9px; }
+.workspace-replace-confirmation { margin-top: 14px; }
+.workspace-replace-confirmation .inline-notice { margin-bottom: 0; }
+.workspace-running-warning { margin-top: 9px; padding: 8px 10px; border-radius: 7px; color: #a25943; background: #fff1ec; font-size: 10px; }
+.backup-success { width: 460px; text-align: center; }
+.backup-success-icon { display: grid; width: 48px; height: 48px; margin: 0 auto 14px; place-items: center; border-radius: 50%; color: #408367; background: #e9f5ee; }
+.backup-success h3 { margin: 0 !important; }
+.backup-success p { margin: 9px 0 18px; font-size: 11px; }
+.backup-path { display: flex; align-items: center; gap: 8px; padding: 11px; border-radius: 8px; color: #6c7689; background: #f5f6f9; text-align: left; font-size: 10px; }
+.backup-path svg { flex: 0 0 auto; }
+.backup-path span { overflow-wrap: anywhere; }
+@media (max-width: 620px) {
+  .backup-summary-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+}

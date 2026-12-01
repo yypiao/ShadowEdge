@@ -15,6 +15,7 @@ const TARGET_LABELS: Record<LocalAuditTargetType, string> = {
   rpa: '自动化',
   sync: '同步',
   kernel: '内核',
+  workspace: '工作区',
 };
 const ACTION_LABELS: Record<string, string> = {
   'profile:create': '创建环境',
@@ -29,6 +30,8 @@ const ACTION_LABELS: Record<string, string> = {
   'profile:close': '关闭环境',
   'profile:export': '导出环境',
   'profile:import': '导入环境',
+  'workspace:exportBackup': '导出工作区备份',
+  'workspace:restoreBackup': '恢复工作区备份',
   'profile:switch-site': '切换平台站点',
   'profile:restorePrimaryProxy': '切回主代理',
   'profile:upsertProxyResourceRoute': '保存固定资源路由',

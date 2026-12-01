@@ -8,6 +8,7 @@ import { KernelUpgradeDialog } from '../components/KernelUpgradeDialog.js';
 import { EditProfileDialog } from '../components/EditProfileDialog.js';
 import { BatchEditDialog } from '../components/BatchEditDialog.js';
 import { ProfileBackupDialog } from '../components/ProfileBackupDialog.js';
+import { WorkspaceBackupDialog } from '../components/WorkspaceBackupDialog.js';
 import { ProxyChainPanel } from '../components/ProxyChainPanel.js';
 import { presentProxyRoute } from '../components/proxy-route-presentation.js';
 import { toastError, useStore } from '../store.js';
@@ -34,7 +35,7 @@ function batchFailures<T>(
 }
 
 export function ProfilesPage() {
-  const { profiles, groups, proxies, proxyHealth, proxyRoutes, setProfiles, setGroups } = useStore();
+  const { profiles, groups, proxies, proxyHealth, proxyRoutes, setProfiles, setGroups, setProxies } = useStore();
   const [creating, setCreating] = useState(false);
   const [kernels, setKernels] = useState<Record<string, string | undefined>>({});
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
@@ -52,6 +53,7 @@ export function ProfilesPage() {
   const [newGroupName, setNewGroupName] = useState('');
   const [policies, setPolicies] = useState<PlatformPolicy[]>([]);
   const [backup, setBackup] = useState<{ mode: 'export' | 'import'; profileId?: string } | null>(null);
+  const [workspaceBackup, setWorkspaceBackup] = useState(false);
   const profileRefreshRequest = useRef(0);
   const trashRefreshRequest = useRef(0);
 
@@ -79,6 +81,26 @@ export function ProfilesPage() {
     const request = ++trashRefreshRequest.current;
     const next = await window.shadowedge.api['profile:list']({ view: 'trash' });
     if (request === trashRefreshRequest.current) setTrashProfiles(next);
+  };
+
+  const refreshWorkspace = async () => {
+    try {
+      const [nextProfiles, nextGroups, nextProxies] = await Promise.all([
+        window.shadowedge.api['profile:list'](undefined),
+        window.shadowedge.api['profileGroup:list'](undefined),
+        window.shadowedge.api['proxy:list'](undefined),
+      ]);
+      setProfiles(nextProfiles);
+      setGroups(nextGroups);
+      setProxies(nextProxies);
+      setSelectedIds(new Set());
+      setGroupFilter('');
+      setTagFilter('');
+      setKeyword('');
+      await refreshTrash();
+    } catch (error) {
+      toastError(error);
+    }
   };
 
   useEffect(() => { void refreshTrash(); }, []);
@@ -294,6 +316,7 @@ export function ProfilesPage() {
           <p className="page-description">集中管理独立浏览器环境，确保每个数字身份安全、稳定地运行。</p>
         </div>
         <div className="page-actions">
+          {view === 'active' && <button type="button" className="button" onClick={() => setWorkspaceBackup(true)}><Icon name="shield" size={15} />工作区备份</button>}
           {view === 'active' && <button type="button" className="button" onClick={() => setBackup({ mode: 'import' })}><Icon name="upload" size={15} />导入环境</button>}
           {view === 'active' && <button type="button" className="button primary" aria-label="+ 新建 / 批量创建" onClick={() => setCreating(true)}>
             <Icon name="plus" size={16} />新建 / 批量创建
@@ -493,6 +516,7 @@ export function ProfilesPage() {
       }} />}
       {upgrading && <KernelUpgradeDialog source={upgrading} onClose={() => setUpgrading(null)} onChanged={() => void refresh()} />}
       {backup && <ProfileBackupDialog mode={backup.mode} profileId={backup.profileId} onClose={() => setBackup(null)} onImported={() => void refresh()} />}
+      {workspaceBackup && <WorkspaceBackupDialog onClose={() => setWorkspaceBackup(false)} onRestored={() => void refreshWorkspace()} />}
     </div>
   );
 }

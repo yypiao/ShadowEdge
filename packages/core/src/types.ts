@@ -425,6 +425,52 @@ export interface ProfileBackupImportResult {
   opfsFileCount: number;
 }
 
+export interface WorkspaceBackupEnvelope {
+  format: 'shadowedge-workspace-backup';
+  version: 1;
+  createdAt: IsoDateTime;
+  kdf: { name: 'PBKDF2-SHA256'; iterations: number; salt: string };
+  payload: { ciphertext: string; wrappedKey: string; iv: string };
+}
+
+/** 只用于展示和审计的数量，不包含账号、代理或浏览器秘密。 */
+export interface WorkspaceBackupSummary {
+  profileCount: number;
+  proxyCount: number;
+  groupCount: number;
+  accountCount: number;
+  workflowCount: number;
+  scheduleCount: number;
+  routeCount: number;
+  loginStateCount: number;
+  cookieCount: number;
+}
+
+export interface WorkspaceBackupMetadata {
+  createdAt: IsoDateTime;
+  includesLoginState: boolean;
+  summary: WorkspaceBackupSummary;
+}
+
+export interface WorkspaceBackupExportResult {
+  saved: boolean;
+  path?: string;
+  summary: WorkspaceBackupSummary;
+}
+
+export interface WorkspaceBackupPreviewResult {
+  opened: boolean;
+  /** 仅在主进程保存短期解封结果，渲染层不会接触秘密或备份正文。 */
+  ticket?: string;
+  backup?: WorkspaceBackupMetadata;
+  currentProfileCount: number;
+}
+
+export interface WorkspaceBackupRestoreResult {
+  restored: boolean;
+  summary: WorkspaceBackupSummary;
+}
+
 /** 允许用户纠偏的地理指纹；种子、UA、硬件与噪声核心始终由主进程锁定。 */
 export type FingerprintEnvironmentOverrides = Partial<
   Pick<FingerprintProfile, 'timezone' | 'languages' | 'geolocation'>
@@ -813,6 +859,7 @@ export const LOCAL_AUDIT_TARGET_TYPES = [
   'rpa',
   'sync',
   'kernel',
+  'workspace',
 ] as const;
 export type LocalAuditTargetType = (typeof LOCAL_AUDIT_TARGET_TYPES)[number];
 

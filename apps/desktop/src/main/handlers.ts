@@ -70,6 +70,16 @@ import { RpaScheduler } from './services/rpa-scheduler.js';
 import { ProxyRecoveryMonitor } from './services/proxy-recovery.js';
 import type { AuthClient } from './services/auth-client.js';
 import type { PersonalSyncService as DesktopPersonalSyncService } from './services/personal-sync.js';
+import type { ConfigurationTransfer } from './services/configuration-transfer.js';
+import type { ShadowEdgeDb } from './services/db.js';
+import {
+  createWorkspaceBackup,
+  openWorkspaceBackup,
+  restoreWorkspaceBackup,
+  workspaceBackupMetadata,
+  type OpenedWorkspaceBackup,
+  type WorkspaceBackupDeps,
+} from './services/workspace-backup.js';
 
 export interface HandlerDeps {
   logger: Logger;
@@ -107,6 +117,9 @@ export interface HandlerDeps {
   onProxyRecovery?: (monitor: ProxyRecoveryMonitor) => void;
   authClient?: AuthClient;
   personalSync?: DesktopPersonalSyncService;
+  /** 全工作区备份复用配置迁移；生产与备份测试显式注入。 */
+  configurationTransfer?: ConfigurationTransfer;
+  db?: ShadowEdgeDb;
 }
 
 /** 主进程 IPC 处理器集合。类型与 IpcApi 严格对齐，新增通道会立即产生编译错误。 */
@@ -425,6 +438,32 @@ export function createHandlers(deps: HandlerDeps): Handlers {
     profilesDir,
     defaultKernelVersion: defaultKernelVersion(),
   });
+  const workspaceBackupDeps = (): WorkspaceBackupDeps => {
+    if (!deps.configurationTransfer || !deps.db) {
+      throw new ShadowEdgeError('E_INTERNAL', '当前环境未启用工作区备份服务');
+    }
+    return {
+      db: deps.db,
+      transfer: deps.configurationTransfer,
+      profileRepo: deps.profileRepo,
+      storageStateRepo: deps.storageStateRepo,
+      kernel,
+      profilesDir,
+      hasPendingLaunches: () => launchRequests.size > 0,
+    };
+  };
+  const workspacePreviews = new Map<string, { backup: OpenedWorkspaceBackup; expiresAt: number }>();
+  const pruneWorkspacePreviews = (): void => {
+    const now = Date.now();
+    for (const [ticket, preview] of workspacePreviews) {
+      if (preview.expiresAt <= now) workspacePreviews.delete(ticket);
+    }
+    while (workspacePreviews.size > 4) {
+      const oldest = workspacePreviews.keys().next().value;
+      if (oldest) workspacePreviews.delete(oldest);
+      else break;
+    }
+  };
 
   // 测试未注入身份服务时明确失败；生产由 main 注入真实客户端。
   const identityServiceUnavailable = (): never => {
@@ -1086,6 +1125,50 @@ export function createHandlers(deps: HandlerDeps): Handlers {
         opfsFileCount: imported.opfsFileCount,
       });
       return { imported: true, ...imported };
+    },
+
+    'workspace:exportBackup': async ({ passphrase, includeLoginState }) => {
+      if (!deps.saveProfileBackup) {
+        throw new ShadowEdgeError('E_INTERNAL', '当前环境不支持保存备份文件');
+      }
+      const backup = await createWorkspaceBackup(workspaceBackupDeps(), { passphrase, includeLoginState });
+      const date = new Date().toISOString().slice(0, 10);
+      const path = await deps.saveProfileBackup(`shadowedge-workspace-${date}.sebackup`, backup.contents);
+      deps.audit.record('workspace:exportBackup', 'workspace', undefined, {
+        saved: path !== undefined,
+        includesLoginState: backup.summary.loginStateCount > 0,
+        ...backup.summary,
+      });
+      return { saved: path !== undefined, path, summary: backup.summary };
+    },
+
+    'workspace:previewBackup': async ({ passphrase, contents }) => {
+      const currentProfileCount = deps.profileRepo.list().length;
+      const source = contents ?? await deps.readProfileBackup?.();
+      if (source === undefined) return { opened: false, currentProfileCount };
+      const backup = openWorkspaceBackup(source, passphrase);
+      pruneWorkspacePreviews();
+      const ticket = randomUUID();
+      workspacePreviews.set(ticket, { backup, expiresAt: Date.now() + 10 * 60 * 1000 });
+      pruneWorkspacePreviews();
+      return {
+        opened: true,
+        ticket,
+        backup: workspaceBackupMetadata(backup),
+        currentProfileCount,
+      };
+    },
+
+    'workspace:restoreBackup': async ({ ticket, replaceLocal }) => {
+      pruneWorkspacePreviews();
+      const preview = workspacePreviews.get(ticket);
+      if (!preview) {
+        throw new ShadowEdgeError('E_BACKUP_INVALID', '备份预览已过期，请重新选择文件并输入口令');
+      }
+      const summary = await restoreWorkspaceBackup(workspaceBackupDeps(), preview.backup, replaceLocal);
+      workspacePreviews.delete(ticket);
+      deps.audit.record('workspace:restoreBackup', 'workspace', undefined, summary);
+      return { restored: true, summary };
     },
 
     'fingerprint:preview': async ({ seed, proxyId, proxyUpstreamId, platform, overrides }) =>
