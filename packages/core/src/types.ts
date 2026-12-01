@@ -472,7 +472,8 @@ export interface ProfileUpdateInput {
   name?: string;
   appearance?: ProfileAppearance;
   platformTag?: string;
-  groupId?: Uuid;
+  /** null 表示明确移出分组；undefined 表示不修改。 */
+  groupId?: Uuid | null;
   tags?: string[];
   proxyId?: Uuid;
   proxyUpstreamId?: Uuid;
@@ -483,6 +484,14 @@ export interface ProfileUpdateInput {
   notes?: string;
   /** 手动地理纠偏；显式值优先于代理自动跟随，undefined 的 geolocation 表示清除坐标。 */
   fingerprintOverrides?: FingerprintEnvironmentOverrides;
+}
+
+/** 批量整理仅开放分组和标签；核心画像、代理与存储状态必须逐项编辑。 */
+export interface ProfileBatchUpdateInput {
+  profileIds: Uuid[];
+  groupId?: Uuid | null;
+  addTags?: string[];
+  removeTags?: string[];
 }
 
 export interface PlatformSitePolicy {

@@ -1,11 +1,12 @@
-import { useEffect, useState } from 'react';
-import type { BrowserProfile, PlatformPolicy } from '@shadowedge/core';
+import { useEffect, useRef, useState } from 'react';
+import type { BrowserProfile, ErrorPayload, PlatformPolicy, Result } from '@shadowedge/core';
 import { LOCAL_BACKUP_PROXY_ID } from '@shadowedge/core/proxy';
 import { Icon } from '../components/Icon.js';
 import { ProfileInstanceIcon } from '../components/ProfileAppearanceEditor.js';
 import { CreateProfileDialog } from '../components/CreateProfileDialog.js';
 import { KernelUpgradeDialog } from '../components/KernelUpgradeDialog.js';
 import { EditProfileDialog } from '../components/EditProfileDialog.js';
+import { BatchEditDialog } from '../components/BatchEditDialog.js';
 import { ProfileBackupDialog } from '../components/ProfileBackupDialog.js';
 import { ProxyChainPanel } from '../components/ProxyChainPanel.js';
 import { presentProxyRoute } from '../components/proxy-route-presentation.js';
@@ -14,6 +15,24 @@ import { toastError, useStore } from '../store.js';
 const STATUS_LABEL: Record<string, string> = {
   idle: '空闲', launching: '启动中', running: '运行中', syncing: '同步中', error: '异常',
 };
+
+interface BatchFeedback {
+  title: string;
+  successCount: number;
+  failures: Array<{ name: string; message: string }>;
+  note?: string;
+}
+
+function batchFailures<T>(
+  results: Array<Result<T, ErrorPayload>>,
+  targets: BrowserProfile[],
+): BatchFeedback['failures'] {
+  return results.flatMap((result, index) => result.ok ? [] : [{
+    name: targets[index]?.name ?? `第 ${index + 1} 项`,
+    message: result.error.message,
+  }]);
+}
+
 export function ProfilesPage() {
   const { profiles, groups, proxies, proxyHealth, proxyRoutes, setProfiles, setGroups } = useStore();
   const [creating, setCreating] = useState(false);
@@ -22,6 +41,8 @@ export function ProfilesPage() {
   const [batchBusy, setBatchBusy] = useState<'launch' | 'close' | null>(null);
   const [pendingLaunches, setPendingLaunches] = useState<Set<string>>(new Set());
   const [editing, setEditing] = useState<{ profile: BrowserProfile; focusFingerprint: boolean } | null>(null);
+  const [batchEditing, setBatchEditing] = useState(false);
+  const [batchFeedback, setBatchFeedback] = useState<BatchFeedback | null>(null);
   const [upgrading, setUpgrading] = useState<BrowserProfile | null>(null);
   const [keyword, setKeyword] = useState('');
   const [groupFilter, setGroupFilter] = useState('');
@@ -31,6 +52,8 @@ export function ProfilesPage() {
   const [newGroupName, setNewGroupName] = useState('');
   const [policies, setPolicies] = useState<PlatformPolicy[]>([]);
   const [backup, setBackup] = useState<{ mode: 'export' | 'import'; profileId?: string } | null>(null);
+  const profileRefreshRequest = useRef(0);
+  const trashRefreshRequest = useRef(0);
 
   useEffect(() => {
     setSelectedIds((current) => {
@@ -47,11 +70,15 @@ export function ProfilesPage() {
   }, []);
 
   const refresh = async () => {
-    setProfiles(await window.shadowedge.api['profile:list'](undefined));
+    const request = ++profileRefreshRequest.current;
+    const next = await window.shadowedge.api['profile:list'](undefined);
+    if (request === profileRefreshRequest.current) setProfiles(next);
   };
 
   const refreshTrash = async () => {
-    setTrashProfiles(await window.shadowedge.api['profile:list']({ view: 'trash' }));
+    const request = ++trashRefreshRequest.current;
+    const next = await window.shadowedge.api['profile:list']({ view: 'trash' });
+    if (request === trashRefreshRequest.current) setTrashProfiles(next);
   };
 
   useEffect(() => { void refreshTrash(); }, []);
@@ -197,12 +224,16 @@ export function ProfilesPage() {
         if (result.value.kernelUsed === 'patchright-chromium') fallbackCount += 1;
       }
       const failed = results.length - results.filter((result) => result.ok).length;
-      const firstError = results.find((result) => !result.ok);
+      setBatchFeedback({
+        title: '批量启动',
+        successCount: results.length - failed,
+        failures: batchFailures(results, launchTargets),
+        note: fallbackCount > 0 ? `${fallbackCount} 个环境回退到 Patchright` : undefined,
+      });
       useStore.getState().toast(
         failed > 0 || fallbackCount > 0 ? 'warn' : 'info',
         `批量启动：成功 ${results.length - failed} 个，失败 ${failed} 个` +
-          `${fallbackCount > 0 ? `，${fallbackCount} 个回退 Patchright` : ''}` +
-          `${firstError && !firstError.ok ? `；${firstError.error.message}` : ''}`,
+          `${fallbackCount > 0 ? `，${fallbackCount} 个回退 Patchright` : ''}`,
       );
       await refresh();
     } catch (error) {
@@ -220,11 +251,14 @@ export function ProfilesPage() {
         profileIds: closeTargets.map((profile) => profile.id),
       });
       const failed = results.length - results.filter((result) => result.ok).length;
-      const firstError = results.find((result) => !result.ok);
+      setBatchFeedback({
+        title: '批量停止',
+        successCount: results.length - failed,
+        failures: batchFailures(results, closeTargets),
+      });
       useStore.getState().toast(
         failed > 0 ? 'warn' : 'info',
-        `批量停止：成功 ${results.length - failed} 个，失败 ${failed} 个` +
-          `${firstError && !firstError.ok ? `；${firstError.error.message}` : ''}`,
+        `批量停止：成功 ${results.length - failed} 个，失败 ${failed} 个`,
       );
       await refresh();
     } catch (error) {
@@ -323,6 +357,22 @@ export function ProfilesPage() {
           </div>
         ) : (
           <>
+            {batchFeedback && (
+              <div className={`batch-feedback${batchFeedback.failures.length > 0 || batchFeedback.note ? ' warning' : ''}`} role="status" aria-live="polite">
+                <div className="batch-feedback-heading">
+                  <Icon name={batchFeedback.failures.length > 0 || batchFeedback.note ? 'alert' : 'check'} size={17} />
+                  <strong>{batchFeedback.title}：成功 {batchFeedback.successCount} 个，失败 {batchFeedback.failures.length} 个</strong>
+                  <button type="button" aria-label="关闭批量操作结果" onClick={() => setBatchFeedback(null)}>关闭</button>
+                </div>
+                {batchFeedback.note && <p>{batchFeedback.note}</p>}
+                {batchFeedback.failures.length > 0 && (
+                  <ul>
+                    {batchFeedback.failures.slice(0, 5).map((failure, index) => <li key={`${failure.name}-${index}`}><strong>{failure.name}</strong><span>{failure.message}</span></li>)}
+                  </ul>
+                )}
+                {batchFeedback.failures.length > 5 && <p>另有 {batchFeedback.failures.length - 5} 个失败项，请缩小选择范围后重试。</p>}
+              </div>
+            )}
             <div className="selection-bar">
               <label className="check-label">
                 <input aria-label="全选环境" type="checkbox" checked={visibleProfiles.length > 0 && selectedProfiles.length === visibleProfiles.length}
@@ -331,6 +381,9 @@ export function ProfilesPage() {
               </label>
               <span className="selection-count">已选 {selectedProfiles.length} 项</span>
               <div className="selection-actions">
+                <button type="button" className="button small" disabled={selectedProfiles.length === 0 || batchBusy !== null} onClick={() => setBatchEditing(true)}>
+                  <Icon name="pencil" size={12} />{`批量编辑${selectedProfiles.length > 0 ? ` (${selectedProfiles.length})` : ''}`}
+                </button>
                 <button type="button" className="button small success" disabled={launchTargets.length === 0 || batchBusy !== null} onClick={() => void launchSelected()}>
                   <Icon name="play" size={12} />{batchBusy === 'launch' ? '批量启动中…' : `批量启动${launchTargets.length > 0 ? ` (${launchTargets.length})` : ''}`}
                 </button>
@@ -350,6 +403,7 @@ export function ProfilesPage() {
                   const route = proxyRoutes[profile.id];
                   const routePresentation = route ? presentProxyRoute(route, profile.proxyId ? proxyHealth[profile.proxyId] : undefined) : undefined;
                   const groupName = groups.find((group) => group.id === profile.groupId)?.name ?? '未分组';
+                  const userTags = profile.tags.filter((tag) => tag.toLocaleLowerCase() !== profile.platformTag?.toLocaleLowerCase());
                   return (
                     <article key={profile.id} className={`profile-card${selected ? ' selected' : ''}`}>
                       <div className="profile-card-header">
@@ -369,9 +423,11 @@ export function ProfilesPage() {
                         {profile.kernelUpgradeSourceId && <span className="profile-tag">灰度克隆</span>}
                         {kernels[profile.id] && <span className="profile-tag">实际驱动：{kernels[profile.id]}</span>}
                         {profile.backupProxyId && <span className="profile-tag">备用：{proxyLabel(profile.backupProxyId)}</span>}
-                        {profile.tags
-                          .filter((tag) => tag.toLocaleLowerCase() !== profile.platformTag?.toLocaleLowerCase())
-                          .map((tag) => <span className="profile-tag user-tag" key={tag}>{tag}</span>)}
+                        {userTags.slice(0, 4).map((tag) => <span className="profile-tag user-tag" key={tag}>{tag}</span>)}
+                        {userTags.length > 4 && (
+                          <span className="profile-tag user-tag" title={`更多标签：${userTags.slice(4).join('、')}`}
+                            aria-label={`还有 ${userTags.length - 4} 个标签：${userTags.slice(4).join('、')}`}>+{userTags.length - 4}</span>
+                        )}
                       </div>
                       <div className="profile-route">{routePresentation?.label && <span>{routePresentation.tone === 'warning' ? '⚠ ' : ''}{routePresentation.label}</span>}</div>
 
@@ -421,6 +477,14 @@ export function ProfilesPage() {
 
       {creating && <CreateProfileDialog onClose={() => setCreating(false)} onCreated={() => { setCreating(false); void refresh(); }} />}
       {editing && <EditProfileDialog profile={editing.profile} focusFingerprint={editing.focusFingerprint} onClose={() => setEditing(null)} onSaved={() => void refresh()} />}
+      {batchEditing && <BatchEditDialog profiles={selectedProfiles} groups={groups} onClose={() => setBatchEditing(false)} onSaved={(results) => {
+        const targets = selectedProfiles;
+        const failures = batchFailures(results, targets);
+        setBatchFeedback({ title: '批量编辑', successCount: results.length - failures.length, failures });
+        setSelectedIds(new Set());
+        useStore.getState().toast(failures.length > 0 ? 'warn' : 'info', `批量编辑：成功 ${results.length - failures.length} 个，失败 ${failures.length} 个`);
+        void refresh();
+      }} />}
       {upgrading && <KernelUpgradeDialog source={upgrading} onClose={() => setUpgrading(null)} onChanged={() => void refresh()} />}
       {backup && <ProfileBackupDialog mode={backup.mode} profileId={backup.profileId} onClose={() => setBackup(null)} onImported={() => void refresh()} />}
     </div>

@@ -14,6 +14,7 @@ import type {
   LocalAuditQuery,
   LaunchOptions,
   LaunchResult,
+  ProfileBatchUpdateInput,
   ProfileCreateInput,
   ProfileUpdateInput,
   ProfileGroupInput,
@@ -105,6 +106,7 @@ export interface IpcApi {
     items: ProfileCreateInput[];
   }) => Array<Result<BrowserProfile, ErrorPayload>>;
   'profile:update': (input: { id: Uuid; patch: ProfileUpdateInput }) => BrowserProfile;
+  'profile:updateMany': (input: ProfileBatchUpdateInput) => Array<Result<BrowserProfile, ErrorPayload>>;
   'profile:prepareKernelUpgrade': (input: { profileId: Uuid; targetVersion: string }) => BrowserProfile;
   'profile:commitKernelUpgrade': (input: { profileId: Uuid; upgradeProfileId: Uuid; confirmed: boolean }) => BrowserProfile;
   'profile:delete': (id: Uuid) => BrowserProfile;
@@ -241,6 +243,7 @@ export const IPC_CHANNELS: IpcChannel[] = [
   'profileGroup:delete',
   'profile:createMany',
   'profile:update',
+  'profile:updateMany',
   'profile:prepareKernelUpgrade',
   'profile:commitKernelUpgrade',
   'profile:delete',

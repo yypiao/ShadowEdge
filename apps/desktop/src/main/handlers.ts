@@ -59,7 +59,7 @@ import { autofillAccount } from './services/account-autofill.js';
 import { runLaunchGate } from './services/launch-gate.js';
 import type { GroupRepository } from './services/group-repository.js';
 import { deleteProfileWithDirectory, managedProfilePath, removeProfileDirectory } from './services/profile-directory.js';
-import { normalizeCreateInput, normalizeUpdateInput } from './services/profile-input.js';
+import { mergeProfileTags, normalizeCreateInput, normalizeTags, normalizeUpdateInput } from './services/profile-input.js';
 import { checkPlatformRegion, findPlatformSite, listPlatformPolicyCatalog } from './services/platform-policies.js';
 import { captureStorageState, openStartupPages, resolveStartupUrls, restoreOrCheckpointState, restoreSessionStorage, storageStateFailure, trackOpenTabs } from './services/profile-state.js';
 import { captureProfileHistory, restoreProfileHistory } from './services/profile-history.js';
@@ -566,7 +566,7 @@ export function createHandlers(deps: HandlerDeps): Handlers {
     'profile:update': async ({ id, patch }) => {
       const profile = requireProfile(id);
       const normalized = normalizeUpdateInput(patch);
-      requireGroup(normalized.groupId);
+      requireGroup(normalized.groupId ?? undefined);
       if (normalized.proxyId) requireProfileProxy(normalized.proxyId);
       if (normalized.backupProxyId && normalized.backupProxyId !== LOCAL_BACKUP_PROXY_ID) requireProfileProxy(normalized.backupProxyId);
       requireProfileUpstream(normalized.proxyUpstreamId, normalized.proxyId ?? profile.proxyId);
@@ -598,6 +598,7 @@ export function createHandlers(deps: HandlerDeps): Handlers {
       const updated: BrowserProfile = {
         ...profile,
         ...profilePatch,
+        groupId: normalized.groupId === null ? undefined : normalized.groupId ?? profile.groupId,
         fingerprint,
         // 普通编辑会脱离一键站点策略；需要区域约束时通过 switchSite 明确重选。
         platformSiteId: normalized.platformTag !== undefined || normalized.startupUrls !== undefined
@@ -630,6 +631,28 @@ export function createHandlers(deps: HandlerDeps): Handlers {
       }
       deps.audit.record('profile:update', 'profile', id, { fields: Object.keys(normalized) });
       return updated;
+    },
+
+    'profile:updateMany': async (input) => {
+      if (input.profileIds.length === 0 || input.profileIds.length > 100) {
+        throw new ShadowEdgeError('E_PROFILE_INVALID', '每次批量编辑需选择 1–100 个环境');
+      }
+      const addTags = normalizeTags(input.addTags);
+      const removeTags = normalizeTags(input.removeTags);
+      if (input.groupId === undefined && addTags.length === 0 && removeTags.length === 0) {
+        throw new ShadowEdgeError('E_PROFILE_INVALID', '请至少选择一项分组或标签修改');
+      }
+      return settleSequential(input.profileIds, (id) => {
+        const profile = requireProfile(id);
+        const tags = mergeProfileTags(profile.tags, addTags, removeTags);
+        return handlers['profile:update']({
+          id,
+          patch: {
+            ...(input.groupId === undefined ? {} : { groupId: input.groupId }),
+            ...(addTags.length > 0 || removeTags.length > 0 ? { tags } : {}),
+          },
+        });
+      });
     },
 
     'profile:prepareKernelUpgrade': async ({ profileId, targetVersion }) => {

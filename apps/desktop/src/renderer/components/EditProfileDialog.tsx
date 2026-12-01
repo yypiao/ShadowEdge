@@ -80,7 +80,7 @@ export function EditProfileDialog({ profile, onClose, onSaved, focusFingerprint 
           backupProxyId: backupProxyId || undefined,
           backupProxyUpstreamId: backupProxyUpstreamId || undefined,
           proxyFailover: { enabled: autoFailover },
-          groupId: groupId || undefined,
+          groupId: groupId || null,
           tags: tags.split(/[,，]/).map((tag) => tag.trim()).filter(Boolean),
           startupUrls: startupUrls.split('\n').map((url) => url.trim()).filter(Boolean),
           notes: notes.trim() || undefined,

@@ -65,7 +65,6 @@ export function normalizeUpdateInput(patch: ProfileUpdateInput): ProfileUpdateIn
 
 export function normalizeTags(tags: string[] | undefined): string[] {
   if (!tags) return [];
-  if (tags.length > 20) throw new ShadowEdgeError('E_PROFILE_INVALID', '每个环境最多设置 20 个标签');
   const normalized: string[] = [];
   const seen = new Set<string>();
   for (const value of tags) {
@@ -79,7 +78,15 @@ export function normalizeTags(tags: string[] | undefined): string[] {
       normalized.push(tag);
     }
   }
+  if (normalized.length > 20) throw new ShadowEdgeError('E_PROFILE_INVALID', '每个环境最多设置 20 个标签');
   return normalized;
+}
+
+export function mergeProfileTags(current: string[], add: string[], remove: string[]): string[] {
+  const removed = new Set(normalizeTags(remove).map((tag) => tag.toLocaleLowerCase()));
+  const retained = normalizeTags(current).filter((tag) => !removed.has(tag.toLocaleLowerCase()));
+  const additions = normalizeTags(add).filter((tag) => !removed.has(tag.toLocaleLowerCase()));
+  return normalizeTags([...retained, ...additions]);
 }
 
 function normalizeProfileAppearance(appearance: ProfileAppearance): ProfileAppearance {

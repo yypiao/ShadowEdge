@@ -106,6 +106,8 @@ describe('环境分组、编辑与删除', () => {
     expect(updated.fingerprint).toEqual(originalFingerprint);
     expect(updated.storage.userDataDir).toBe(originalDirectory);
     expect(updated.startupUrls).toEqual(['http://localhost:8080/start']);
+    const ungrouped = await handlers['profile:update']({ id: profile.id, patch: { groupId: null } });
+    expect(ungrouped.groupId).toBeUndefined();
     await expect(handlers['profile:update']({
       id: profile.id, patch: { startupUrls: ['file:///etc/passwd'] },
     })).rejects.toMatchObject({ code: 'E_PROFILE_INVALID' });

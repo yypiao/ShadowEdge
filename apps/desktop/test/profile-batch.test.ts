@@ -120,4 +120,55 @@ describe('批量环境生命周期', () => {
     expect(profiles.get(first.value.id)?.status).toBe('idle');
     expect(profiles.get(second.value.id)?.status).toBe('idle');
   });
+
+  it('批量整理分组与标签，保留逐项结果并支持移出分组', async () => {
+    const group = await handlers['profileGroup:save']({ name: '重点店铺' });
+    const first = await handlers['profile:create']({
+      name: 'organize-a', tags: ['旧标签', 'Amazon'], fingerprintSeed: 'organize-a',
+    });
+    const second = await handlers['profile:create']({
+      name: 'organize-b', tags: ['旧标签'], fingerprintSeed: 'organize-b',
+    });
+    const results = await handlers['profile:updateMany']({
+      profileIds: [first.id, 'missing-profile', second.id],
+      groupId: group.id,
+      addTags: ['重点', 'amazon'],
+      removeTags: ['旧标签'],
+    });
+    expect(results.map((result) => result.ok)).toEqual([true, false, true]);
+    expect(results[1]).toMatchObject({ ok: false, error: { code: 'E_PROFILE_NOT_FOUND' } });
+    expect(profiles.get(first.id)).toMatchObject({ groupId: group.id, tags: ['Amazon', '重点'] });
+    expect(profiles.get(second.id)).toMatchObject({ groupId: group.id, tags: ['重点', 'amazon'] });
+
+    const cleared = await handlers['profile:updateMany']({
+      profileIds: [first.id, second.id], groupId: null, removeTags: ['AMAZON'],
+    });
+    expect(cleared.every((result) => result.ok)).toBe(true);
+    expect(profiles.get(first.id)).toMatchObject({ groupId: undefined, tags: ['重点'] });
+    expect(profiles.get(second.id)).toMatchObject({ groupId: undefined, tags: ['重点'] });
+  });
+
+  it('批量标签超限只影响对应环境，空修改直接拒绝', async () => {
+    const first = await handlers['profile:create']({
+      name: 'tag-limit-a', tags: Array.from({ length: 20 }, (_, index) => `标签${index}`),
+    });
+    const second = await handlers['profile:create']({ name: 'tag-limit-b', tags: ['重点'] });
+    const results = await handlers['profile:updateMany']({
+      profileIds: [first.id, second.id], addTags: ['新标签'],
+    });
+    expect(results.map((result) => result.ok)).toEqual([false, true]);
+    expect(results[0]).toMatchObject({ ok: false, error: { code: 'E_PROFILE_INVALID' } });
+    expect(profiles.get(first.id)?.tags).toHaveLength(20);
+    expect(profiles.get(second.id)?.tags).toEqual(['重点', '新标签']);
+    const replaced = await handlers['profile:updateMany']({
+      profileIds: [first.id], addTags: ['新标签'], removeTags: ['标签0'],
+    });
+    expect(replaced[0]).toMatchObject({ ok: true });
+    expect(profiles.get(first.id)?.tags).toHaveLength(20);
+    expect(profiles.get(first.id)?.tags).toContain('新标签');
+    expect(profiles.get(first.id)?.tags).not.toContain('标签0');
+    await expect(handlers['profile:updateMany']({ profileIds: [first.id] })).rejects.toMatchObject({
+      code: 'E_PROFILE_INVALID',
+    });
+  });
 });
