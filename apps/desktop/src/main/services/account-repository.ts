@@ -1,5 +1,5 @@
 import { ShadowEdgeError } from '@shadowedge/core';
-import type { AccountCredential, AccountCredentialInput, Uuid } from '@shadowedge/core';
+import type { AccountCredential, AccountCredentialInput, AccountKind, AccountWorkspaceList, Uuid } from '@shadowedge/core';
 import type { EnvelopeCrypto } from '@shadowedge/crypto';
 import { allRows, getRow, type ShadowEdgeDb } from './db.js';
 import { normalizeTotpSecret } from './totp.js';
@@ -8,6 +8,9 @@ interface AccountRow {
   id: string;
   profile_id: string;
   label: string;
+  kind: string;
+  tags_json: string;
+  last_autofill_at: string | null;
   origin: string;
   username: string;
   username_selector: string;
@@ -32,6 +35,9 @@ function rowToAccount(row: AccountRow): AccountCredential {
     id: row.id,
     profileId: row.profile_id,
     label: row.label,
+    kind: existingAccountKind(row.kind),
+    tags: parseAccountTags(row.tags_json),
+    lastAutofillAt: row.last_autofill_at ?? undefined,
     origin: row.origin,
     username: row.username,
     usernameSelector: row.username_selector,
@@ -70,6 +76,46 @@ export function normalizeAccountOrigin(value: string): string {
   }
 }
 
+function existingAccountKind(value: string): AccountKind {
+  switch (value) {
+    case 'ecommerce':
+    case 'payment':
+    case 'email':
+    case 'extension':
+      return value;
+    default:
+      return 'custom';
+  }
+}
+
+function normalizeAccountKind(value: string): AccountKind {
+  const kind = existingAccountKind(value);
+  if (kind === 'custom' && value !== 'custom') {
+    throw new ShadowEdgeError('E_INVALID_INPUT', '未知的平台账号类型');
+  }
+  return kind;
+}
+
+function parseAccountTags(value: string | null): string[] {
+  if (!value) return [];
+  try {
+    const parsed: unknown = JSON.parse(value);
+    return Array.isArray(parsed)
+      ? parsed.filter((tag): tag is string => typeof tag === 'string' && tag.length > 0)
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+function normalizeAccountTags(tags: string[]): string[] {
+  const normalized = [...new Set(tags.map((tag) => tag.trim()).filter((tag) => tag.length > 0))];
+  if (normalized.length > 8 || normalized.some((tag) => tag.length > 24)) {
+    throw new ShadowEdgeError('E_INVALID_INPUT', '每个账号最多 8 个标签，且单个标签不能超过 24 个字符');
+  }
+  return normalized;
+}
+
 /** 密码只在 reveal 中短暂返回给主进程自动填充服务，不得经 IPC 暴露。 */
 export class AccountRepository {
   constructor(
@@ -82,6 +128,24 @@ export class AccountRepository {
       this.handle.db,
       'SELECT * FROM account_credentials WHERE profile_id = ? AND deleted_at IS NULL ORDER BY label',
       profileId,
+    ).map(rowToAccount);
+  }
+
+  listWorkspace(): AccountWorkspaceList {
+    return { accounts: this.listAll(), deleted: this.listAllDeleted() };
+  }
+
+  listAll(): AccountCredential[] {
+    return allRows<AccountRow>(
+      this.handle.db,
+      'SELECT * FROM account_credentials WHERE deleted_at IS NULL ORDER BY label, created_at',
+    ).map(rowToAccount);
+  }
+
+  listAllDeleted(): AccountCredential[] {
+    return allRows<AccountRow>(
+      this.handle.db,
+      'SELECT * FROM account_credentials WHERE deleted_at IS NOT NULL ORDER BY deleted_at DESC',
     ).map(rowToAccount);
   }
 
@@ -128,6 +192,8 @@ export class AccountRepository {
     }
     const now = new Date().toISOString();
     const id = input.id ?? crypto.randomUUID();
+    const kind = normalizeAccountKind(input.kind ?? (existing ? existingAccountKind(existing.kind) : 'custom'));
+    const tags = normalizeAccountTags(input.tags ?? (existing ? parseAccountTags(existing.tags_json) : []));
     const sealed = input.password
       ? this.crypto.seal(input.password, 'account-secret')
       : {
@@ -151,8 +217,8 @@ export class AccountRepository {
         id, profile_id, label, origin, username, username_selector, password_selector,
         submit_selector, secret_ciphertext, secret_wrapped_key, secret_iv,
         totp_selector, totp_digits, totp_period, totp_ciphertext, totp_wrapped_key, totp_iv,
-        created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        created_at, updated_at, kind, tags_json, last_autofill_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(id) DO UPDATE SET
         profile_id=excluded.profile_id, label=excluded.label, origin=excluded.origin,
         username=excluded.username, username_selector=excluded.username_selector,
@@ -161,7 +227,9 @@ export class AccountRepository {
         secret_iv=excluded.secret_iv, totp_selector=excluded.totp_selector,
         totp_digits=excluded.totp_digits, totp_period=excluded.totp_period,
         totp_ciphertext=excluded.totp_ciphertext, totp_wrapped_key=excluded.totp_wrapped_key,
-        totp_iv=excluded.totp_iv, updated_at=excluded.updated_at`,
+        totp_iv=excluded.totp_iv, updated_at=excluded.updated_at,
+        kind=excluded.kind, tags_json=excluded.tags_json,
+        last_autofill_at=excluded.last_autofill_at`,
       )
       .run(
         id,
@@ -183,6 +251,9 @@ export class AccountRepository {
         totpSealed?.iv ?? null,
         existing?.created_at ?? now,
         now,
+        kind,
+        JSON.stringify(tags),
+        existing?.last_autofill_at ?? input.lastAutofillAt ?? null,
       );
     return this.get(id)!;
   }
@@ -206,6 +277,14 @@ export class AccountRepository {
         'account-totp-secret',
       ) : undefined,
     };
+  }
+
+  markAutofilled(id: Uuid): AccountCredential {
+    const result = this.handle.db.prepare(
+      'UPDATE account_credentials SET last_autofill_at = ? WHERE id = ? AND deleted_at IS NULL',
+    ).run(new Date().toISOString(), id);
+    if (result.changes === 0) throw new ShadowEdgeError('E_ACCOUNT_NOT_FOUND', '账号凭据不存在或已移入回收站');
+    return this.get(id)!;
   }
 
   delete(id: Uuid): void {

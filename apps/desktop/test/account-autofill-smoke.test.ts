@@ -154,6 +154,7 @@ describe.skipIf(!SMOKE)('账号自动填充真实 Chromium 链路', () => {
         submitted: false,
         secondFactorFilled: true,
       });
+      expect((await handlers['account:list'](profile.id))[0]?.lastAutofillAt).toEqual(expect.any(String));
       const submitted = await handlers['account:autofill']({ id: credential.id, submit: true });
       expect(submitted.submitted).toBe(true);
       expect(submitted.secondFactorFilled).toBe(true);

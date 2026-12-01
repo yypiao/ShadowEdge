@@ -2,6 +2,7 @@ import type {
   AccountAutofillResult,
   AccountCredential,
   AccountCredentialInput,
+  AccountWorkspaceList,
   BrowserProfile,
   ClashVergeNode,
   FingerprintProfile,
@@ -201,6 +202,7 @@ export interface IpcApi {
   'clashVerge:listNodes': () => ClashVergeNode[];
   'clashVerge:selectNode': (nodeName: string) => ProxyCredential;
 
+  'account:listWorkspace': () => AccountWorkspaceList;
   'account:list': (profileId: Uuid) => AccountCredential[];
   'account:listDeleted': (profileId: Uuid) => AccountCredential[];
   'account:upsert': (input: AccountCredentialInput) => AccountCredential;
@@ -318,6 +320,7 @@ export const IPC_CHANNELS: IpcChannel[] = [
   'proxy:importBulk',
   'clashVerge:listNodes',
   'clashVerge:selectNode',
+  'account:listWorkspace',
   'account:list',
   'account:listDeleted',
   'account:upsert',

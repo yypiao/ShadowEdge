@@ -31,6 +31,7 @@ describe.skipIf(!SMOKE)('Electron 账号凭据回收站 UI', () => {
       await page.getByRole('button', { name: '创建环境', exact: true }).click();
       await page.getByText('account-recycle-ui', { exact: true }).waitFor();
       await page.getByRole('button', { name: '账号', exact: true }).click();
+      await page.getByRole('button', { name: '新增账号', exact: true }).first().click();
       await page.getByLabel('凭据名称', { exact: true }).fill('回收测试账号');
       await page.getByLabel('网站 Origin', { exact: true }).fill('https://example.com');
       await page.getByLabel('用户名', { exact: true }).fill('alice@example.com');

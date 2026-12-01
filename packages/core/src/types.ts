@@ -842,10 +842,16 @@ export interface AccountTotpSettings {
   period: 30;
 }
 
+export type AccountKind = 'ecommerce' | 'payment' | 'email' | 'extension' | 'custom';
+
 export interface AccountCredential {
   id: Uuid;
   profileId: Uuid;
   label: string;
+  kind: AccountKind;
+  tags: string[];
+  /** 仅记录填充动作完成时间，不推断业务平台已经登录成功。 */
+  lastAutofillAt?: IsoDateTime;
   /** 精确协议 + 主机 + 端口，不允许路径、query 或 hash。 */
   origin: string;
   username: string;
@@ -859,8 +865,11 @@ export interface AccountCredential {
   updatedAt: IsoDateTime;
 }
 
-export type AccountCredentialInput = Omit<AccountCredential, 'id' | 'createdAt' | 'updatedAt'> & {
+export type AccountCredentialInput = Omit<AccountCredential, 'id' | 'createdAt' | 'updatedAt' | 'kind' | 'tags'> & {
   id?: Uuid;
+  /** 旧客户端未提供时使用 custom；标签仅用于本机整理。 */
+  kind?: AccountKind;
+  tags?: string[];
   /** 新建必填；更新省略时保留原密文。 */
   password?: string;
   /** 配置或替换 TOTP 时提供；省略时保留原密钥。 */
@@ -868,6 +877,11 @@ export type AccountCredentialInput = Omit<AccountCredential, 'id' | 'createdAt' 
   /** 只有显式禁用才清除已保存的二步验证配置与密文。 */
   disableTotp?: boolean;
 };
+
+export interface AccountWorkspaceList {
+  accounts: AccountCredential[];
+  deleted: AccountCredential[];
+}
 
 export interface AccountAutofillResult {
   credentialId: Uuid;

@@ -63,6 +63,7 @@ describe('账号凭据加密仓储', () => {
     });
     expect(saved.id).toBeTruthy();
     expect(saved).not.toHaveProperty('password');
+    expect(saved).toMatchObject({ kind: 'custom', tags: [] });
     expect(accounts.list('account-profile')).toEqual([saved]);
     expect(accounts.reveal(saved.id)).toEqual({ credential: saved, password: PASSWORD });
 
@@ -221,5 +222,66 @@ describe('账号凭据加密仓储', () => {
     accounts.deletePermanently(saved.id);
     expect(accounts.listDeleted('account-profile')).toEqual([]);
     expect(handle!.db.prepare('SELECT * FROM account_credentials WHERE id = ?').get(saved.id)).toBeUndefined();
+  });
+
+  it('跨环境汇总账号类型、标签和最近填充时间，秘密仍不进入列表', () => {
+    const profiles = new ProfileRepository(handle!);
+    profiles.save({
+      ...makeProfile(),
+      id: 'account-profile-2',
+      name: 'account-profile-2',
+      storage: { userDataDir: 'profiles/account-2', remoteRevision: 0, syncMode: 'local-only' },
+    });
+    const accounts = new AccountRepository(handle!, new EnvelopeCrypto(KEK));
+    const shop = accounts.upsert({
+      profileId: 'account-profile',
+      kind: 'ecommerce',
+      tags: [' 主账号 ', '美区', '主账号'],
+      label: 'Shop',
+      origin: 'https://example.com',
+      username: 'alice',
+      usernameSelector: '#email',
+      passwordSelector: '#password',
+      password: PASSWORD,
+    });
+    const mail = accounts.upsert({
+      profileId: 'account-profile-2',
+      kind: 'email',
+      label: 'Mail',
+      origin: 'https://mail.example.com',
+      username: 'bob',
+      usernameSelector: '#email',
+      passwordSelector: '#password',
+      password: 'mail-secret-must-not-leak',
+    });
+    expect(shop).toMatchObject({ kind: 'ecommerce', tags: ['主账号', '美区'] });
+    expect(accounts.listWorkspace().accounts.map((account) => account.id)).toEqual([mail.id, shop.id]);
+
+    const filled = accounts.markAutofilled(shop.id);
+    expect(filled.lastAutofillAt).toEqual(expect.any(String));
+    const updated = accounts.upsert({
+      id: shop.id,
+      profileId: shop.profileId,
+      kind: shop.kind,
+      tags: shop.tags,
+      label: 'Shop renamed',
+      origin: shop.origin,
+      username: shop.username,
+      usernameSelector: shop.usernameSelector,
+      passwordSelector: shop.passwordSelector,
+    });
+    expect(updated.lastAutofillAt).toBe(filled.lastAutofillAt);
+    expect(accounts.reveal(shop.id).password).toBe(PASSWORD);
+
+    accounts.delete(mail.id);
+    const workspace = accounts.listWorkspace();
+    expect(workspace.accounts.map((account) => account.id)).toEqual([shop.id]);
+    expect(workspace.deleted.map((account) => account.id)).toEqual([mail.id]);
+    expect(JSON.stringify(workspace)).not.toContain(PASSWORD);
+    expect(JSON.stringify(workspace)).not.toContain('mail-secret-must-not-leak');
+    expect(() => accounts.upsert({
+      ...updated,
+      tags: Array.from({ length: 9 }, (_, index) => `tag-${index}`),
+    })).toThrowError(expect.objectContaining({ code: 'E_INVALID_INPUT' }));
   });
 });

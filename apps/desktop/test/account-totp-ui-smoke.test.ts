@@ -33,10 +33,12 @@ describe.skipIf(!SMOKE)('Electron 账号二步验证 UI', () => {
       await page.getByRole('button', { name: '创建环境', exact: true }).click();
       await page.getByText('totp-ui', { exact: true }).waitFor();
       await page.getByRole('button', { name: '账号', exact: true }).click();
+      await page.getByRole('button', { name: '新增账号', exact: true }).first().click();
       await page.getByLabel('凭据名称', { exact: true }).fill('Amazon 主账号');
       await page.getByLabel('网站 Origin', { exact: true }).fill('https://example.com');
       await page.getByLabel('用户名', { exact: true }).fill('alice@example.com');
       await page.getByLabel('密码', { exact: true }).fill('ui-password-secret');
+      await page.locator('details.account-autofill-settings summary').click();
       await page.getByLabel('提交按钮选择器（可选）', { exact: true }).fill('#login');
       await page.getByLabel('同时配置 TOTP 二步验证', { exact: true }).check();
       await page.getByLabel('TOTP 密钥或 otpauth:// 链接', { exact: true }).fill('ABC1');
@@ -55,12 +57,7 @@ describe.skipIf(!SMOKE)('Electron 账号二步验证 UI', () => {
       if (artifactDir) await page.screenshot({ path: join(artifactDir, '00-totp-form.png'), fullPage: true });
       await page.getByRole('button', { name: '加密保存', exact: true }).click();
       await page.getByText('已配置二步验证 · 8 位', { exact: true }).waitFor();
-      expect(await page.getByLabel('凭据名称', { exact: true }).inputValue()).toBe('');
-      expect(await page.getByLabel('网站 Origin', { exact: true }).inputValue()).toBe('https://');
-      expect(await page.getByLabel('用户名', { exact: true }).inputValue()).toBe('');
-      expect(await page.getByLabel('密码', { exact: true }).inputValue()).toBe('');
-      expect(await page.getByLabel('提交按钮选择器（可选）', { exact: true }).inputValue()).toBe('');
-      expect(await page.getByLabel('同时配置 TOTP 二步验证', { exact: true }).isChecked()).toBe(false);
+      expect(await page.getByRole('dialog', { name: '新增平台账号', exact: true }).count()).toBe(0);
       expect(await page.getByLabel('TOTP 密钥或 otpauth:// 链接', { exact: true }).count()).toBe(0);
       expect(await page.locator('body').innerText()).not.toContain(SECRET);
       // 等 React 提交后的原生输入框画面合成完成，再检查最终视觉状态。

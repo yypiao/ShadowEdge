@@ -1335,6 +1335,7 @@ export function createHandlers(deps: HandlerDeps): Handlers {
       return saved;
     },
 
+    'account:listWorkspace': async () => deps.accountRepo.listWorkspace(),
     'account:list': async (profileId) => {
       requireProfile(profileId);
       return deps.accountRepo.list(profileId);
@@ -1367,6 +1368,8 @@ export function createHandlers(deps: HandlerDeps): Handlers {
     },
     'account:autofill': async (input) => {
       const result = await autofillAccount({ accountRepo: deps.accountRepo, kernel }, input);
+      // 只记录填充完成，不把点击提交或填充字段宣称为平台登录成功。
+      deps.accountRepo.markAutofilled(result.credentialId);
       deps.audit.record('account:autofill', 'account', result.credentialId, {
         profileId: result.profileId,
         origin: result.origin,

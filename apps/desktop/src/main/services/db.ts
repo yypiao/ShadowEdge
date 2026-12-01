@@ -417,7 +417,18 @@ const MIGRATIONS: Migration[] = [
       CREATE INDEX idx_profile_state_versions_profile
         ON profile_storage_state_versions(profile_id, created_at DESC);
     `,
-  }
+  },
+  {
+    id: 23,
+    name: 'platform_account_metadata',
+    sql: `
+      ALTER TABLE account_credentials ADD COLUMN kind TEXT NOT NULL DEFAULT 'custom'
+        CHECK (kind IN ('ecommerce', 'payment', 'email', 'extension', 'custom'));
+      ALTER TABLE account_credentials ADD COLUMN tags_json TEXT NOT NULL DEFAULT '[]';
+      ALTER TABLE account_credentials ADD COLUMN last_autofill_at TEXT;
+      CREATE INDEX idx_account_kind ON account_credentials(kind);
+    `,
+  },
 ];
 
 function tx(db: DatabaseSync, fn: () => void): void {

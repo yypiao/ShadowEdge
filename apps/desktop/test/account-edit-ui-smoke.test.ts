@@ -40,6 +40,7 @@ describe.skipIf(!SMOKE)('Electron 账号凭据编辑 UI', () => {
       await page.getByRole('button', { name: '创建环境', exact: true }).click();
       await page.getByText('account-edit-ui', { exact: true }).waitFor();
       await page.getByRole('button', { name: '账号', exact: true }).click();
+      await page.getByRole('button', { name: '新增账号', exact: true }).first().click();
       await page.getByLabel('凭据名称', { exact: true }).fill('原始账号');
       await page.getByLabel('网站 Origin', { exact: true }).fill('https://example.com');
       await page.getByLabel('用户名', { exact: true }).fill('alice@example.com');
@@ -88,7 +89,7 @@ describe.skipIf(!SMOKE)('Electron 账号凭据编辑 UI', () => {
       await page.getByRole('button', { name: '编辑', exact: true }).click();
       await page.getByLabel('凭据名称', { exact: true }).fill('不应保存的名称');
       await page.getByRole('button', { name: '取消编辑', exact: true }).click();
-      expect(await page.getByLabel('凭据名称', { exact: true }).inputValue()).toBe('');
+      expect(await page.getByRole('dialog', { name: '编辑账号 更新后的账号', exact: true }).count()).toBe(0);
       await page.getByText('更新后的账号', { exact: true }).waitFor();
       expect(await page.getByText('不应保存的名称', { exact: true }).count()).toBe(0);
       expect(await page.getByText('账号凭据已更新', { exact: true }).count()).toBe(1);
