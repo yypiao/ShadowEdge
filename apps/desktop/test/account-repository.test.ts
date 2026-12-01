@@ -188,4 +188,38 @@ describe('账号凭据加密仓储', () => {
       totp: { selector: '#otp', digits: 6, period: 30 },
     })).toThrowError(expect.objectContaining({ code: 'E_ACCOUNT_TOTP_SECRET_REQUIRED' }));
   });
+
+  it('删除先进入回收站，恢复保留秘密且仅回收站条目可永久删除', () => {
+    const accounts = new AccountRepository(handle!, new EnvelopeCrypto(KEK));
+    const saved = accounts.upsert({
+      profileId: 'account-profile', label: 'Recycle', origin: 'https://example.com', username: 'alice',
+      usernameSelector: '#email', passwordSelector: '#password', password: PASSWORD,
+      totp: { selector: '#otp', digits: 6, period: 30 },
+      totpSecret: 'GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ',
+    });
+    expect(() => accounts.deletePermanently(saved.id)).toThrowError(expect.objectContaining({
+      code: 'E_ACCOUNT_NOT_DELETED',
+    }));
+
+    accounts.delete(saved.id);
+    expect(accounts.list('account-profile')).toEqual([]);
+    expect(accounts.listDeleted('account-profile')).toHaveLength(1);
+    expect(accounts.listDeleted('account-profile')[0]!.deletedAt).toEqual(expect.any(String));
+    expect(() => accounts.reveal(saved.id)).toThrowError(expect.objectContaining({ code: 'E_ACCOUNT_NOT_FOUND' }));
+    expect(() => accounts.upsert({ ...saved, label: 'Must restore first' })).toThrowError(expect.objectContaining({
+      code: 'E_ACCOUNT_NOT_FOUND',
+    }));
+    expect(JSON.stringify(handle!.db.prepare('SELECT * FROM account_credentials WHERE id = ?').get(saved.id)))
+      .not.toContain(PASSWORD);
+
+    const restored = accounts.restore(saved.id);
+    expect(restored.deletedAt).toBeUndefined();
+    expect(accounts.reveal(saved.id)).toMatchObject({
+      password: PASSWORD, totpSecret: 'GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ',
+    });
+    accounts.delete(saved.id);
+    accounts.deletePermanently(saved.id);
+    expect(accounts.listDeleted('account-profile')).toEqual([]);
+    expect(handle!.db.prepare('SELECT * FROM account_credentials WHERE id = ?').get(saved.id)).toBeUndefined();
+  });
 });

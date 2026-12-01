@@ -173,8 +173,11 @@ export interface IpcApi {
   'clashVerge:selectNode': (nodeName: string) => ProxyCredential;
 
   'account:list': (profileId: Uuid) => AccountCredential[];
+  'account:listDeleted': (profileId: Uuid) => AccountCredential[];
   'account:upsert': (input: AccountCredentialInput) => AccountCredential;
   'account:delete': (id: Uuid) => void;
+  'account:restore': (id: Uuid) => AccountCredential;
+  'account:deletePermanently': (id: Uuid) => void;
   /** 仅主进程短暂解密并填充；返回值不包含用户名或密码。 */
   'account:autofill': (input: { id: Uuid; submit?: boolean }) => AccountAutofillResult;
 
@@ -281,8 +284,11 @@ export const IPC_CHANNELS: IpcChannel[] = [
   'clashVerge:listNodes',
   'clashVerge:selectNode',
   'account:list',
+  'account:listDeleted',
   'account:upsert',
   'account:delete',
+  'account:restore',
+  'account:deletePermanently',
   'account:autofill',
   'rpa:list',
   'rpa:save',

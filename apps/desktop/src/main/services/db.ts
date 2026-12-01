@@ -384,6 +384,14 @@ const MIGRATIONS: Migration[] = [
       ALTER TABLE account_credentials ADD COLUMN totp_wrapped_key TEXT;
       ALTER TABLE account_credentials ADD COLUMN totp_iv TEXT;
     `,
+  },
+  {
+    id: 21,
+    name: 'account_credential_recycle_bin',
+    sql: `
+      ALTER TABLE account_credentials ADD COLUMN deleted_at TEXT;
+      CREATE INDEX idx_account_deleted_at ON account_credentials(deleted_at);
+    `,
   }
 ];
 

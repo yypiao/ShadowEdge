@@ -14,6 +14,8 @@ export function AccountsPage() {
   const { profiles, toast } = useStore();
   const [profileId, setProfileId] = useState('');
   const [accounts, setAccounts] = useState<AccountCredential[]>([]);
+  const [trashAccounts, setTrashAccounts] = useState<AccountCredential[]>([]);
+  const [view, setView] = useState<'active' | 'trash'>('active');
   const [form, setForm] = useState(INITIAL_FORM);
   const [saving, setSaving] = useState(false);
   const [totpEnabled, setTotpEnabled] = useState(false);
@@ -22,8 +24,15 @@ export function AccountsPage() {
   const selectedProfile = profiles.find((profile) => profile.id === profileId);
 
   const refresh = async (id: string) => {
-    if (!id) { setAccounts([]); return; }
-    try { setAccounts(await window.shadowedge.api['account:list'](id)); }
+    if (!id) { setAccounts([]); setTrashAccounts([]); return; }
+    try {
+      const [active, deleted] = await Promise.all([
+        window.shadowedge.api['account:list'](id),
+        window.shadowedge.api['account:listDeleted'](id),
+      ]);
+      setAccounts(active);
+      setTrashAccounts(deleted);
+    }
     catch (error) { toastError(error); }
   };
 
@@ -86,12 +95,30 @@ export function AccountsPage() {
     } catch (error) { toastError(error); }
   };
 
-  const remove = async (id: string) => {
+  const remove = async (account: AccountCredential) => {
+    if (!window.confirm(`将凭据「${account.label}」移入回收站吗？密码和二步验证配置会保留，恢复后可继续使用。`)) return;
     try {
-      await window.shadowedge.api['account:delete'](id);
-      if (editing?.id === id) resetForm();
+      await window.shadowedge.api['account:delete'](account.id);
+      if (editing?.id === account.id) resetForm();
       await refresh(profileId);
-      toast('info', '凭据已删除');
+      toast('info', '凭据已移入回收站');
+    } catch (error) { toastError(error); }
+  };
+
+  const restore = async (account: AccountCredential) => {
+    try {
+      await window.shadowedge.api['account:restore'](account.id);
+      await refresh(profileId);
+      toast('info', `凭据「${account.label}」已恢复`);
+    } catch (error) { toastError(error); }
+  };
+
+  const deletePermanently = async (account: AccountCredential) => {
+    if (!window.confirm(`永久删除凭据「${account.label}」吗？密码和二步验证密钥将被清除，此操作无法撤销。`)) return;
+    try {
+      await window.shadowedge.api['account:deletePermanently'](account.id);
+      await refresh(profileId);
+      toast('info', '凭据已永久删除');
     } catch (error) { toastError(error); }
   };
 
@@ -103,7 +130,7 @@ export function AccountsPage() {
       <section className="surface-card context-bar">
         <div className="context-icon"><Icon name="layers" size={18} /></div>
         <label className="field context-field">当前所属环境
-          <select className="select" value={profileId} disabled={saving} onChange={(event) => { resetForm(); setProfileId(event.target.value); }}>
+          <select className="select" value={profileId} disabled={saving} onChange={(event) => { resetForm(); setView('active'); setProfileId(event.target.value); }}>
             {profiles.length === 0 && <option value="">请先创建环境</option>}
             {profiles.map((profile) => <option key={profile.id} value={profile.id}>{profile.name}</option>)}
           </select>
@@ -116,7 +143,12 @@ export function AccountsPage() {
 
       <div className="security-banner"><Icon name="shield" size={16} /><span>填充前会严格校验网站 Origin、密码框与验证码输入框，凭据仅用于当前匹配页面。</span></div>
 
-      {profileId ? (
+      {profileId && <div className="profile-view-tabs account-view-tabs" aria-label="凭据视图">
+        <button type="button" className={view === 'active' ? 'active' : ''} onClick={() => setView('active')}>凭据列表 ({accounts.length})</button>
+        <button type="button" className={view === 'trash' ? 'active' : ''} onClick={() => setView('trash')}>回收站 ({trashAccounts.length})</button>
+      </div>}
+
+      {profileId ? view === 'active' ? (
         <div className="accounts-layout">
           <form ref={formRef} className={`surface-card form-card${editing ? ' editing' : ''}`} onSubmit={(event) => { event.preventDefault(); void save(); }}>
             <div className="section-heading"><div><h3 className="section-title">{editing ? '编辑凭据' : '新增凭据'}</h3><p className="section-description">{editing ? '密码和二步密钥留空则保持不变。' : '保存后将无法查看密码，请确认信息准确。'}</p></div><Icon name={editing ? 'pencil' : 'plus'} size={18} /></div>
@@ -184,13 +216,33 @@ export function AccountsPage() {
                     <button type="button" className="button small" disabled={selectedProfile?.status !== 'running'} onClick={() => void autofill(account.id, false)}>填充</button>
                     <button type="button" className="button small primary" disabled={selectedProfile?.status !== 'running' || !account.submitSelector} onClick={() => void autofill(account.id, true)}>填充并登录</button>
                     <button type="button" className="button small" disabled={saving} onClick={() => beginEdit(account)}>编辑</button>
-                    <button type="button" className="icon-button danger" aria-label={`删除凭据 ${account.label}`} title="删除凭据" onClick={() => void remove(account.id)}><Icon name="trash" size={14} /></button>
+                    <button type="button" className="icon-button danger" aria-label={`删除凭据 ${account.label}`} title="移入回收站" onClick={() => void remove(account)}><Icon name="trash" size={14} /></button>
                   </div>
                 </article>
               ))}</div>
             )}
           </section>
         </div>
+      ) : (
+        <section className="surface-card saved-card account-trash-card">
+          <div className="section-heading"><div><h3 className="section-title">账号回收站</h3><p className="section-description">恢复后可继续编辑和填充；永久删除无法撤销</p></div><span className="count-badge">{trashAccounts.length}</span></div>
+          {trashAccounts.length === 0 ? (
+            <div className="empty-state compact"><div className="empty-icon"><Icon name="trash" size={22} /></div><h3>回收站为空</h3><p>删除的账号凭据会先保留在这里。</p></div>
+          ) : (
+            <div className="credential-list">{trashAccounts.map((account) => (
+              <article key={account.id} className="credential-card trash-credential">
+                <div className="credential-icon"><Icon name="key" size={17} /></div>
+                <div className="credential-info"><strong>{account.label}</strong><span>{account.username}</span><small title={account.origin}>{account.origin}</small>
+                  <small>移入时间：{account.deletedAt ? new Date(account.deletedAt).toLocaleString('zh-CN') : '未知'}</small>
+                </div>
+                <div className="credential-actions">
+                  <button type="button" className="button small primary" onClick={() => void restore(account)}>恢复凭据</button>
+                  <button type="button" className="button small danger" onClick={() => void deletePermanently(account)}>永久删除</button>
+                </div>
+              </article>
+            ))}</div>
+          )}
+        </section>
       ) : (
         <div className="surface-card empty-state"><div className="empty-icon"><Icon name="layers" size={24} /></div><h3>请先创建浏览器环境</h3><p>账号凭据需要归属到一个独立环境。</p></div>
       )}

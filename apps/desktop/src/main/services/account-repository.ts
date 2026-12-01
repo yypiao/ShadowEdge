@@ -22,6 +22,7 @@ interface AccountRow {
   totp_ciphertext: string | null;
   totp_wrapped_key: string | null;
   totp_iv: string | null;
+  deleted_at: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -41,6 +42,7 @@ function rowToAccount(row: AccountRow): AccountCredential {
       digits: row.totp_digits === 8 ? 8 : 6,
       period: 30,
     } : undefined,
+    deletedAt: row.deleted_at ?? undefined,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -78,7 +80,15 @@ export class AccountRepository {
   list(profileId: Uuid): AccountCredential[] {
     return allRows<AccountRow>(
       this.handle.db,
-      'SELECT * FROM account_credentials WHERE profile_id = ? ORDER BY label',
+      'SELECT * FROM account_credentials WHERE profile_id = ? AND deleted_at IS NULL ORDER BY label',
+      profileId,
+    ).map(rowToAccount);
+  }
+
+  listDeleted(profileId: Uuid): AccountCredential[] {
+    return allRows<AccountRow>(
+      this.handle.db,
+      'SELECT * FROM account_credentials WHERE profile_id = ? AND deleted_at IS NOT NULL ORDER BY deleted_at DESC',
       profileId,
     ).map(rowToAccount);
   }
@@ -86,7 +96,7 @@ export class AccountRepository {
   get(id: Uuid): AccountCredential | undefined {
     const row = getRow<AccountRow>(
       this.handle.db,
-      'SELECT * FROM account_credentials WHERE id = ?',
+      'SELECT * FROM account_credentials WHERE id = ? AND deleted_at IS NULL',
       id,
     );
     return row ? rowToAccount(row) : undefined;
@@ -94,6 +104,9 @@ export class AccountRepository {
 
   upsert(input: AccountCredentialInput): AccountCredential {
     const existing = input.id ? this.getSecretRow(input.id) : undefined;
+    if (existing?.deleted_at) {
+      throw new ShadowEdgeError('E_ACCOUNT_NOT_FOUND', '回收站中的凭据需要先恢复再编辑');
+    }
     if (!existing && !input.password) {
       throw new ShadowEdgeError('E_ACCOUNT_PASSWORD_REQUIRED', '新建账号凭据必须提供密码');
     }
@@ -176,7 +189,7 @@ export class AccountRepository {
 
   reveal(id: Uuid): { credential: AccountCredential; password: string; totpSecret?: string } {
     const row = this.getSecretRow(id);
-    if (!row) throw new ShadowEdgeError('E_ACCOUNT_NOT_FOUND', `账号凭据 ${id} 不存在`);
+    if (!row || row.deleted_at) throw new ShadowEdgeError('E_ACCOUNT_NOT_FOUND', `账号凭据 ${id} 不存在或已移入回收站`);
     const credential = rowToAccount(row);
     return {
       credential,
@@ -196,6 +209,25 @@ export class AccountRepository {
   }
 
   delete(id: Uuid): void {
+    const result = this.handle.db.prepare(
+      'UPDATE account_credentials SET deleted_at = ? WHERE id = ? AND deleted_at IS NULL',
+    ).run(new Date().toISOString(), id);
+    if (result.changes === 0) throw new ShadowEdgeError('E_ACCOUNT_NOT_FOUND', '账号凭据不存在或已在回收站');
+  }
+
+  restore(id: Uuid): AccountCredential {
+    const existing = this.getSecretRow(id);
+    if (!existing?.deleted_at) throw new ShadowEdgeError('E_ACCOUNT_NOT_FOUND', '回收站中不存在该账号凭据');
+    this.handle.db.prepare('UPDATE account_credentials SET deleted_at = NULL WHERE id = ?').run(id);
+    return this.get(id)!;
+  }
+
+  deletePermanently(id: Uuid): void {
+    const existing = this.getSecretRow(id);
+    if (!existing) throw new ShadowEdgeError('E_ACCOUNT_NOT_FOUND', '账号凭据不存在');
+    if (!existing.deleted_at) {
+      throw new ShadowEdgeError('E_ACCOUNT_NOT_DELETED', '只有回收站中的账号凭据才能永久删除');
+    }
     this.handle.db.prepare('DELETE FROM account_credentials WHERE id = ?').run(id);
   }
 

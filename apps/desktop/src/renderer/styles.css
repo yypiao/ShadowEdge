@@ -229,6 +229,8 @@ input[type="checkbox"] { width: 14px; height: 14px; margin: 0; border-radius: 4p
 .context-summary { display: flex; align-items: baseline; gap: 6px; margin-left: auto; color: #9299a9; font-size: 10px; }
 .context-summary strong { color: #333b4e; font-size: 20px; }
 .accounts-layout { display: grid; grid-template-columns: minmax(390px, .95fr) minmax(400px, 1.05fr); gap: 16px; align-items: start; }
+.account-view-tabs { margin-bottom: 16px; }
+.account-trash-card { width: 100%; }
 .form-card, .saved-card { padding: 20px; }
 .form-card.editing { border-color: #cbd1f5; box-shadow: 0 0 0 3px rgba(101, 116, 232, .05); }
 .form-actions { display: flex; align-items: center; gap: 8px; }
@@ -242,6 +244,8 @@ input[type="checkbox"] { width: 14px; height: 14px; margin: 0; border-radius: 4p
 .credential-info small { overflow: hidden; color: #9aa1b0; font-size: 9px; text-overflow: ellipsis; white-space: nowrap; }
 .credential-actions { display: flex; grid-column: 1 / -1; align-items: center; gap: 7px; padding-top: 10px; border-top: 1px solid #eceef3; }
 .credential-actions .icon-button { margin-left: auto; }
+.credential-card.trash-credential { grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; }
+.credential-card.trash-credential .credential-actions { grid-column: auto; padding-top: 0; border-top: 0; }
 .credential-info .credential-totp { display: inline-flex; align-items: center; gap: 4px; width: fit-content; margin-top: 3px; color: #929aaa; font-size: 9px; }
 .credential-info .credential-totp.configured { color: #398065; }
 .totp-toggle { display: flex; align-items: flex-start; gap: 9px; margin-top: 16px; padding: 12px; border: 1px solid #e3e6ef; border-radius: 8px; background: #fafbfc; cursor: pointer; }

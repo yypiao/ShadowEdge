@@ -1209,6 +1209,10 @@ export function createHandlers(deps: HandlerDeps): Handlers {
       requireProfile(profileId);
       return deps.accountRepo.list(profileId);
     },
+    'account:listDeleted': async (profileId) => {
+      requireProfile(profileId);
+      return deps.accountRepo.listDeleted(profileId);
+    },
     'account:upsert': async (input) => {
       requireProfile(input.profileId);
       const saved = deps.accountRepo.upsert(input);
@@ -1221,6 +1225,15 @@ export function createHandlers(deps: HandlerDeps): Handlers {
     'account:delete': async (id) => {
       deps.accountRepo.delete(id);
       deps.audit.record('account:delete', 'account', id);
+    },
+    'account:restore': async (id) => {
+      const restored = deps.accountRepo.restore(id);
+      deps.audit.record('account:restore', 'account', id, { profileId: restored.profileId });
+      return restored;
+    },
+    'account:deletePermanently': async (id) => {
+      deps.accountRepo.deletePermanently(id);
+      deps.audit.record('account:deletePermanently', 'account', id);
     },
     'account:autofill': async (input) => {
       const result = await autofillAccount({ accountRepo: deps.accountRepo, kernel }, input);

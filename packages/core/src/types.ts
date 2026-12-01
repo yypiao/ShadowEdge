@@ -777,6 +777,7 @@ export interface AccountCredential {
   submitSelector?: string;
   /** 只暴露配置状态与目标选择器，密钥和实时验证码不进入渲染契约。 */
   totp?: AccountTotpSettings;
+  deletedAt?: IsoDateTime;
   createdAt: IsoDateTime;
   updatedAt: IsoDateTime;
 }
