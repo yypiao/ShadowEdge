@@ -1,5 +1,33 @@
 import { describe, expect, it } from 'vitest';
-import { auditFingerprint, generateFingerprint, syncUserAgentData } from '../src/index.js';
+import type { FingerprintDatabase } from '../src/index.js';
+import {
+  BUILTIN_CATALOG_VERSION,
+  auditFingerprint,
+  createFingerprintDatabase,
+  generateFingerprint,
+  registerFingerprintCatalog,
+  syncUserAgentData,
+} from '../src/index.js';
+
+function catalogDb(userAgent: string): FingerprintDatabase {
+  const base = createFingerprintDatabase();
+  const appleGpu = base.webglVendors.find((gpu) => gpu.platforms?.includes('macos'));
+  if (!appleGpu) throw new Error('test database is missing a macOS GPU');
+  return {
+    ...base,
+    userAgents: { ...base.userAgents, macos: [userAgent] },
+    uaDatas: { ...base.uaDatas, macos: [base.uaDatas.macos[0]!] },
+    webglVendors: [appleGpu],
+  };
+}
+
+const v1UserAgent =
+  'Mozilla/5.0 (Macintosh; Intel Mac OS X 14_6) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+const v2UserAgent =
+  'Mozilla/5.0 (Macintosh; Intel Mac OS X 14_6) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/132.0.0.0 Safari/537.36';
+
+registerFingerprintCatalog('test-catalog-v1', catalogDb(v1UserAgent));
+registerFingerprintCatalog('test-catalog-v2', catalogDb(v2UserAgent));
 
 describe('generateFingerprint', () => {
   it('同一 seed 必须产出完全相同的画像', () => {
@@ -35,6 +63,29 @@ describe('generateFingerprint', () => {
     const fp = generateFingerprint({ seed: 'x', overrides: { timezone: 'Asia/Singapore' } });
     expect(fp.timezone).toBe('Asia/Singapore');
   });
+
+  it('显式使用内置快照时应记录对应 catalog 版本', () => {
+    expect(
+      generateFingerprint({ seed: 'catalog-default', catalogVersion: BUILTIN_CATALOG_VERSION })
+        .catalogVersion,
+    ).toBe(BUILTIN_CATALOG_VERSION);
+  });
+
+  it('指定 catalog 版本时使用对应快照并写入画像', () => {
+    const fp = generateFingerprint({
+      seed: 'catalog-explicit',
+      platform: 'macos',
+      catalogVersion: 'test-catalog-v1',
+    });
+    expect(fp.catalogVersion).toBe('test-catalog-v1');
+    expect(fp.userAgent).toBe(v1UserAgent);
+  });
+
+  it('未注册的 catalog 版本应拒绝生成', () => {
+    expect(() =>
+      generateFingerprint({ seed: 'catalog-missing', catalogVersion: 'missing-catalog' }),
+    ).toThrow(expect.objectContaining({ code: 'E_FINGERPRINT_CATALOG_NOT_FOUND' }));
+  });
 });
 
 describe('auditFingerprint', () => {
@@ -57,6 +108,46 @@ describe('auditFingerprint', () => {
     });
     expect(result.consistent).toBe(false);
     expect(result.issues.join()).toContain('userAgentData');
+  });
+
+  it('审计应自动使用画像记录的 catalog 版本', () => {
+    const fp = generateFingerprint({
+      seed: 'catalog-audit-v1',
+      platform: 'macos',
+      catalogVersion: 'test-catalog-v1',
+    });
+    const result = auditFingerprint(fp);
+    expect(result.consistent).toBe(true);
+    expect(fp.userAgent).toBe(v1UserAgent);
+  });
+
+  it('新版 catalog 注册后不影响旧版画像审计', () => {
+    const oldProfile = generateFingerprint({
+      seed: 'catalog-isolation',
+      platform: 'macos',
+      catalogVersion: 'test-catalog-v1',
+    });
+    const newProfile = generateFingerprint({
+      seed: 'catalog-isolation',
+      platform: 'macos',
+      catalogVersion: 'test-catalog-v2',
+    });
+    expect(newProfile.userAgent).toBe(v2UserAgent);
+    expect(auditFingerprint(oldProfile).consistent).toBe(true);
+    expect(oldProfile.userAgent).toBe(v1UserAgent);
+  });
+
+  it('缺少 catalogVersion 的历史画像应回退内置快照', () => {
+    const legacy = { ...generateFingerprint({ seed: 'legacy-catalog' }) };
+    delete legacy.catalogVersion;
+    expect(auditFingerprint(legacy).consistent).toBe(true);
+  });
+
+  it('未知 catalog 版本应判定不一致', () => {
+    const fp = generateFingerprint({ seed: 'catalog-unknown' });
+    const result = auditFingerprint({ ...fp, catalogVersion: 'missing-catalog' });
+    expect(result.consistent).toBe(false);
+    expect(result.issues.join()).toContain('catalogVersion');
   });
 });
 

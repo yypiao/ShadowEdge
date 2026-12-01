@@ -52,6 +52,7 @@
       → 已完成（2026-10-15）：方案 A 通过，报告见 docs/T0_PROBE_REPORT.md；紫鸟对照与
       信任分自动抓取列入下一轮补测
 - [x] **T2** 指纹一致性交叉校验（UA/CH 自洽、屏幕差值、平台与 GPU/触摸点相容、字体子集）✅ 2026-10-22
+- [x] **T10/T11** 版本化 UA catalog + `catalogVersion` 持久化与自动审计 ✅ 2026-10-22
 - [ ] **T8（部分）** 探针页雏形，先能量化指纹分数
 
 ### 阶段 2 — 本地可用闭环
@@ -72,6 +73,11 @@
 
 ### 阶段 3 — 反检测内核
 
+- [ ] **T12** 本地夜间 os1/os2 探针回归（launchd + 失败告警，先于 GitHub runner）
+- [ ] **T13 K1** 固定 Chromium 版本与构建链，落 P0/P1 补丁并通过 27/27
+- [ ] **T13 K2** Worker / ServiceWorker 跨作用域画像统一
+- [ ] **T13 K3** 带名原生 `Function.prototype.toString`
+- [ ] **T13 K4** 自编译内核接入桌面端，保留 Patchright 回退
 - [ ] Chromium 补丁：自动化痕迹清除（webdriver/plugins/runtime 等）
 - [ ] 指纹拦截：Canvas/WebGL/Audio/ClientRects/字体/WebRTC/时区
 - [ ] 自动化补丁 rebase 流水线

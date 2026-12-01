@@ -27,21 +27,34 @@ node packages/fingerprint/dist/catalog-cli.js \
 import {
   auditFingerprint,
   catalogToGeneratorDb,
+  createFingerprintDatabase,
   generateFingerprint,
   parseFingerprintCatalog,
+  registerFingerprintCatalog,
 } from '@shadowedge/fingerprint';
 
 const catalog = parseFingerprintCatalog(JSON.parse(readFileSync(catalogPath, 'utf8')));
-const db = catalogToGeneratorDb(catalog);
-const fingerprint = generateFingerprint({ seed, platform: 'host', db });
+const catalogVersion = `chrome-${catalog.chromeVersion}`;
+registerFingerprintCatalog(
+  catalogVersion,
+  createFingerprintDatabase(catalogToGeneratorDb(catalog)),
+);
 
-auditFingerprint(fingerprint, { db });
+const fingerprint = generateFingerprint({ seed, platform: 'host', catalogVersion });
+
+// 审计会自动读取 fingerprint.catalogVersion，无需再次传 db。
+auditFingerprint(fingerprint);
 ```
+
+每个进程只注册一次同一版本；重复注册会抛错，防止运行期覆盖历史快照。历史画像没有
+`catalogVersion` 时回退到内置 `builtin-2026-10-22`；版本未注册时审计判定不一致，而不是
+静默使用最新素材。
 
 ## 漂移约束
 
 - 新版本只能生成新的 catalog 文件，不能修改旧文件。
-- 环境需要持久化自己使用的 catalog 版本；审计必须传入同一份 catalog。
+- 环境必须持久化自己使用的 `catalogVersion`；审计会自动选择同一份快照。
+- 修改内置 `DEFAULT_DB` 时必须在 `catalog-registry.ts` 新增版本并保留旧快照，不能原地覆盖。
 - 不要直接向 `DEFAULT_DB` 插入或重排素材；历史 seed 依赖候选池顺序与长度。
 
 ## 运行时版本绑定

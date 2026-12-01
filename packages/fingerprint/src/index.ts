@@ -1,5 +1,11 @@
 import type { FingerprintProfile, Platform } from '@shadowedge/core';
-import { SeededRandom } from '@shadowedge/core';
+import { SeededRandom, ShadowEdgeError } from '@shadowedge/core';
+import {
+  BUILTIN_CATALOG_VERSION,
+  cloneFingerprintDatabase,
+  registerFingerprintCatalog,
+  resolveFingerprintCatalog,
+} from './catalog-registry.js';
 import { checkFingerprintConsistency } from './consistency.js';
 import { LEGACY_CATALOG_VERSION, loadFingerprintCatalog } from './catalog-store.js';
 
@@ -172,6 +178,8 @@ const DEFAULT_DB: FingerprintDatabase = {
   ],
 };
 
+registerFingerprintCatalog(BUILTIN_CATALOG_VERSION, DEFAULT_DB);
+
 /** 'host' → 宿主机平台。fingerprint 在 Node 主进程运行，process.platform 即宿主。 */
 export function resolvePlatform(platform?: Platform | 'host'): Platform {
   if (platform && platform !== 'host') return platform;
@@ -184,9 +192,9 @@ export interface FingerprintGeneratorOptions {
   /** 传 'host' 跟随宿主机平台（推荐默认）；显式平台保持历史 pick 行为不变。 */
   platform?: Platform | 'host';
   overrides?: Partial<FingerprintProfile>;
-  db?: Partial<FingerprintDatabase>;
-  /** 显式选择不可变素材快照；版本化调用会替换默认 UA 池而非追加。 */
+  /** 选择不可变素材快照；缺省使用 131 历史快照。 */
   catalogVersion?: string;
+  db?: Partial<FingerprintDatabase>;
   /** 审计旧 host 画像时重放同平台 GPU 过滤；新生成通常无需显式传入。 */
   enforcePlatformGpu?: boolean;
 }
@@ -196,18 +204,45 @@ export interface FingerprintAuditOptions {
   db?: Partial<FingerprintDatabase>;
   /** 与生成时相同的显式覆写（平台/GPU 等）。 */
   overrides?: Partial<FingerprintProfile>;
+  /** 仅用于缺少 catalogVersion 的历史画像；正常审计以画像字段为准。 */
+  catalogVersion?: string;
+}
+
+/** 构造一份可注册的完整素材快照；注册后运行期不可修改。 */
+export function createFingerprintDatabase(
+  overrides?: Partial<FingerprintDatabase>,
+): FingerprintDatabase {
+  return cloneFingerprintDatabase(mergeDb(overrides));
 }
 
 export function generateFingerprint(options: FingerprintGeneratorOptions): FingerprintProfile {
   const { seed, overrides } = options;
   const catalogVersion = options.catalogVersion ?? (options.db ? 'custom' : LEGACY_CATALOG_VERSION);
-  const versionedDb = options.catalogVersion && !options.db
-    ? loadFingerprintCatalog(options.catalogVersion).db
-    : options.db;
+  const registeredDb = options.catalogVersion
+    ? resolveFingerprintCatalog(options.catalogVersion)
+    : undefined;
+  if (
+    options.catalogVersion &&
+    !options.db &&
+    !registeredDb &&
+    !/^\d+\.\d+\.\d+\.\d+$/.test(options.catalogVersion)
+  ) {
+    throw new ShadowEdgeError(
+      'E_FINGERPRINT_CATALOG_NOT_FOUND',
+      `指纹素材快照未注册: ${options.catalogVersion}`,
+      { details: { catalogVersion: options.catalogVersion } },
+    );
+  }
+  const versionedDb =
+    options.catalogVersion && !options.db && !registeredDb
+      ? loadFingerprintCatalog(options.catalogVersion).db
+      : options.db;
   const followHost = options.platform === 'host';
   const platform = resolvePlatform(options.platform ?? 'windows');
   const rng = new SeededRandom(seed);
-  const db = mergeDb(versionedDb, options.catalogVersion !== undefined && options.catalogVersion !== 'custom');
+  const replaceUaPools =
+    options.catalogVersion !== undefined && options.catalogVersion !== 'custom';
+  const db = mergeDb(versionedDb, replaceUaPools, registeredDb ?? DEFAULT_DB);
 
   const ua = rng.pick(db.userAgents[platform]);
   // Client Hints 必须由 UA 派生：UA 与 UA-CH 互相打脸是最常见的判定点
@@ -215,8 +250,11 @@ export function generateFingerprint(options: FingerprintGeneratorOptions): Finge
   const uaData = syncUserAgentData(ua, rng.pick(db.uaDatas[platform]));
   const screen = rng.pick(db.screens);
   // 跟随宿主机时 GPU 限定同系（Mac 不出 NVIDIA D3D11）；显式平台维持旧候选集防历史环境漂移
-  const enforcePlatformGpu = options.enforcePlatformGpu ?? (followHost ||
-    (options.catalogVersion !== undefined && ![LEGACY_CATALOG_VERSION, 'custom'].includes(catalogVersion)));
+  const enforcePlatformGpu =
+    options.enforcePlatformGpu ??
+    (followHost ||
+      (options.catalogVersion !== undefined &&
+        ![LEGACY_CATALOG_VERSION, 'custom'].includes(catalogVersion)));
   const webglPool = enforcePlatformGpu
     ? db.webglVendors.filter((g) => !g.platforms || g.platforms.includes(platform))
     : db.webglVendors;
@@ -299,14 +337,18 @@ export function syncUserAgentData(
   };
 }
 
-function mergeDb(overrides?: Partial<FingerprintDatabase>, replaceUaPools = false): FingerprintDatabase {
-  if (!overrides) return DEFAULT_DB;
+function mergeDb(
+  overrides?: Partial<FingerprintDatabase>,
+  replaceUaPools = false,
+  base: FingerprintDatabase = DEFAULT_DB,
+): FingerprintDatabase {
+  if (!overrides) return base;
   const merged: FingerprintDatabase = {
-    userAgents: { ...DEFAULT_DB.userAgents },
-    uaDatas: { ...DEFAULT_DB.uaDatas },
-    screens: [...DEFAULT_DB.screens],
-    fonts: { ...DEFAULT_DB.fonts },
-    webglVendors: [...DEFAULT_DB.webglVendors],
+    userAgents: { ...base.userAgents },
+    uaDatas: { ...base.uaDatas },
+    screens: [...base.screens],
+    fonts: { ...base.fonts },
+    webglVendors: [...base.webglVendors],
   };
   if (overrides.userAgents) {
     for (const key of Object.keys(overrides.userAgents) as Platform[]) {
@@ -368,28 +410,45 @@ export function auditFingerprint(
   issues: string[];
 } {
   const issues: string[] = [];
-  const regenerateOptions = {
-    seed: current.seed,
-    platform: current.platform,
-    db: options.db,
-    catalogVersion: current.catalogVersion ?? LEGACY_CATALOG_VERSION,
-    overrides: options.overrides,
-  };
-  // host 生成与显式平台生成在历史版本中使用不同 GPU 候选池。两种都按画像内
-  // 固定平台重放，不读取当前审计机器，兼顾跨机器确定性与旧 host 环境兼容。
-  const regenerated = [
-    generateFingerprint(regenerateOptions),
-    generateFingerprint({ ...regenerateOptions, enforcePlatformGpu: true }),
-  ];
-  if (!regenerated.some((fp) => fp.userAgent === current.userAgent)) issues.push('userAgent 与 seed 不匹配');
+  const catalogVersion = options.catalogVersion ?? current.catalogVersion ?? LEGACY_CATALOG_VERSION;
+  const catalogDb = resolveFingerprintCatalog(catalogVersion);
+  const regenerated: FingerprintProfile[] = [];
+  if (catalogDb || /^\d+\.\d+\.\d+\.\d+$/.test(catalogVersion)) {
+    const regenerateOptions = {
+      seed: current.seed,
+      platform: current.platform,
+      db: options.db,
+      catalogVersion,
+      overrides: options.overrides,
+    };
+    // host 生成与显式平台生成在历史版本中使用不同 GPU 候选池。两种都按画像内
+    // 固定平台重放，不读取当前审计机器，兼顾跨机器确定性与旧 host 环境兼容。
+    regenerated.push(
+      generateFingerprint(regenerateOptions),
+      generateFingerprint({ ...regenerateOptions, enforcePlatformGpu: true }),
+    );
+    if (!regenerated.some((fp) => fp.userAgent === current.userAgent)) {
+      issues.push('userAgent 与 seed 不匹配');
+    }
+    if (!regenerated.some((fp) => fp.screen.width === current.screen.width)) {
+      issues.push('屏幕宽度与 seed 不匹配');
+    }
+    if (!regenerated.some((fp) => fp.webgl.vendor === current.webgl.vendor)) {
+      issues.push('WebGL vendor 与 seed 不匹配');
+    }
+  } else {
+    issues.push(`catalogVersion（${catalogVersion}）未注册，无法按历史素材复现`);
+  }
+
   const syncedUaData = syncUserAgentData(current.userAgent, current.userAgentData);
   if (JSON.stringify(syncedUaData) !== JSON.stringify(current.userAgentData)) {
     issues.push('userAgentData 品牌/版本与 userAgent 不一致');
   }
-  if (!regenerated.some((fp) => fp.screen.width === current.screen.width)) issues.push('屏幕宽度与 seed 不匹配');
-  if (!regenerated.some((fp) => fp.webgl.vendor === current.webgl.vendor)) issues.push('WebGL vendor 与 seed 不匹配');
   const crossCheck = checkFingerprintConsistency(current, {
-    allowedFonts: options.db?.fonts?.[current.platform] ?? DEFAULT_DB.fonts[current.platform],
+    allowedFonts:
+      options.db?.fonts?.[current.platform] ??
+      catalogDb?.fonts[current.platform] ??
+      DEFAULT_DB.fonts[current.platform],
   });
   issues.push(...crossCheck.issues);
   return { consistent: issues.length === 0, issues };
@@ -422,6 +481,12 @@ export {
   LEGACY_CATALOG_VERSION,
   loadFingerprintCatalog,
 } from './catalog-store.js';
+export {
+  BUILTIN_CATALOG_VERSION,
+  listFingerprintCatalogVersions,
+  registerFingerprintCatalog,
+  resolveFingerprintCatalog,
+} from './catalog-registry.js';
 export { deriveGeoOverrides } from './geo-follow.js';
 export type { GeoInput } from './geo-follow.js';
 export {

@@ -5,9 +5,11 @@ import {
   catalogPlatforms,
   catalogToGeneratorDb,
   auditFingerprint,
+  createFingerprintDatabase,
   generateFingerprint,
   parseChromeStableVersion,
   parseFingerprintCatalog,
+  registerFingerprintCatalog,
 } from '../src/index.js';
 
 const meta = { generatedAt: '2026-10-22T00:00:00.000Z', source: 'test' };
@@ -35,11 +37,15 @@ describe('UA/UA-CH catalog', () => {
   });
 
   it('使用目录生成的环境可用同一目录复现并通过审计', () => {
-    const db = catalogToGeneratorDb(
-      parseFingerprintCatalog(
-        JSON.parse(JSON.stringify(buildChromeCatalog('131.0.6778.86', meta))),
+    const db = createFingerprintDatabase(
+      catalogToGeneratorDb(
+        parseFingerprintCatalog(
+          JSON.parse(JSON.stringify(buildChromeCatalog('131.0.6778.86', meta))),
+        ),
       ),
     );
+    const catalogVersion = 'chrome-131.0.6778.86-test';
+    registerFingerprintCatalog(catalogVersion, db);
     const overrides = {
       webgl: {
         vendor: 'Google Inc. (Apple)',
@@ -50,11 +56,53 @@ describe('UA/UA-CH catalog', () => {
     const fp = generateFingerprint({
       seed: 'catalog-seed',
       platform: 'macos',
-      db,
+      catalogVersion,
       overrides,
     });
-    expect(fp.userAgent).toContain('Chrome/131.0.0.0');
-    expect(auditFingerprint(fp, { db, overrides }).consistent).toBe(true);
+    expect(fp.catalogVersion).toBe(catalogVersion);
+    expect(auditFingerprint(fp, { overrides }).consistent).toBe(true);
+  });
+
+  it('目录快照的注册版本不可被覆盖', () => {
+    const db = createFingerprintDatabase(
+      catalogToGeneratorDb(
+        parseFingerprintCatalog(JSON.parse(JSON.stringify(buildChromeCatalog('132.0.0.0', meta)))),
+      ),
+    );
+    const catalogVersion = 'chrome-132.0.0.0-test';
+    registerFingerprintCatalog(catalogVersion, db);
+    expect(() => registerFingerprintCatalog(catalogVersion, db)).toThrow(
+      'catalog 版本已注册且不可覆盖',
+    );
+  });
+
+  it('目录版本可复现且审计自动选择快照', () => {
+    const db = createFingerprintDatabase(
+      catalogToGeneratorDb(
+        parseFingerprintCatalog(JSON.parse(JSON.stringify(buildChromeCatalog('133.0.0.0', meta)))),
+      ),
+    );
+    db.webglVendors = db.webglVendors.filter((gpu) => gpu.platforms?.includes('macos'));
+    const catalogVersion = 'chrome-133.0.0.0-test';
+    registerFingerprintCatalog(catalogVersion, db);
+    const fp = generateFingerprint({
+      seed: 'catalog-auto-audit',
+      platform: 'macos',
+      catalogVersion,
+    });
+    expect(fp.catalogVersion).toBe(catalogVersion);
+    expect(auditFingerprint(fp).consistent).toBe(true);
+  });
+
+  it('同一目录快照重复生成可复现', () => {
+    const db = catalogToGeneratorDb(
+      parseFingerprintCatalog(
+        JSON.parse(JSON.stringify(buildChromeCatalog('131.0.6778.86', meta))),
+      ),
+    );
+    const a = generateFingerprint({ seed: 'catalog-repeat', platform: 'macos', db });
+    const b = generateFingerprint({ seed: 'catalog-repeat', platform: 'macos', db: { ...db } });
+    expect(a).toEqual(b);
   });
 
   it('拒绝非法版本号与损坏目录', () => {

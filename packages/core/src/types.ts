@@ -353,8 +353,7 @@ export interface IndexedDbDatabaseSnapshot {
 }
 
 export type BrowserOpfsEntrySnapshot =
-  | { path: string; type: 'directory' }
-  | { path: string; type: 'file'; base64: string };
+  { path: string; type: 'directory' } | { path: string; type: 'file'; base64: string };
 
 export interface BrowserSessionStorageSnapshot {
   /** 捕获时标签页的最终 URL；同一 origin 的多个标签页分别保存。 */
@@ -423,10 +422,9 @@ export interface ProfileBackupImportResult {
 }
 
 /** 允许用户纠偏的地理指纹；种子、UA、硬件与噪声核心始终由主进程锁定。 */
-export type FingerprintEnvironmentOverrides = Partial<Pick<
-  FingerprintProfile,
-  'timezone' | 'languages' | 'geolocation'
->>;
+export type FingerprintEnvironmentOverrides = Partial<
+  Pick<FingerprintProfile, 'timezone' | 'languages' | 'geolocation'>
+>;
 
 export interface ProfileCreateInput {
   name: string;

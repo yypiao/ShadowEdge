@@ -66,7 +66,8 @@ ShadowEdge 分两阶段推进：当前阶段以 **Patchright + 主世界 init sc
 
 实现位于 `packages/fingerprint/src/consistency.ts`，同时校验 UA/UA-CH 版本同源、
 屏幕可用区差值、macOS 触摸点、内存 2 的幂、Apple/D3D11/SwiftShader GPU 矛盾与平台字体子集。
-使用版本化 UA catalog 的环境，审计时必须传入与生成时相同的 `db` / `overrides`。当前新建环境绑定 `156.0.8078.91`；131 与 156.0.8078.73 历史快照只读，并用固定 seed 的完整画像 SHA-256 回归防止升级漂移。
+使用版本化 UA catalog 的环境会把 `catalogVersion` 持久化到画像；审计自动选择同一份素材快照。当前新建环境绑定 `156.0.8078.91`；131 与 156.0.8078.73 历史快照只读，并用固定 seed 的完整画像 SHA-256 回归防止升级漂移。
+旧画像缺省该字段时回退 131 内置快照；未知、缺失或损坏的快照不会被静默替换，显式 `overrides` 仍需在审计时传入。
 
 ## 3. 代理与网络层
 
@@ -128,7 +129,7 @@ ShadowEdge 分两阶段推进：当前阶段以 **Patchright + 主世界 init sc
 | 包装函数 toString   | Worker / SharedWorker 包装器暴露源码；Proxy 默认返回 32 字符匿名原生串，Pixelscan C14 直接判失败            | Proxy 增加 `toString` / `name` get 陷阱：`fn.toString()` 返回带名原生串（`toDataURL` 为 38 字符），`Function.prototype.toString.call` 仍不泄漏源码 |
 | Worker 注入中断     | Canvas 噪声代码在 Worker 中引用不存在的 `CanvasRenderingContext2D`，整段 Worker 注入抛错并超时              | 给 Canvas 原型方法循环加 `typeof CanvasRenderingContext2D !== "undefined"` 守卫                                                                    |
 | Screen 实例属性     | `screen` 被挂成实例自有属性，`Object.getOwnPropertyNames(screen)` 从 `[]` 变成 5 项                         | 改挂 `Screen.prototype`；实例自有属性恢复为空                                                                                                      |
-| 固定 viewport       | Playwright 固定设备指标仿真导致窗口缩放、macOS 全屏后 `innerWidth / innerHeight / clientWidth` 仍不变化       | 使用 `viewport: null` 跟随真实窗口；`screen.*` 继续表示显示器逻辑尺寸并保持画像稳定，DPR 仍由主世界注入                                                               |
+| 固定 viewport       | Playwright 固定设备指标仿真导致窗口缩放、macOS 全屏后 `innerWidth / innerHeight / clientWidth` 仍不变化     | 使用 `viewport: null` 跟随真实窗口；`screen.*` 继续表示显示器逻辑尺寸并保持画像稳定，DPR 仍由主世界注入                                            |
 | screen 位深矛盾     | `colorDepth` 被改成 24，但 `pixelDepth` 仍是宿主机的 30                                                     | `pixelDepth` 与 `colorDepth` 同源返回画像值                                                                                                        |
 | DPR descriptor      | 只定义 `window.devicePixelRatio` getter，原生 setter 被覆盖成 `undefined`                                   | 保留原生 descriptor 的 setter，并让 getter 继续返回画像值                                                                                          |
 | UA-CH 实例属性      | 手工构造的 `userAgentData` 带 `brands/mobile/platform/getHighEntropyValues` 自有属性                        | 返回原生对象，getter/method 全部落在 `NavigatorUAData.prototype`；`brands` 每次返回新的冻结数组                                                    |
