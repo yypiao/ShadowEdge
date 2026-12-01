@@ -254,7 +254,7 @@ describe('主备代理自动故障分流', () => {
   });
 
   it('单次 TCP 抖动只备用当前主机，连续失败才进行环境级备用', async () => {
-    const { relay, web, primary } = await setup('allow');
+    const { relay, web, primary } = await setup('allow', 'allow', { globalFailover: true });
     await new Promise<void>((resolve) => primary.server.close(() => resolve()));
     const port = portOf(web);
     expect(await request(relay.port, 'seller.test', port)).toContain('ok');
@@ -271,18 +271,62 @@ describe('主备代理自动故障分流', () => {
     });
   });
 
-  it('TCP 失败后实时完整链路健康时不扩大成全局备用', async () => {
+  it('默认不执行全局故障检查，TCP 失败只影响当前主机', async () => {
     const checkPrimary = vi.fn(async () => true);
     const { relay, web, primary } = await setup('allow', 'allow', { checkPrimary });
     await new Promise<void>((resolve) => primary.server.close(() => resolve()));
     expect(await request(relay.port, 'seller.test', portOf(web))).toContain('ok');
     for (let flush = 0; flush < 8; flush += 1) await Promise.resolve();
-    expect(checkPrimary).toHaveBeenCalledOnce();
+    expect(checkPrimary).not.toHaveBeenCalled();
     expect(relay.getStatus()).toMatchObject({ active: 'partial-backup', switchedHostCount: 1 });
   });
 
+  it('默认多个主机失败也只保留各自临时备用，不合并成整个环境备用', async () => {
+    const { relay, web } = await setup('deny-all', 'allow', { checkPrimary: async () => false });
+    const port = portOf(web);
+    expect(await request(relay.port, 'one.test', port)).toContain('ok');
+    expect(await request(relay.port, 'two.test', port)).toContain('ok');
+    expect(await request(relay.port, 'three.test', port)).toContain('ok');
+    expect(relay.getStatus().active).toBe('partial-backup');
+    expect(relay.getStatus().routes).toHaveLength(3);
+    expect(relay.getStatus().routes.every((route) => route.kind === 'temporary-host')).toBe(true);
+  });
+
+  it('默认两秒后半开，主代理首次成功就立即撤销该主机备用', async () => {
+    vi.useFakeTimers();
+    const { relay, web, primary, backup } = await setup('deny-video');
+    const port = portOf(web);
+    expect(await request(relay.port, 'video.test', port)).toContain('ok');
+    const route = relay.getStatus().routes[0];
+    expect(route).toMatchObject({ kind: 'temporary-host', active: 'backup' });
+    expect(Date.parse(route!.retryPrimaryAt!) - Date.now()).toBe(2000);
+
+    primary.setMode('allow');
+    await vi.advanceTimersByTimeAsync(2001);
+    expect(await request(relay.port, 'video.test', port)).toContain('ok');
+    expect(relay.getStatus()).toMatchObject({ active: 'primary', routes: [] });
+    expect(primary.targets).toHaveLength(2);
+    expect(backup.targets).toHaveLength(1);
+  });
+
+  it('默认重复失败也不会自动学习固定备用规则', async () => {
+    const learned = vi.fn();
+    const { relay, web } = await setup('deny-video', 'allow', {
+      checkPrimary: async () => true,
+      onResourceRouteLearned: learned,
+      timing: { hostCooldownsMs: [0] },
+    });
+    const port = portOf(web);
+    for (let attempt = 0; attempt < 4; attempt += 1) {
+      expect(await request(relay.port, 'video.test', port)).toContain('ok');
+    }
+    expect(learned).not.toHaveBeenCalled();
+    expect(relay.getStatus().routes).toHaveLength(1);
+    expect(relay.getStatus().routes[0]).toMatchObject({ kind: 'temporary-host', pinnedForSession: false });
+  });
+
   it('TCP 失败且实时完整链路也不健康时确认全局故障', async () => {
-    const { relay, web, primary } = await setup('allow', 'allow', { checkPrimary: async () => false });
+    const { relay, web, primary } = await setup('allow', 'allow', { checkPrimary: async () => false, globalFailover: true });
     await new Promise<void>((resolve) => primary.server.close(() => resolve()));
     expect(await request(relay.port, 'seller.test', portOf(web))).toContain('ok');
     for (let flush = 0; flush < 8; flush += 1) await Promise.resolve();
@@ -445,13 +489,13 @@ describe('主备代理自动故障分流', () => {
   });
 
   it('代理认证失败才进行环境级备用', async () => {
-    const { relay, web } = await setup('auth-error');
+    const { relay, web } = await setup('auth-error', 'allow', { globalFailover: true });
     expect(await request(relay.port, 'seller.test', portOf(web))).toContain('ok');
     expect(relay.getStatus()).toMatchObject({ active: 'backup' });
     expect(relay.getStatus().routes[0]).toMatchObject({ scope: 'profile', reason: 'PRIMARY_PROXY_AUTH_FAILED' });
   });
 
-  it('路由键规范化主机并区分 scheme，完整支持带括号的 IPv6 authority', async () => {
+  it('路由键按可注册域名和端口合并子域名及 scheme，并支持 IPv6 authority', async () => {
     const { relay, web, primary, backup } = await setup('deny-all');
     const port = portOf(web);
     expect(await request(relay.port, 'Example.COM.', port)).toContain('ok');
@@ -463,12 +507,26 @@ describe('主备代理自动故障分流', () => {
     expect(await request(relay.port, '[2001:db8::1]', port)).toContain('ok');
 
     expect(primary.targets).toEqual([
-      `Example.COM.:${port}`, `example.com:${port}`, `xn--bcher-kva.test.:${port}`, `[2001:DB8::1]:${port}`,
+      `Example.COM.:${port}`, `xn--bcher-kva.test.:${port}`, `[2001:DB8::1]:${port}`,
     ]);
     expect(backup.targets).toHaveLength(7);
     expect(relay.getStatus().routes.map((route) => route.host).sort()).toEqual([
-      '2001:db8::1', 'example.com', 'example.com', 'xn--bcher-kva.test',
+      '2001:db8::1', 'example.com', 'xn--bcher-kva.test',
     ]);
+  });
+
+  it('同域不同子域名和端口共享临时备用，其它域名仍独立决策', async () => {
+    const { relay, web, primary, backup } = await setup('deny-all');
+    const port = portOf(web);
+    expect(await request(relay.port, 'www.example.com', port)).toContain('ok');
+    expect(await request(relay.port, 'api.example.com', port)).toContain('ok');
+    expect(await request(relay.port, 'www.other.com', port)).toContain('ok');
+    expect(primary.targets).toEqual([`www.example.com:${port}`, `www.other.com:${port}`]);
+    expect(backup.targets).toEqual([
+      `www.example.com:${port}`, `api.example.com:${port}`, `www.other.com:${port}`,
+    ]);
+    expect(relay.getStatus().routes).toHaveLength(2);
+    expect(relay.getStatus().routes.map((route) => route.host).sort()).toEqual(['example.com', 'other.com']);
   });
 
   it('主备均失败不会直连，建连前只在备用写入一次应用数据', async () => {
@@ -615,6 +673,8 @@ describe('主备代理自动故障分流', () => {
       resourceRoutes: [fixed],
       checkPrimary: async () => healthy,
       onResourceRouteLearned: learned,
+      globalFailover: true,
+      automaticResourceLearning: true,
       timing: {
         globalFailureWindowMs: 10_000, globalFailureHostThreshold: 3,
         hostCooldownsMs: [1000], recoveryDelaysMs: [1000], recoverySuccessThreshold: 2,
@@ -645,6 +705,7 @@ describe('主备代理自动故障分流', () => {
   it('多个无关主机同时失败且实时健康检查失败时合并成一条全局临时状态', async () => {
     const { relay, web } = await setup('deny-all', 'allow', {
       checkPrimary: async () => false,
+      globalFailover: true,
       timing: { globalFailureWindowMs: 10_000, globalFailureHostThreshold: 3, recoveryDelaysMs: [60_000] },
     });
     const port = portOf(web);
@@ -668,6 +729,7 @@ describe('主备代理自动故障分流', () => {
     const learned = vi.fn();
     const { relay, web } = await setup('deny-all', 'allow', {
       checkPrimary, onResourceRouteLearned: learned,
+      globalFailover: true,
       timing: { globalFailureHostThreshold: 3, recoveryDelaysMs: [60_000] },
     });
     const port = portOf(web);
@@ -687,6 +749,7 @@ describe('主备代理自动故障分流', () => {
     const { relay, web, primary, backup } = await setup('deny-video', 'allow', {
       checkPrimary: async () => true,
       onResourceRouteLearned: learned,
+      automaticResourceLearning: true,
       timing: {
         hostCooldownsMs: [1000], evidenceMinIntervalMs: 1000, evidenceRequired: 2,
         globalFailureHostThreshold: 99,

@@ -2,10 +2,12 @@ import { isIP } from 'node:net';
 import { domainToASCII } from 'node:url';
 import { ShadowEdgeError } from '@shadowedge/core';
 import type { ProxyResourceRouteInput, ProxyTunnelTarget } from '@shadowedge/core';
+import { getDomain } from 'tldts';
 
 export interface NormalizedProxyTarget {
   key: string;
   host: string;
+  domain: string;
   port: number;
   scheme: 'http' | 'https';
 }
@@ -26,7 +28,7 @@ export function normalizeProxyHost(value: string): string {
   return host;
 }
 
-/** HTTPS 中继只能看到 CONNECT 坐标，因此固定资源规则严格按 scheme + host + port 匹配。 */
+/** 同一可注册域名和端口共享分流决策；IP、localhost 等单标签主机保持原值。 */
 export function normalizeProxyTarget(
   input: ProxyTunnelTarget | ProxyResourceRouteInput,
 ): NormalizedProxyTarget {
@@ -35,9 +37,13 @@ export function normalizeProxyTarget(
   const port = input.port ?? (scheme === 'https' ? 443 : 80);
   if (!Number.isInteger(port) || port < 1 || port > 65535) invalid('资源路由端口无效');
   const host = normalizeProxyHost(input.host);
+  // 公共后缀不能靠“取最后两段”判断，例如 example.co.uk 必须保留三段。
+  const domain = isIP(host) === 0 ? getDomain(host) ?? host : host;
+  const domainForKey = isIP(domain) === 6 ? `[${domain}]` : domain;
   return {
-    key: `${scheme}://${isIP(host) === 6 ? `[${host}]` : host}:${port}`,
+    key: `${domainForKey}:${port}`,
     host,
+    domain,
     port,
     scheme,
   };

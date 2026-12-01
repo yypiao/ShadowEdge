@@ -20,7 +20,8 @@
   },
   "dependencies": {
     "@shadowedge/core": "workspace:*",
-    "js-yaml": "4.3.2"
+    "js-yaml": "4.3.2",
+    "tldts": "7.6.4"
   },
   "devDependencies": {
     "@types/js-yaml": "4.0.9"
