@@ -21,6 +21,9 @@ import type {
   ProfileGroup,
   ProfileBackupExportResult,
   ProfileBackupImportResult,
+  ProfileStateVersion,
+  ProfileStateVersionList,
+  ProfileStateRestoreResult,
   WorkspaceBackupExportResult,
   WorkspaceBackupPreviewResult,
   WorkspaceBackupRestoreResult,
@@ -142,6 +145,14 @@ export interface IpcApi {
     /** 测试/ SDK 可传密文；桌面缺省经主进程原生文件选择器读取。 */
     contents?: string;
   }) => ProfileBackupImportResult;
+  'profileState:listVersions': (profileId: Uuid) => ProfileStateVersionList;
+  /** 运行中捕获实时状态；空闲环境复制当前加密快照为新版本。 */
+  'profileState:checkpoint': (profileId: Uuid) => ProfileStateVersion;
+  'profileState:restore': (input: {
+    profileId: Uuid;
+    versionId: Uuid;
+    confirmed: boolean;
+  }) => ProfileStateRestoreResult;
   'workspace:exportBackup': (input: {
     passphrase: string;
     /** 默认不包含 Cookie、站点数据、标签页与历史记录。 */
@@ -284,6 +295,9 @@ export const IPC_CHANNELS: IpcChannel[] = [
   'profile:closeMany',
   'profile:export',
   'profile:import',
+  'profileState:listVersions',
+  'profileState:checkpoint',
+  'profileState:restore',
   'workspace:exportBackup',
   'workspace:previewBackup',
   'workspace:restoreBackup',

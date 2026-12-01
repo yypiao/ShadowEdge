@@ -32,6 +32,8 @@ const ACTION_LABELS: Record<string, string> = {
   'profile:import': '导入环境',
   'workspace:exportBackup': '导出工作区备份',
   'workspace:restoreBackup': '恢复工作区备份',
+  'profileState:checkpoint': '保存登录态版本',
+  'profileState:restore': '恢复登录态版本',
   'profile:switch-site': '切换平台站点',
   'profile:restorePrimaryProxy': '切回主代理',
   'profile:upsertProxyResourceRoute': '保存固定资源路由',

@@ -9,6 +9,7 @@ import { EditProfileDialog } from '../components/EditProfileDialog.js';
 import { BatchEditDialog } from '../components/BatchEditDialog.js';
 import { ProfileBackupDialog } from '../components/ProfileBackupDialog.js';
 import { WorkspaceBackupDialog } from '../components/WorkspaceBackupDialog.js';
+import { LoginStateVersionsDialog } from '../components/LoginStateVersionsDialog.js';
 import { ProxyChainPanel } from '../components/ProxyChainPanel.js';
 import { presentProxyRoute } from '../components/proxy-route-presentation.js';
 import { toastError, useStore } from '../store.js';
@@ -54,6 +55,7 @@ export function ProfilesPage() {
   const [policies, setPolicies] = useState<PlatformPolicy[]>([]);
   const [backup, setBackup] = useState<{ mode: 'export' | 'import'; profileId?: string } | null>(null);
   const [workspaceBackup, setWorkspaceBackup] = useState(false);
+  const [stateVersions, setStateVersions] = useState<BrowserProfile | null>(null);
   const profileRefreshRequest = useRef(0);
   const trashRefreshRequest = useRef(0);
 
@@ -491,6 +493,7 @@ export function ProfilesPage() {
                         <div className="card-more">
                           {!profile.kernelUpgradeSourceId && profile.status === 'idle' && <button type="button" className="button small" disabled={batchBusy !== null} onClick={() => setUpgrading(profile)}>内核升级</button>}
                           <button type="button" className="icon-button" aria-label="编辑" title="编辑环境" disabled={batchBusy !== null || pendingLaunches.has(profile.id)} onClick={() => setEditing({ profile, focusFingerprint: false })}><Icon name="pencil" size={14} /></button>
+                          <button type="button" className="icon-button" aria-label={`登录态版本 ${profile.name}`} title="登录态版本" disabled={batchBusy !== null} onClick={() => setStateVersions(profile)}><Icon name="scroll" size={14} /></button>
                           {profile.status === 'running' && <button type="button" className="icon-button" aria-label="加密备份" title="加密备份" disabled={batchBusy !== null} onClick={() => setBackup({ mode: 'export', profileId: profile.id })}><Icon name="download" size={14} /></button>}
                           {profile.status !== 'running' && profile.status !== 'launching' && <button type="button" className="icon-button danger" aria-label="移入回收站" title="移入回收站" disabled={batchBusy !== null || pendingLaunches.has(profile.id)} onClick={() => void remove(profile)}><Icon name="trash" size={14} /></button>}
                         </div>
@@ -517,6 +520,7 @@ export function ProfilesPage() {
       {upgrading && <KernelUpgradeDialog source={upgrading} onClose={() => setUpgrading(null)} onChanged={() => void refresh()} />}
       {backup && <ProfileBackupDialog mode={backup.mode} profileId={backup.profileId} onClose={() => setBackup(null)} onImported={() => void refresh()} />}
       {workspaceBackup && <WorkspaceBackupDialog onClose={() => setWorkspaceBackup(false)} onRestored={() => void refreshWorkspace()} />}
+      {stateVersions && <LoginStateVersionsDialog profile={stateVersions} onClose={() => setStateVersions(null)} />}
     </div>
   );
 }

@@ -1061,7 +1061,7 @@ export function createHandlers(deps: HandlerDeps): Handlers {
         if (captured) {
           try {
             const history = await captureProfileHistory(managedProfilePath(profilesDir, id));
-            deps.storageStateRepo.save(id, history ? { ...captured, history } : captured);
+            deps.storageStateRepo.checkpoint(id, history ? { ...captured, history } : captured, 'close');
             removeProfileDirectory(profilesDir, profile);
           } catch (error) {
             throw storageStateFailure('加密快照保存或原目录清理失败，请检查磁盘后重试', error);
@@ -1125,6 +1125,53 @@ export function createHandlers(deps: HandlerDeps): Handlers {
         opfsFileCount: imported.opfsFileCount,
       });
       return { imported: true, ...imported };
+    },
+
+    'profileState:listVersions': async (profileId) => {
+      requireProfile(profileId);
+      return deps.storageStateRepo.listVersions(profileId);
+    },
+
+    'profileState:checkpoint': async (profileId) => {
+      const profile = requireProfile(profileId);
+      if (launchRequests.has(profileId) && profile.status !== 'running') {
+        throw new ShadowEdgeError('E_PROFILE_BUSY', '环境仍在启动检查中，请等待启动完成后再保存登录态版本');
+      }
+      if (kernel.isActive(profileId)) {
+        const state = await captureStorageState(kernel.getAutomationContext(profileId));
+        const history = await captureProfileHistory(managedProfilePath(profilesDir, profileId));
+        // 只新增历史版本；运行中的增量追踪仍拥有“当前快照”的写入顺序。
+        const version = deps.storageStateRepo.saveVersion(profileId, history ? { ...state, history } : state, 'manual');
+        deps.audit.record('profileState:checkpoint', 'profile', profileId, { versionId: version.id, live: true });
+        return version;
+      }
+      const state = deps.storageStateRepo.reveal(profileId);
+      if (!state) {
+        throw new ShadowEdgeError('E_STORAGE_STATE_NOT_FOUND', '当前还没有可保存的登录态，请先启动环境并正常停止一次');
+      }
+      const version = deps.storageStateRepo.checkpoint(profileId, state, 'manual');
+      deps.audit.record('profileState:checkpoint', 'profile', profileId, { versionId: version.id, live: false });
+      return version;
+    },
+
+    'profileState:restore': async ({ profileId, versionId, confirmed }) => {
+      const profile = requireProfile(profileId);
+      if (!confirmed) throw new ShadowEdgeError('E_INVALID_INPUT', '请确认恢复此登录态版本');
+      if (launchRequests.has(profileId) || kernel.isActive(profileId)) {
+        throw new ShadowEdgeError('E_PROFILE_BUSY', '请先停止环境，再恢复登录态历史版本');
+      }
+      if (existsSync(managedProfilePath(profilesDir, profileId))) {
+        throw new ShadowEdgeError(
+          'E_STORAGE_STATE_FAILED',
+          '检测到尚未收口的浏览器目录，请先启动并正常停止环境，再恢复历史版本',
+        );
+      }
+      const result = deps.storageStateRepo.restore(profileId, versionId);
+      deps.audit.record('profileState:restore', 'profile', profileId, {
+        versionId,
+        safetyVersionId: result.safetyVersion?.id,
+      });
+      return result;
     },
 
     'workspace:exportBackup': async ({ passphrase, includeLoginState }) => {

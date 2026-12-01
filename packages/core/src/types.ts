@@ -400,6 +400,37 @@ export interface BrowserStorageState {
   history?: BrowserHistorySnapshot;
 }
 
+export type ProfileStateVersionReason = 'manual' | 'close' | 'before-restore';
+
+export interface ProfileStateSummary {
+  cookieCount: number;
+  originCount: number;
+  indexedDbCount: number;
+  opfsFileCount: number;
+  openTabCount: number;
+}
+
+export interface ProfileStateVersion extends ProfileStateSummary {
+  id: Uuid;
+  profileId: Uuid;
+  createdAt: IsoDateTime;
+  reason: ProfileStateVersionReason;
+  /** 密文大小，用于本地保留策略；不暴露任何浏览器正文。 */
+  storageBytes: number;
+}
+
+export interface ProfileStateVersionList {
+  current?: ProfileStateSummary & { updatedAt: IsoDateTime };
+  versions: ProfileStateVersion[];
+}
+
+export interface ProfileStateRestoreResult {
+  restored: boolean;
+  version: ProfileStateVersion;
+  /** 恢复前自动保存的当前状态，可用于再次追回。 */
+  safetyVersion?: ProfileStateVersion;
+}
+
 export interface ProfileBackupEnvelope {
   format: 'shadowedge-profile-backup';
   version: 1;

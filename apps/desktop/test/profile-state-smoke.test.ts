@@ -153,6 +153,8 @@ describe.skipIf(!SMOKE)('真实 Chromium 加密快照与崩溃恢复', () => {
       expect(states.reveal(profile.id)?.openTabs).toEqual([`${origin}/ip`, `${origin}/`]);
       expect(states.reveal(profile.id)?.origins[0]?.indexedDB?.[0]?.name).toBe('session-db');
       expect(states.reveal(profile.id)?.origins[0]?.opfs?.[0]?.path).toBe('session.txt');
+      expect(states.listVersions(profile.id).versions).toHaveLength(1);
+      expect(states.listVersions(profile.id).versions[0]).toMatchObject({ reason: 'close', cookieCount: 2 });
       const encryptedRow = handle.db.prepare(
         'SELECT state_ciphertext || state_wrapped_key || state_iv AS payload FROM profile_storage_states',
       ).get() as { payload: string };
@@ -196,6 +198,8 @@ describe.skipIf(!SMOKE)('真实 Chromium 加密快照与崩溃恢复', () => {
       expect((await recovered.cookies([origin])).find((cookie) => cookie.name === 'session_only')?.value).toBe('session-cookie-before-close');
       await handlers['profile:close'](profile.id);
       expect(existsSync(profile.storage.userDataDir)).toBe(false);
+      expect(states.listVersions(profile.id).versions).toHaveLength(2);
+      expect(states.listVersions(profile.id).versions.every((version) => version.reason === 'close')).toBe(true);
     } finally {
       await kernel.closeAll().catch(() => undefined);
     }

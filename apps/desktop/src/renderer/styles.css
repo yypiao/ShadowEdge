@@ -602,3 +602,50 @@ input[type="checkbox"] { width: 14px; height: 14px; margin: 0; border-radius: 4p
 @media (max-width: 620px) {
   .backup-summary-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 }
+
+/* 登录态版本只暴露可审阅元数据，恢复动作采用二次确认。 */
+.state-versions-backdrop { position: fixed; inset: 0; z-index: 110; display: flex; align-items: center; justify-content: center; }
+.state-versions-dialog { width: 660px; padding: 24px; overflow-y: auto; }
+.state-versions-heading { display: flex; align-items: flex-start; gap: 12px; margin-bottom: 16px; }
+.state-versions-heading-icon { display: grid; flex: 0 0 auto; width: 39px; height: 39px; place-items: center; border-radius: 10px; color: #56726d; background: #edf6f2; }
+.state-versions-heading > div:nth-child(2) { flex: 1; }
+.state-versions-heading h3 { margin: 0 !important; }
+.state-versions-heading p { margin: 5px 0 0; font-size: 10px; }
+.state-versions-heading > button { width: 28px; min-height: 28px !important; padding: 0 !important; font-size: 18px !important; }
+.state-current-card { position: relative; padding: 14px; border: 1px solid #dfe9e5; border-radius: 10px; background: #f8fbfa; }
+.state-current-title { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding-right: 170px; }
+.state-current-title > div { display: flex; align-items: center; gap: 7px; }
+.state-current-title strong { color: #40584f; font-size: 12px; }
+.state-current-title > span { color: #92a099; font-size: 9px; }
+.state-current-dot { width: 7px; height: 7px; border-radius: 50%; background: #56a47e; box-shadow: 0 0 0 3px #e1f1e8; }
+.state-current-empty { margin-top: 12px; color: #89978f; font-size: 10px; }
+.state-checkpoint-button { position: absolute; top: 12px; right: 12px; }
+.state-summary { display: flex; flex-wrap: wrap; gap: 7px 14px; margin-top: 11px; color: #8b96a2; font-size: 9px; }
+.state-summary span { white-space: nowrap; }
+.state-summary strong { margin-right: 3px; color: #536176; font-size: 11px; font-weight: 600; }
+.state-version-list-heading { display: flex; align-items: center; justify-content: space-between; margin: 18px 0 9px; color: #596477; font-size: 11px; }
+.state-version-list-heading > span { color: #98a1b0; font-size: 9px; }
+.state-version-list { display: grid; gap: 8px; max-height: 315px; overflow-y: auto; }
+.state-version-item { display: flex; align-items: center; gap: 11px; padding: 12px; border: 1px solid #e6e9ef; border-radius: 9px; background: #fff; }
+.state-version-item.selected { border-color: #b8c1eb; background: #fafaff; }
+.state-version-marker { display: grid; flex: 0 0 auto; width: 30px; height: 30px; place-items: center; border-radius: 8px; color: #7783bd; background: #f0f2fa; }
+.state-version-body { flex: 1; min-width: 0; }
+.state-version-title { display: flex; align-items: center; gap: 8px; }
+.state-version-title strong { color: #4c586c; font-size: 11px; }
+.state-reason { padding: 3px 6px; border-radius: 4px; color: #727e91; background: #f0f2f5; font-size: 8px; }
+.state-reason.before-restore { color: #4e7a64; background: #eaf5ef; }
+.state-version-size { margin-top: 6px; color: #a0a8b5; font-size: 8px; }
+.state-version-item > button { flex: 0 0 auto; }
+.state-versions-empty { display: flex; min-height: 95px; flex-direction: column; align-items: center; justify-content: center; gap: 7px; border: 1px dashed #e0e4eb; border-radius: 9px; color: #9aa3b1; font-size: 10px; }
+.state-versions-empty strong { color: #758092; font-size: 11px; }
+.state-running-notice { margin: 13px 0 0; }
+.state-restore-confirmation { display: flex; align-items: center; justify-content: space-between; gap: 14px; margin-top: 14px; padding: 13px; border: 1px solid #ead9b7; border-radius: 9px; background: #fffaf1; }
+.state-restore-confirmation strong { color: #755f37; font-size: 11px; }
+.state-restore-confirmation p { margin: 5px 0 0; font-size: 9px; }
+.state-restore-confirmation > div:last-child { display: flex; flex: 0 0 auto; gap: 7px; }
+.state-versions-dialog > .dialog-actions { display: flex; justify-content: flex-end; }
+@media (max-width: 700px) {
+  .state-current-title { padding-right: 0; }
+  .state-checkpoint-button { position: static; margin-top: 12px; }
+  .state-restore-confirmation { align-items: flex-start; flex-direction: column; }
+}

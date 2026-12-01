@@ -392,6 +392,31 @@ const MIGRATIONS: Migration[] = [
       ALTER TABLE account_credentials ADD COLUMN deleted_at TEXT;
       CREATE INDEX idx_account_deleted_at ON account_credentials(deleted_at);
     `,
+  },
+  {
+    id: 22,
+    name: 'profile_storage_state_versions',
+    sql: `
+      ALTER TABLE profile_storage_states ADD COLUMN updated_at TEXT;
+      UPDATE profile_storage_states SET updated_at=created_at WHERE updated_at IS NULL;
+      CREATE TABLE profile_storage_state_versions (
+        id TEXT PRIMARY KEY,
+        profile_id TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+        reason TEXT NOT NULL CHECK (reason IN ('manual', 'close', 'before-restore')),
+        cookie_count INTEGER NOT NULL,
+        origin_count INTEGER NOT NULL,
+        indexed_db_count INTEGER NOT NULL,
+        opfs_file_count INTEGER NOT NULL,
+        open_tab_count INTEGER NOT NULL,
+        storage_bytes INTEGER NOT NULL,
+        state_ciphertext TEXT NOT NULL,
+        state_wrapped_key TEXT NOT NULL,
+        state_iv TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      );
+      CREATE INDEX idx_profile_state_versions_profile
+        ON profile_storage_state_versions(profile_id, created_at DESC);
+    `,
   }
 ];
 
