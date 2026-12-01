@@ -25,6 +25,9 @@ export function ProfilesPage() {
   const [upgrading, setUpgrading] = useState<BrowserProfile | null>(null);
   const [keyword, setKeyword] = useState('');
   const [groupFilter, setGroupFilter] = useState('');
+  const [tagFilter, setTagFilter] = useState('');
+  const [view, setView] = useState<'active' | 'trash'>('active');
+  const [trashProfiles, setTrashProfiles] = useState<BrowserProfile[]>([]);
   const [newGroupName, setNewGroupName] = useState('');
   const [policies, setPolicies] = useState<PlatformPolicy[]>([]);
   const [backup, setBackup] = useState<{ mode: 'export' | 'import'; profileId?: string } | null>(null);
@@ -46,6 +49,12 @@ export function ProfilesPage() {
   const refresh = async () => {
     setProfiles(await window.shadowedge.api['profile:list'](undefined));
   };
+
+  const refreshTrash = async () => {
+    setTrashProfiles(await window.shadowedge.api['profile:list']({ view: 'trash' }));
+  };
+
+  useEffect(() => { void refreshTrash(); }, []);
 
   const createGroup = async () => {
     if (!newGroupName.trim()) return;
@@ -72,7 +81,7 @@ export function ProfilesPage() {
   };
 
   const remove = async (profile: BrowserProfile) => {
-    if (!window.confirm(`确定删除环境「${profile.name}」吗？本地浏览器数据、账号凭据和待恢复快照将一并删除，此操作不可撤销。`)) return;
+    if (!window.confirm(`将环境「${profile.name}」移入回收站吗？浏览器数据、账号凭据和登录态都会保留，之后可以恢复。`)) return;
     try {
       await window.shadowedge.api['profile:delete'](profile.id);
       setSelectedIds((current) => {
@@ -80,11 +89,28 @@ export function ProfilesPage() {
         next.delete(profile.id);
         return next;
       });
-      await refresh();
-      useStore.getState().toast('info', `环境「${profile.name}」及其本地数据已删除`);
+      await Promise.all([refresh(), refreshTrash()]);
+      useStore.getState().toast('info', `环境「${profile.name}」已移入回收站`);
     } catch (error) {
       toastError(error);
     }
+  };
+
+  const restore = async (profile: BrowserProfile) => {
+    try {
+      await window.shadowedge.api['profile:restore'](profile.id);
+      await Promise.all([refresh(), refreshTrash()]);
+      useStore.getState().toast('info', `环境「${profile.name}」已恢复`);
+    } catch (error) { toastError(error); }
+  };
+
+  const deletePermanent = async (profile: BrowserProfile) => {
+    if (!window.confirm(`永久删除环境「${profile.name}」吗？浏览器数据、账号凭据和登录态将被清除，此操作不可撤销。`)) return;
+    try {
+      await window.shadowedge.api['profile:deletePermanent'](profile.id);
+      await refreshTrash();
+      useStore.getState().toast('info', `环境「${profile.name}」已永久删除`);
+    } catch (error) { toastError(error); }
   };
 
   const launch = async (profileId: string) => {
@@ -136,10 +162,16 @@ export function ProfilesPage() {
     } catch (error) { toastError(error); }
   };
 
-  const visibleProfiles = profiles.filter((profile) =>
+  const normalizedKeyword = keyword.trim().toLowerCase();
+  const matchesFilters = (profile: BrowserProfile) =>
     (!groupFilter || profile.groupId === groupFilter) &&
-    (!keyword.trim() || profile.name.toLowerCase().includes(keyword.trim().toLowerCase())),
-  );
+    (!tagFilter || profile.tags.includes(tagFilter)) &&
+    (!normalizedKeyword || profile.name.toLowerCase().includes(normalizedKeyword) ||
+      profile.tags.some((tag) => tag.toLowerCase().includes(normalizedKeyword)));
+  const visibleProfiles = profiles.filter(matchesFilters);
+  const visibleTrashProfiles = trashProfiles.filter(matchesFilters);
+  const availableTags = [...new Set([...profiles, ...trashProfiles].flatMap((profile) => profile.tags))]
+    .sort((left, right) => left.localeCompare(right, 'zh-CN'));
   const selectedProfiles = visibleProfiles.filter((profile) => selectedIds.has(profile.id));
   const launchTargets = selectedProfiles.filter(
     (profile) => profile.status !== 'running' && profile.status !== 'launching',
@@ -227,10 +259,10 @@ export function ProfilesPage() {
           <p className="page-description">集中管理独立浏览器环境，确保每个数字身份安全、稳定地运行。</p>
         </div>
         <div className="page-actions">
-          <button type="button" className="button" onClick={() => setBackup({ mode: 'import' })}><Icon name="upload" size={15} />导入环境</button>
-          <button type="button" className="button primary" aria-label="+ 新建 / 批量创建" onClick={() => setCreating(true)}>
+          {view === 'active' && <button type="button" className="button" onClick={() => setBackup({ mode: 'import' })}><Icon name="upload" size={15} />导入环境</button>}
+          {view === 'active' && <button type="button" className="button primary" aria-label="+ 新建 / 批量创建" onClick={() => setCreating(true)}>
             <Icon name="plus" size={16} />新建 / 批量创建
-          </button>
+          </button>}
         </div>
       </header>
 
@@ -242,21 +274,47 @@ export function ProfilesPage() {
       </section>
 
       <section className="profile-panel" aria-label="环境列表">
+        <div className="profile-view-tabs" aria-label="环境视图">
+          <button type="button" className={view === 'active' ? 'active' : ''} onClick={() => { setView('active'); setSelectedIds(new Set()); }}>正常环境</button>
+          <button type="button" className={view === 'trash' ? 'active' : ''} onClick={() => { setView('trash'); setSelectedIds(new Set()); void refreshTrash(); }}>回收站 ({trashProfiles.length})</button>
+        </div>
         <div className="profile-toolbar">
-          <div className="search-field"><Icon name="search" size={15} /><input className="input" aria-label="搜索环境" placeholder="搜索环境名称…" value={keyword} onChange={(event) => setKeyword(event.target.value)} /></div>
+          <div className="search-field"><Icon name="search" size={15} /><input className="input" aria-label="搜索环境" placeholder="搜索名称或标签…" value={keyword} onChange={(event) => setKeyword(event.target.value)} /></div>
           <select className="select toolbar-select" aria-label="按分组筛选" value={groupFilter} onChange={(event) => setGroupFilter(event.target.value)}>
             <option value="">全部分组</option>
             {groups.map((group) => <option key={group.id} value={group.id}>{group.name}</option>)}
           </select>
-          {groupFilter && <button type="button" className="button small danger" onClick={() => void deleteGroup()}>删除当前分组</button>}
-          <div className="group-controls">
+          <select className="select toolbar-select" aria-label="按标签筛选" value={tagFilter} onChange={(event) => setTagFilter(event.target.value)}>
+            <option value="">全部标签</option>
+            {availableTags.map((tag) => <option key={tag} value={tag}>{tag}</option>)}
+          </select>
+          {view === 'active' && groupFilter && <button type="button" className="button small danger" onClick={() => void deleteGroup()}>删除当前分组</button>}
+          {view === 'active' && <div className="group-controls">
             <input className="input" aria-label="新分组名称" placeholder="新分组名称" value={newGroupName} onChange={(event) => setNewGroupName(event.target.value)}
               onKeyDown={(event) => { if (event.key === 'Enter') void createGroup(); }} />
             <button type="button" className="button small" disabled={!newGroupName.trim()} onClick={() => void createGroup()}><Icon name="plus" size={13} />创建分组</button>
-          </div>
+          </div>}
         </div>
 
-        {profiles.length === 0 ? (
+        {view === 'trash' ? (
+          visibleTrashProfiles.length === 0 ? (
+            <div className="empty-state">
+              <div className="empty-icon"><Icon name={trashProfiles.length === 0 ? 'trash' : 'search'} size={24} /></div>
+              <h3>{trashProfiles.length === 0 ? '回收站为空' : '没有符合条件的回收站环境'}</h3>
+              <p>{trashProfiles.length === 0 ? '删除的环境会保留在这里，恢复前不会清理本地数据。' : '可以更换关键词、分组或标签后再试。'}</p>
+            </div>
+          ) : (
+            <div className="recycle-list">
+              {visibleTrashProfiles.map((profile) => (
+                <article className="recycle-item" key={profile.id}>
+                  <div><h3>{profile.name}</h3><p>移入时间：{profile.deletedAt ? new Date(profile.deletedAt).toLocaleString('zh-CN') : '未知'}</p></div>
+                  <div className="profile-tags">{profile.tags.map((tag) => <span className="profile-tag" key={tag}>{tag}</span>)}</div>
+                  <div className="recycle-actions"><button type="button" className="button small primary" onClick={() => void restore(profile)}>恢复环境</button><button type="button" className="button small danger" onClick={() => void deletePermanent(profile)}>永久删除</button></div>
+                </article>
+              ))}
+            </div>
+          )
+        ) : profiles.length === 0 ? (
           <div className="empty-state">
             <div className="empty-icon"><Icon name="layers" size={25} /></div>
             <h3>从第一个安全环境开始</h3>
@@ -311,6 +369,9 @@ export function ProfilesPage() {
                         {profile.kernelUpgradeSourceId && <span className="profile-tag">灰度克隆</span>}
                         {kernels[profile.id] && <span className="profile-tag">实际驱动：{kernels[profile.id]}</span>}
                         {profile.backupProxyId && <span className="profile-tag">备用：{proxyLabel(profile.backupProxyId)}</span>}
+                        {profile.tags
+                          .filter((tag) => tag.toLocaleLowerCase() !== profile.platformTag?.toLocaleLowerCase())
+                          .map((tag) => <span className="profile-tag user-tag" key={tag}>{tag}</span>)}
                       </div>
                       <div className="profile-route">{routePresentation?.label && <span>{routePresentation.tone === 'warning' ? '⚠ ' : ''}{routePresentation.label}</span>}</div>
 
@@ -346,7 +407,7 @@ export function ProfilesPage() {
                           {!profile.kernelUpgradeSourceId && profile.status === 'idle' && <button type="button" className="button small" disabled={batchBusy !== null} onClick={() => setUpgrading(profile)}>内核升级</button>}
                           <button type="button" className="icon-button" aria-label="编辑" title="编辑环境" disabled={batchBusy !== null || pendingLaunches.has(profile.id)} onClick={() => setEditing({ profile, focusFingerprint: false })}><Icon name="pencil" size={14} /></button>
                           {profile.status === 'running' && <button type="button" className="icon-button" aria-label="加密备份" title="加密备份" disabled={batchBusy !== null} onClick={() => setBackup({ mode: 'export', profileId: profile.id })}><Icon name="download" size={14} /></button>}
-                          {profile.status !== 'running' && profile.status !== 'launching' && <button type="button" className="icon-button danger" aria-label="删除" title="删除环境" disabled={batchBusy !== null || pendingLaunches.has(profile.id)} onClick={() => void remove(profile)}><Icon name="trash" size={14} /></button>}
+                          {profile.status !== 'running' && profile.status !== 'launching' && <button type="button" className="icon-button danger" aria-label="移入回收站" title="移入回收站" disabled={batchBusy !== null || pendingLaunches.has(profile.id)} onClick={() => void remove(profile)}><Icon name="trash" size={14} /></button>}
                         </div>
                       </div>
                     </article>

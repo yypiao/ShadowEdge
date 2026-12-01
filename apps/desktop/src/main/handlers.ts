@@ -528,6 +528,7 @@ export function createHandlers(deps: HandlerDeps): Handlers {
         platformSiteId: selectedSite?.id,
         platformPolicyVersion: input.platformTag ? CURRENT_PLATFORM_POLICY_CATALOG_VERSION : undefined,
         groupId: input.groupId,
+        tags: input.tags ?? [],
         kernel: 'chromium-patched',
         kernelVersion,
         // 缺省跟随宿主机平台（紫鸟式同系微调哲学）；显式指定则尊重用户选择
@@ -700,8 +701,31 @@ export function createHandlers(deps: HandlerDeps): Handlers {
     'profile:delete': async (id) => {
       const profile = requireProfile(id);
       if (kernel.isActive(id)) {
-        throw new ShadowEdgeError('E_PROFILE_BUSY', '环境仍在运行或启动中，请先停止后再删除');
+        throw new ShadowEdgeError('E_PROFILE_BUSY', '环境仍在运行或启动中，请先停止后再移入回收站');
       }
+      const now = new Date().toISOString();
+      deps.profileRepo.moveToTrash(id, now);
+      deps.audit.record('profile:trash', 'profile', id);
+      return { ...profile, status: 'idle', deletedAt: now, updatedAt: now };
+    },
+
+    'profile:restore': async (id) => {
+      const profile = deps.profileRepo.getIncludingDeleted(id);
+      if (!profile) throw new ShadowEdgeError('E_PROFILE_NOT_FOUND', `环境 ${id} 不存在`);
+      if (profile.deletedAt) {
+        const now = new Date().toISOString();
+        deps.profileRepo.restore(id, now);
+        deps.audit.record('profile:restore', 'profile', id);
+        return { ...profile, deletedAt: undefined, updatedAt: now };
+      }
+      return profile;
+    },
+
+    'profile:deletePermanent': async (id) => {
+      const profile = deps.profileRepo.getIncludingDeleted(id);
+      if (!profile) throw new ShadowEdgeError('E_PROFILE_NOT_FOUND', `环境 ${id} 不存在`);
+      if (!profile.deletedAt) throw new ShadowEdgeError('E_PROFILE_INVALID', '请先将环境移入回收站，再执行永久删除');
+      if (kernel.isActive(id)) throw new ShadowEdgeError('E_PROFILE_BUSY', '环境仍在运行，无法永久删除');
       deleteProfileWithDirectory(deps.profileRepo, profilesDir, profile);
       deps.audit.record('profile:delete', 'profile', id);
     },

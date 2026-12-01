@@ -94,7 +94,7 @@ export interface IpcApi {
   'sync:getRecoveryKey': () => SyncRecoveryKeyResult;
   'sync:restore': (input: SyncRestoreInput) => SyncRestoreResult;
 
-  'profile:list': (query?: { groupId?: Uuid; keyword?: string }) => BrowserProfile[];
+  'profile:list': (query?: { groupId?: Uuid; keyword?: string; tag?: string; view?: 'active' | 'trash' }) => BrowserProfile[];
   'profile:get': (id: Uuid) => BrowserProfile;
   'profile:create': (input: ProfileCreateInput) => BrowserProfile;
   'profileGroup:list': () => ProfileGroup[];
@@ -107,7 +107,9 @@ export interface IpcApi {
   'profile:update': (input: { id: Uuid; patch: ProfileUpdateInput }) => BrowserProfile;
   'profile:prepareKernelUpgrade': (input: { profileId: Uuid; targetVersion: string }) => BrowserProfile;
   'profile:commitKernelUpgrade': (input: { profileId: Uuid; upgradeProfileId: Uuid; confirmed: boolean }) => BrowserProfile;
-  'profile:delete': (id: Uuid) => void;
+  'profile:delete': (id: Uuid) => BrowserProfile;
+  'profile:restore': (id: Uuid) => BrowserProfile;
+  'profile:deletePermanent': (id: Uuid) => void;
   'platformPolicy:list': () => PlatformPolicyCatalog;
   'profile:switchSite': (input: { profileId: Uuid; siteId: string }) => ProfileSiteSwitchResult;
   'profile:launch': (options: LaunchOptions) => LaunchResult;
@@ -242,6 +244,8 @@ export const IPC_CHANNELS: IpcChannel[] = [
   'profile:prepareKernelUpgrade',
   'profile:commitKernelUpgrade',
   'profile:delete',
+  'profile:restore',
+  'profile:deletePermanent',
   'platformPolicy:list',
   'profile:switchSite',
   'profile:launch',

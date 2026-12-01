@@ -238,7 +238,7 @@ describe('环境分组、编辑与删除', () => {
     expect(updated.fingerprint).toEqual(profile.fingerprint);
   });
 
-  it('删除分组只解绑环境，删除环境同时清理账号、快照和目录', async () => {
+  it('删除分组只解绑环境，回收站恢复后才允许永久清理账号、快照和目录', async () => {
     const group = await handlers['profileGroup:save']({ name: '待删除组' });
     const profile = await handlers['profile:create']({ name: 'delete-me', groupId: group.id });
     await handlers['profileGroup:delete'](group.id);
@@ -253,9 +253,43 @@ describe('环境分组、编辑与删除', () => {
     writeFileSync(join(profile.storage.userDataDir, 'marker'), 'delete');
     await handlers['profile:delete'](profile.id);
     expect(profiles.get(profile.id)).toBeUndefined();
+    expect(profiles.getIncludingDeleted(profile.id)?.deletedAt).toBeDefined();
+    expect(existsSync(profile.storage.userDataDir)).toBe(true);
+    expect(handle.db.prepare('SELECT COUNT(*) AS count FROM account_credentials').get()).toEqual({ count: 1 });
+    expect(handle.db.prepare('SELECT COUNT(*) AS count FROM profile_storage_states').get()).toEqual({ count: 1 });
+    expect(await handlers['profile:list']({ view: 'trash' })).toHaveLength(1);
+
+    await handlers['profile:restore'](profile.id);
+    expect(profiles.get(profile.id)?.deletedAt).toBeUndefined();
+    await handlers['profile:delete'](profile.id);
+    await handlers['profile:deletePermanent'](profile.id);
+    expect(profiles.getIncludingDeleted(profile.id)).toBeUndefined();
     expect(existsSync(profile.storage.userDataDir)).toBe(false);
     expect(handle.db.prepare('SELECT COUNT(*) AS count FROM account_credentials').get()).toEqual({ count: 0 });
     expect(handle.db.prepare('SELECT COUNT(*) AS count FROM profile_storage_states').get()).toEqual({ count: 0 });
+  });
+
+
+  it('标签去重并支持筛选、搜索和编辑', async () => {
+    const profile = await handlers['profile:create']({
+      name: 'tagged-shop', tags: [' Amazon ', '重点', 'amazon'], fingerprintSeed: 'tagged-shop',
+    });
+    expect(profile.tags).toEqual(['Amazon', '重点']);
+    expect(await handlers['profile:list']({ tag: '重点' })).toHaveLength(1);
+    expect(await handlers['profile:list']({ keyword: 'amazon' })).toHaveLength(1);
+    expect(await handlers['profile:list']({ tag: 'eBay' })).toHaveLength(0);
+    const updated = await handlers['profile:update']({ id: profile.id, patch: { tags: ['英国站', 'Amazon'] } });
+    expect(updated.tags).toEqual(['英国站', 'Amazon']);
+    expect(updated.fingerprint).toEqual(profile.fingerprint);
+    await expect(handlers['profile:update']({ id: profile.id, patch: { tags: [' '] } })).rejects.toMatchObject({
+      code: 'E_PROFILE_INVALID',
+    });
+  });
+
+  it('正常环境不能绕过回收站直接永久删除', async () => {
+    const profile = await handlers['profile:create']({ name: 'permanent-delete-guard' });
+    await expect(handlers['profile:deletePermanent'](profile.id)).rejects.toMatchObject({ code: 'E_PROFILE_INVALID' });
+    expect(profiles.get(profile.id)).toBeDefined();
   });
 
   it('运行或启动中禁止删除', async () => {

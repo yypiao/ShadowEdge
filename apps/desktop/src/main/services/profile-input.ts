@@ -37,6 +37,7 @@ export function normalizeCreateInput(input: ProfileCreateInput): ProfileCreateIn
     name: normalizeProfileName(input.name),
     ...(input.appearance === undefined ? {} : { appearance: normalizeProfileAppearance(input.appearance) }),
     startupUrls: normalizeStartupUrls(input.startupUrls),
+    tags: normalizeTags(input.tags),
     notes: normalizeNotes(input.notes),
     platformTag: normalizePlatformTag(input.platformTag),
   };
@@ -49,6 +50,7 @@ export function normalizeUpdateInput(patch: ProfileUpdateInput): ProfileUpdateIn
       ? { appearance: patch.appearance === undefined ? undefined : normalizeProfileAppearance(patch.appearance) } : {}),
     ...(patch.platformTag === undefined ? {} : { platformTag: normalizePlatformTag(patch.platformTag) }),
     ...(patch.groupId === undefined ? {} : { groupId: patch.groupId }),
+    ...(patch.tags === undefined ? {} : { tags: normalizeTags(patch.tags) }),
     ...(Object.prototype.hasOwnProperty.call(patch, 'proxyId') ? { proxyId: patch.proxyId } : {}),
     ...(Object.prototype.hasOwnProperty.call(patch, 'proxyUpstreamId') ? { proxyUpstreamId: patch.proxyUpstreamId } : {}),
     ...(Object.prototype.hasOwnProperty.call(patch, 'backupProxyId') ? { backupProxyId: patch.backupProxyId } : {}),
@@ -59,6 +61,25 @@ export function normalizeUpdateInput(patch: ProfileUpdateInput): ProfileUpdateIn
     ...(Object.prototype.hasOwnProperty.call(patch, 'fingerprintOverrides')
       ? { fingerprintOverrides: normalizeFingerprintOverrides(patch.fingerprintOverrides) } : {}),
   };
+}
+
+export function normalizeTags(tags: string[] | undefined): string[] {
+  if (!tags) return [];
+  if (tags.length > 20) throw new ShadowEdgeError('E_PROFILE_INVALID', '每个环境最多设置 20 个标签');
+  const normalized: string[] = [];
+  const seen = new Set<string>();
+  for (const value of tags) {
+    const tag = value.trim();
+    if (!tag || Array.from(tag).length > 24 || /[\p{Cc}]/u.test(tag)) {
+      throw new ShadowEdgeError('E_PROFILE_INVALID', '标签需为 1–24 个可见字符');
+    }
+    const key = tag.toLocaleLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      normalized.push(tag);
+    }
+  }
+  return normalized;
 }
 
 function normalizeProfileAppearance(appearance: ProfileAppearance): ProfileAppearance {

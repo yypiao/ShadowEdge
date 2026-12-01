@@ -206,6 +206,10 @@ export interface BrowserProfile {
   /** 创建或显式切换站点时固定的策略目录快照，不随默认目录升级。 */
   platformPolicyVersion?: string;
   groupId?: Uuid;
+  /** 用户自定义管理标签，仅用于本地筛选与批量管理，不进入浏览器指纹。 */
+  tags: string[];
+  /** 回收站时间；缺省表示正常环境。永久删除前保留本地数据。 */
+  deletedAt?: IsoDateTime;
   kernel: KernelType;
   /** 签名分发内核的固定版本；不随全局激活版本自动漂移。开发路径模式可为空。 */
   kernelVersion?: string;
@@ -432,6 +436,7 @@ export interface ProfileCreateInput {
   platformTag?: string;
   platformSiteId?: string;
   groupId?: Uuid;
+  tags?: string[];
   proxyId?: Uuid;
   proxyUpstreamId?: Uuid;
   backupProxyId?: Uuid;
@@ -468,6 +473,7 @@ export interface ProfileUpdateInput {
   appearance?: ProfileAppearance;
   platformTag?: string;
   groupId?: Uuid;
+  tags?: string[];
   proxyId?: Uuid;
   proxyUpstreamId?: Uuid;
   backupProxyId?: Uuid;

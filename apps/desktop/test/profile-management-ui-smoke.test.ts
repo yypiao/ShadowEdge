@@ -1,5 +1,5 @@
 import { createRequire } from 'node:module';
-import { mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -13,10 +13,15 @@ const electronBinary = createRequire(import.meta.url)('electron') as string;
 const appRoot = fileURLToPath(new URL('..', import.meta.url));
 
 describe.skipIf(!SMOKE)('Electron 环境管理 UI', () => {
-  it('分组、搜索、编辑、启动 URL 与安全删除形成完整闭环', async () => {
+  it('标签、筛选、编辑、回收站恢复与永久删除形成完整闭环', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'shadowedge-profile-management-ui-'));
+    const artifactDir = process.env.SHADOWEDGE_UI_ARTIFACTS;
+    if (artifactDir) mkdirSync(artifactDir, { recursive: true });
     let electronApp: ElectronApplication | undefined;
     let page: Page;
+    const capture = async (name: string) => {
+      if (artifactDir) await page.screenshot({ path: join(artifactDir, `${name}.png`), fullPage: true });
+    };
     try {
       electronApp = await _electron.launch({
         executablePath: electronBinary,
@@ -40,10 +45,15 @@ describe.skipIf(!SMOKE)('Electron 环境管理 UI', () => {
       await page.getByLabel('平台站点', { exact: true }).locator('option[value="amazon-ca"]').waitFor({ state: 'attached' });
       await page.getByLabel('平台站点', { exact: true }).selectOption('amazon-us');
       await page.getByLabel('环境分组', { exact: true }).selectOption({ label: '美区店铺' });
+      await page.getByLabel('环境标签', { exact: true }).fill('重点, 美区, amazon, AMAZON');
       await page.getByLabel('启动页面', { exact: true }).fill('http://127.0.0.1:8765/start');
       await page.getByLabel('环境备注', { exact: true }).fill('UI 管理测试');
+      await page.getByRole('dialog', { name: '新建环境' }).evaluate((dialog) => { dialog.scrollTop = 0; });
+      await capture('00-create-dialog');
       await page.getByRole('button', { name: '创建环境', exact: true }).click();
       await page.locator('article').filter({ hasText: 'management-ui' }).waitFor();
+      expect(await page.locator('.profile-tag.user-tag').allTextContents()).toEqual(['重点', '美区']);
+      await capture('01-profile-list');
       await page.getByLabel('切换站点 management-ui', { exact: true }).selectOption('amazon-de');
       await expect.poll(() => page.getByLabel('切换站点 management-ui', { exact: true }).inputValue())
         .toBe('amazon-de');
@@ -70,19 +80,49 @@ describe.skipIf(!SMOKE)('Electron 环境管理 UI', () => {
       expect(await page.locator('article').count()).toBe(0);
       await page.getByLabel('搜索环境').fill('management');
       expect(await page.locator('article').count()).toBe(1);
+      await page.getByLabel('搜索环境').fill('amazon');
+      expect(await page.locator('article').count()).toBe(1);
+      await page.getByLabel('搜索环境').fill('');
+      await page.getByLabel('按标签筛选').selectOption({ label: '重点' });
+      expect(await page.locator('article').count()).toBe(1);
+      await page.getByLabel('按标签筛选').selectOption('');
       await page.getByLabel('按分组筛选').selectOption({ label: '美区店铺' });
       expect(await page.locator('article').count()).toBe(1);
 
       await page.getByRole('button', { name: '编辑', exact: true }).click();
       await page.getByLabel('编辑环境名称').fill('management-renamed');
+      await page.getByLabel('编辑环境标签').fill('重点, 已验证');
       await page.getByLabel('编辑启动页面').fill('https://example.com/dashboard\nhttp://127.0.0.1:8765/start');
       await page.getByLabel('编辑环境备注').fill('已编辑');
       await page.getByRole('button', { name: '保存修改', exact: true }).click();
       await page.locator('article').filter({ hasText: 'management-renamed' }).waitFor();
+      expect(await page.locator('.profile-tag.user-tag').allTextContents()).toEqual(['重点', '已验证']);
 
       page.once('dialog', (dialog) => dialog.accept());
-      await page.getByRole('button', { name: '删除', exact: true }).click();
+      await page.getByRole('button', { name: '移入回收站', exact: true }).click();
       await page.getByText('暂无环境。点击「新建 / 批量创建」创建第一个隔离环境。').waitFor();
+
+      await page.getByRole('button', { name: '回收站 (1)', exact: true }).click();
+      await page.locator('.recycle-item').filter({ hasText: 'management-renamed' }).waitFor();
+      await capture('02-recycle-bin');
+      await page.getByLabel('搜索环境').fill('no-such-profile');
+      await page.getByText('没有符合条件的回收站环境', { exact: true }).waitFor();
+      await page.getByLabel('搜索环境').fill('');
+      await page.getByRole('button', { name: '恢复环境', exact: true }).click();
+      await page.getByText('回收站为空', { exact: true }).waitFor();
+      await page.getByRole('button', { name: '正常环境', exact: true }).click();
+      await page.locator('article').filter({ hasText: 'management-renamed' }).waitFor();
+      await page.getByRole('button', { name: '回收站 (0)', exact: true }).click();
+      await page.getByText('回收站为空', { exact: true }).waitFor();
+      await page.getByRole('button', { name: '正常环境', exact: true }).click();
+
+      page.once('dialog', (dialog) => dialog.accept());
+      await page.getByRole('button', { name: '移入回收站', exact: true }).click();
+      await page.getByRole('button', { name: '回收站 (1)', exact: true }).click();
+      page.once('dialog', (dialog) => dialog.accept());
+      await page.getByRole('button', { name: '永久删除', exact: true }).click();
+      await page.getByText('回收站为空', { exact: true }).waitFor();
+      await capture('03-empty-recycle-bin');
       expect(readdirSync(join(dir, 'electron-data', 'profiles'))).toEqual([]);
 
       await electronApp.close();
