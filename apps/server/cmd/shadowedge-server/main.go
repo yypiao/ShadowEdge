@@ -1,0 +1,73 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"github.com/yypiao/ShadowEdge/apps/server/internal/auth"
+	"github.com/yypiao/ShadowEdge/apps/server/internal/config"
+	"github.com/yypiao/ShadowEdge/apps/server/internal/httpapi"
+	"github.com/yypiao/ShadowEdge/apps/server/internal/mail"
+	"github.com/yypiao/ShadowEdge/apps/server/internal/store"
+	syncservice "github.com/yypiao/ShadowEdge/apps/server/internal/sync"
+)
+
+func main() {
+	if err := run(); err != nil {
+		slog.Error("ShadowEdge server 启动失败", "error", err)
+		os.Exit(1)
+	}
+}
+
+func run() error {
+	cfg, err := config.Load()
+	if err != nil {
+		return err
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	startupCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	db, err := store.Open(startupCtx, cfg.DatabaseURL)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	keyVault, err := syncservice.NewWorkspaceKeyVault(cfg.SyncMasterKey, cfg.JWTSecret)
+	if err != nil {
+		return err
+	}
+	authService := auth.NewService(db, mail.NewSMTP(cfg.SMTPURL, cfg.MailFrom), cfg)
+	syncService := syncservice.NewService(db, keyVault)
+	server := &http.Server{
+		Addr:              fmt.Sprintf("0.0.0.0:%d", cfg.Port),
+		Handler:           httpapi.NewServer(cfg, authService, syncService).Handler(),
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       60 * time.Second,
+		WriteTimeout:      60 * time.Second,
+		IdleTimeout:       120 * time.Second,
+	}
+	errCh := make(chan error, 1)
+	go func() {
+		slog.Info("ShadowEdge Go server 已启动", "port", cfg.Port)
+		errCh <- server.ListenAndServe()
+	}()
+	select {
+	case <-ctx.Done():
+		shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer shutdownCancel()
+		return server.Shutdown(shutdownCtx)
+	case err := <-errCh:
+		if errors.Is(err, http.ErrServerClosed) {
+			return nil
+		}
+		return err
+	}
+}

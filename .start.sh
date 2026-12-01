@@ -9,7 +9,9 @@ ENV_FILE="$ROOT_DIR/.env"
 RUNTIME_DIR="$ROOT_DIR/data/server"
 PID_FILE="$RUNTIME_DIR/server.pid"
 LOG_FILE="$RUNTIME_DIR/server.log"
-SERVER_ENTRY="$ROOT_DIR/apps/server/dist/index.js"
+SERVER_ENTRY="$ROOT_DIR/apps/server/dist/shadowedge-server"
+LAUNCHD_LABEL="com.shadowedge.server"
+LAUNCHD_PLIST="$HOME/Library/LaunchAgents/${LAUNCHD_LABEL}.plist"
 
 log() {
   printf '[ShadowEdge] %s\n' "$*"
@@ -23,8 +25,8 @@ fail() {
 usage() {
   cat <<'EOF'
 用法：
-  ./.start.sh install   安装 Node.js、pnpm 和项目依赖，并生成 .env
-  ./.start.sh           构建、部署并启动服务器
+  ./.start.sh install   安装 Go 并生成 .env
+  ./.start.sh           构建、部署并启动 Go 服务器
   ./.start.sh stop      停止服务器
   ./.start.sh status    查看服务器状态
   ./.start.sh logs      持续查看服务器日志
@@ -42,62 +44,71 @@ run_as_root() {
   elif command -v sudo >/dev/null 2>&1; then
     sudo "$@"
   else
-    fail "此步骤需要管理员权限，请使用 sudo 运行，或先安装 Node.js 22+"
+    fail "此步骤需要管理员权限，请使用 sudo 运行，或先安装 Go 1.25+"
   fi
 }
 
-node_is_supported() {
-  command -v node >/dev/null 2>&1 \
-    && node -e 'process.exit(Number(process.versions.node.split(".")[0]) >= 22 ? 0 : 1)'
+GO_BIN=""
+
+detect_go() {
+  if command -v go >/dev/null 2>&1; then
+    GO_BIN="$(command -v go)"
+  elif [[ -x /usr/local/go/bin/go ]]; then
+    GO_BIN="/usr/local/go/bin/go"
+  elif [[ -x /opt/homebrew/bin/go ]]; then
+    GO_BIN="/opt/homebrew/bin/go"
+  else
+    return 1
+  fi
 }
 
-install_node() {
-  if node_is_supported; then
-    log "Node.js $(node --version) 已就绪"
+go_is_supported() {
+  detect_go || return 1
+  local version major minor
+  version="$("$GO_BIN" env GOVERSION 2>/dev/null)" || return 1
+  version="${version#go}"
+  version="${version%%[^0-9.]*}"
+  IFS=. read -r major minor _ <<<"$version"
+  [[ "$major" =~ ^[0-9]+$ && "$minor" =~ ^[0-9]+$ ]] || return 1
+  (( major > 1 || (major == 1 && minor >= 25) ))
+}
+
+install_go() {
+  if go_is_supported; then
+    log "Go $("$GO_BIN" env GOVERSION) 已就绪：$GO_BIN"
     return
   fi
 
-  log "安装 Node.js 22+"
+  log "安装 Go 1.25+"
   case "$(uname -s)" in
-    Linux)
-      command -v apt-get >/dev/null 2>&1 \
-        || fail "自动安装目前支持 Ubuntu/Debian；其他 Linux 发行版请先安装 Node.js 22+"
-      run_as_root apt-get update
-      run_as_root env DEBIAN_FRONTEND=noninteractive apt-get install -y ca-certificates curl gnupg
-      curl -fsSL https://deb.nodesource.com/setup_22.x | run_as_root bash -
-      run_as_root env DEBIAN_FRONTEND=noninteractive apt-get install -y nodejs
-      ;;
     Darwin)
       command -v brew >/dev/null 2>&1 \
-        || fail "请先安装 Homebrew 和 Node.js 22+，然后重新运行 install"
-      brew install node
-      brew link --overwrite node
+        || fail "请先安装 Go 1.25+（https://go.dev/dl/），然后重新运行 install"
+      brew install go
+      hash -r
+      ;;
+    Linux)
+      command -v curl >/dev/null 2>&1 || { run_as_root apt-get update; run_as_root apt-get install -y curl; }
+      local architecture version archive temporary
+      case "$(uname -m)" in
+        x86_64|amd64) architecture="amd64" ;;
+        aarch64|arm64) architecture="arm64" ;;
+        *) fail "当前 Linux 架构请先从 https://go.dev/dl/ 安装 Go 1.25+" ;;
+      esac
+      version="1.25.5"
+      archive="go${version}.linux-${architecture}.tar.gz"
+      temporary="$(mktemp -d)"
+      curl -fsSL "https://go.dev/dl/${archive}" -o "$temporary/$archive"
+      run_as_root rm -rf /usr/local/go
+      run_as_root tar -C /usr/local -xzf "$temporary/$archive"
+      rm -rf "$temporary"
       ;;
     *)
-      fail "请先安装 Node.js 22+，然后重新运行 install"
+      fail "请先安装 Go 1.25+，然后重新运行 install"
       ;;
   esac
 
-  hash -r
-  node_is_supported || fail "Node.js 安装后仍不可用，请检查 PATH"
-}
-
-install_pnpm() {
-  local package_manager pnpm_version
-  package_manager="$(node -p "require('./package.json').packageManager")"
-  pnpm_version="${package_manager#*@}"
-
-  if command -v corepack >/dev/null 2>&1; then
-    corepack enable 2>/dev/null || run_as_root corepack enable
-    corepack prepare "pnpm@${pnpm_version}" --activate
-  elif ! command -v pnpm >/dev/null 2>&1; then
-    npm install --global "pnpm@${pnpm_version}" 2>/dev/null \
-      || run_as_root npm install --global "pnpm@${pnpm_version}"
-  fi
-
-  hash -r
-  command -v pnpm >/dev/null 2>&1 || fail "pnpm 安装失败"
-  log "pnpm $(pnpm --version) 已就绪"
+  go_is_supported || fail "Go 安装后仍不可用，请检查安装位置或 PATH"
 }
 
 prepare_env() {
@@ -106,11 +117,13 @@ prepare_env() {
     log "已创建 .env"
   fi
 
+  command -v openssl >/dev/null 2>&1 || fail "需要 openssl 来生成 JWT_SECRET"
   local secret
-  secret="$(node -e "process.stdout.write(require('node:crypto').randomBytes(48).toString('base64url'))")"
+  secret="$(openssl rand -hex 48)"
   if ! grep -q '^JWT_SECRET=' "$ENV_FILE"; then
     printf '\nJWT_SECRET=%s\n' "$secret" >>"$ENV_FILE"
-  elif grep -qE '^JWT_SECRET=(|replace-with-at-least-32-random-characters)$' "$ENV_FILE"; then
+  elif grep -q '^JWT_SECRET=$' "$ENV_FILE" \
+    || grep -q '^JWT_SECRET=replace-with-at-least-32-random-characters$' "$ENV_FILE"; then
     sed -i.bak "s/^JWT_SECRET=.*/JWT_SECRET=${secret}/" "$ENV_FILE"
     rm -f "$ENV_FILE.bak"
   fi
@@ -118,29 +131,36 @@ prepare_env() {
 }
 
 require_installation() {
-  node_is_supported || fail "需要 Node.js 22+，请先运行 ./.start.sh install"
-  command -v pnpm >/dev/null 2>&1 || fail "需要 pnpm，请先运行 ./.start.sh install"
+  go_is_supported || fail "需要 Go 1.25+，请先运行 ./.start.sh install"
   [[ -f "$ENV_FILE" ]] || fail "缺少 .env，请先运行 ./.start.sh install"
 }
 
-validate_env() {
-  grep -q '^DATABASE_URL=' "$ENV_FILE" || fail ".env 缺少 DATABASE_URL"
-  if grep -q '^DATABASE_URL=mysql://shadowedge:change-me@' "$ENV_FILE"; then
-    fail "请先编辑 .env，把 DATABASE_URL 改为真实 MySQL 连接地址"
+env_value() {
+  local key="$1" value
+  value="$(sed -n "s/^${key}=//p" "$ENV_FILE" | tail -n 1)"
+  value="${value%$'\r'}"
+  if [[ "$value" == \"*\" && "$value" == *\" ]] || [[ "$value" == \'*\' && "$value" == *\' ]]; then
+    value="${value:1:${#value}-2}"
   fi
-  if grep -q '^JWT_SECRET=replace-with-at-least-32-random-characters$' "$ENV_FILE"; then
-    fail "请先运行 ./.start.sh install 生成安全密钥"
-  fi
+  printf '%s' "$value"
+}
 
-  node --input-type=module -e \
-    "const { validateProductionConfig } = await import('./apps/server/dist/config.js'); validateProductionConfig();"
+validate_env() {
+  local database_url jwt_secret
+  database_url="$(env_value DATABASE_URL)"
+  jwt_secret="$(env_value JWT_SECRET)"
+  [[ -n "$database_url" ]] || fail ".env 缺少 DATABASE_URL"
+  [[ "$database_url" == mysql://* ]] || fail "DATABASE_URL 必须是 mysql:// 连接地址"
+  [[ "$database_url" != mysql://shadowedge:change-me@* ]] \
+    || fail "请先编辑 .env，把 DATABASE_URL 改为真实 MySQL 连接地址"
+  (( ${#jwt_secret} >= 32 )) || fail "JWT_SECRET 至少需要 32 位，请运行 ./.start.sh install"
 }
 
 build_server() {
-  log "安装服务端及共享模块依赖"
-  pnpm --filter '@shadowedge/server...' install --frozen-lockfile
-  log "构建服务器及共享模块"
-  pnpm --filter '@shadowedge/server...' build
+  go_is_supported || fail "需要 Go 1.25+"
+  log "构建 Go 服务器"
+  mkdir -p "$ROOT_DIR/apps/server/dist"
+  (cd "$ROOT_DIR/apps/server" && "$GO_BIN" build -trimpath -o dist/shadowedge-server ./cmd/shadowedge-server)
 }
 
 read_pid() {
@@ -159,26 +179,76 @@ server_is_running() {
 }
 
 server_port() {
-  node --input-type=module -e \
-    "const { config } = await import('./apps/server/dist/config.js'); process.stdout.write(String(config.port));"
+  local port
+  port="$(env_value PORT)"
+  printf '%s' "${port:-8787}"
 }
 
 health_check() {
   local port="$1"
-  node -e \
-    "fetch('http://127.0.0.1:${port}/healthz', { signal: AbortSignal.timeout(2000) }).then((response) => process.exit(response.ok ? 0 : 1)).catch(() => process.exit(1))"
+  curl --fail --silent --show-error --max-time 2 "http://127.0.0.1:${port}/healthz" >/dev/null 2>&1
+}
+
+launchd_pid() {
+  launchctl list | awk -v label="$LAUNCHD_LABEL" \
+    '$3 == label && $1 ~ /^[0-9]+$/ { print $1; exit }'
+}
+
+refresh_launchd_pid() {
+  [[ "$(uname -s)" == "Darwin" && -f "$LAUNCHD_PLIST" ]] || return 0
+  local pid
+  pid="$(launchd_pid 2>/dev/null || true)"
+  if [[ "$pid" =~ ^[0-9]+$ ]]; then
+    printf '%s\n' "$pid" >"$PID_FILE"
+  fi
+}
+
+write_launchd_service() {
+  mkdir -p "$(dirname "$LAUNCHD_PLIST")"
+  cat >"$LAUNCHD_PLIST" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>${LAUNCHD_LABEL}</string>
+  <key>ProgramArguments</key>
+  <array><string>${SERVER_ENTRY}</string></array>
+  <key>WorkingDirectory</key><string>${ROOT_DIR}</string>
+  <key>EnvironmentVariables</key>
+  <dict><key>PATH</key><string>${PATH}</string></dict>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>ThrottleInterval</key><integer>10</integer>
+  <key>StandardOutPath</key><string>${LOG_FILE}</string>
+  <key>StandardErrorPath</key><string>${LOG_FILE}</string>
+</dict>
+</plist>
+EOF
+  plutil -lint "$LAUNCHD_PLIST" >/dev/null
 }
 
 stop_server() {
+  local launchd_was_loaded=0
+  if [[ "$(uname -s)" == "Darwin" && -f "$LAUNCHD_PLIST" ]]; then
+    if launchctl list | grep -F "$LAUNCHD_LABEL" >/dev/null; then
+      launchctl unload "$LAUNCHD_PLIST"
+      launchd_was_loaded=1
+    fi
+  fi
+
   local pid
   pid="$(read_pid 2>/dev/null || true)"
   if ! server_is_running "$pid"; then
     rm -f "$PID_FILE"
-    log "服务器当前未运行"
+    if (( launchd_was_loaded )); then
+      log "服务器已停止"
+    else
+      log "服务器当前未运行"
+    fi
     return
   fi
 
-  log "停止服务器（PID $pid）"
+  log "停止服务器（PID ${pid}）"
   kill "$pid"
   local attempt
   for attempt in {1..20}; do
@@ -205,7 +275,7 @@ start_server() {
 
   local pid
   pid="$(read_pid 2>/dev/null || true)"
-  if server_is_running "$pid"; then
+  if [[ "$(uname -s)" == "Darwin" && -f "$LAUNCHD_PLIST" ]] || server_is_running "$pid"; then
     stop_server
   else
     rm -f "$PID_FILE"
@@ -213,21 +283,31 @@ start_server() {
 
   local port
   port="$(server_port)"
-  log "启动服务器，端口：$port"
-  nohup node "$SERVER_ENTRY" >>"$LOG_FILE" 2>&1 </dev/null &
-  pid=$!
-  printf '%s\n' "$pid" >"$PID_FILE"
+  log "启动 Go 服务器，端口：$port"
+  if [[ "$(uname -s)" == "Darwin" ]]; then
+    write_launchd_service
+    launchctl load -w "$LAUNCHD_PLIST"
+    pid="$(launchd_pid 2>/dev/null || true)"
+  else
+    nohup "$SERVER_ENTRY" >>"$LOG_FILE" 2>&1 </dev/null &
+    pid=$!
+  fi
+  [[ -n "$pid" ]] && printf '%s\n' "$pid" >"$PID_FILE"
 
   local attempt
   for attempt in {1..30}; do
+    if [[ "$(uname -s)" == "Darwin" ]]; then
+      refresh_launchd_pid
+      pid="$(read_pid 2>/dev/null || true)"
+    fi
     if health_check "$port"; then
       log "部署完成：http://127.0.0.1:${port}"
-      log "PID：$pid；日志：$LOG_FILE"
+      log "PID：${pid}；日志：$LOG_FILE"
       log "其他电脑请在客户端填写 http://<本机IP>:${port}；公网使用 HTTPS 反向代理"
       return
     fi
-    if ! server_is_running "$pid"; then
-      rm -f "$PID_FILE"
+    if [[ -n "$pid" ]] && ! server_is_running "$pid"; then
+      stop_server
       tail -n 40 "$LOG_FILE" >&2 || true
       fail "服务器启动失败，请检查上方日志和 .env"
     fi
@@ -240,6 +320,7 @@ start_server() {
 }
 
 show_status() {
+  refresh_launchd_pid
   local pid
   pid="$(read_pid 2>/dev/null || true)"
   if ! server_is_running "$pid"; then
@@ -251,22 +332,21 @@ show_status() {
   local port
   port="$(server_port)"
   if health_check "$port"; then
-    log "服务器运行正常：http://127.0.0.1:${port}（PID $pid）"
+    log "服务器运行正常：http://127.0.0.1:${port}（PID ${pid}）"
   else
-    log "进程仍在运行，但健康检查失败（PID $pid）"
+    log "进程仍在运行，但健康检查失败（PID ${pid}）"
     return 1
   fi
 }
 
 install() {
-  install_node
-  install_pnpm
+  install_go
   prepare_env
   build_server
   cat <<EOF
 
 [ShadowEdge] 安装完成。
-[ShadowEdge] 下一步：编辑 $ENV_FILE，填写真实的 DATABASE_URL。
+[ShadowEdge] 下一步：编辑 ${ENV_FILE}，填写真实的 DATABASE_URL。
 [ShadowEdge] 如需邮箱验证或找回密码，同时填写 SMTP_URL 和 MAIL_FROM。
 [ShadowEdge] 然后运行 ./.start.sh 部署并启动。
 EOF

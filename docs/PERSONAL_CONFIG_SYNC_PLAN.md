@@ -109,7 +109,7 @@ Electron 主进程
   └─ Keyring + Workspace Key：解封本地密文、重新加密同步载荷
              │ TLS + 认证会话
              ▼
-Fastify Sync API
+Go Sync API
   ├─ 版本与 changeSeq 仲裁
   ├─ 幂等、配额和乐观锁
   └─ 密文对象与 tombstone 存储
