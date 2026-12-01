@@ -176,7 +176,10 @@ describe('账号凭据加密仓储', () => {
     });
     expect(updated.totp).toEqual({ selector: '#code', digits: 8, period: 30 });
     expect(accounts.reveal(saved.id).totpSecret).toBe(secret);
-    const disabled = accounts.upsert({ ...updated, disableTotp: true });
+    const replacement = 'JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP';
+    const replaced = accounts.upsert({ ...updated, totpSecret: replacement });
+    expect(accounts.reveal(saved.id).totpSecret).toBe(replacement);
+    const disabled = accounts.upsert({ ...replaced, disableTotp: true });
     expect(disabled.totp).toBeUndefined();
     expect(accounts.reveal(saved.id).totpSecret).toBeUndefined();
     expect(() => accounts.upsert({

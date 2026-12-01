@@ -51,7 +51,12 @@ export const useStore = create<AppState>((set) => ({
   toast: (level, message) => {
     toastSeq += 1;
     const id = toastSeq;
-    set((state) => ({ toasts: [...state.toasts, { id, level, message }] }));
+    set((state) => ({
+      toasts: [
+        ...state.toasts.filter((toast) => toast.message !== message || toast.level !== level),
+        { id, level, message },
+      ].slice(-3),
+    }));
     setTimeout(() => {
       useStore.getState().dismissToast(id);
     }, 5000);
