@@ -1,0 +1,83 @@
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import type { BrowserProfile } from '@shadowedge/core';
+import { EnvelopeCrypto } from '@shadowedge/crypto';
+import { generateFingerprint } from '@shadowedge/fingerprint';
+import { AccountRepository } from '../src/main/services/account-repository.js';
+import { ConfigurationTransfer } from '../src/main/services/configuration-transfer.js';
+import { openDatabase, type ShadowEdgeDb } from '../src/main/services/db.js';
+import { GroupRepository } from '../src/main/services/group-repository.js';
+import { ProfileRepository } from '../src/main/services/profile-repository.js';
+import { ProxyRepository } from '../src/main/services/proxy-repository.js';
+import { RpaRepository } from '../src/main/services/rpa-repository.js';
+
+const KEK = '66'.repeat(32);
+const PASSWORD = 'sync-password-secret';
+const TOTP_SECRET = 'GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ';
+
+function makeProfile(): BrowserProfile {
+  const now = new Date().toISOString();
+  return {
+    id: 'sync-totp-profile', orgId: 'local', name: 'sync-totp-profile', tags: [],
+    kernel: 'chromium-patched', fingerprint: generateFingerprint({ seed: 'sync-totp-profile' }),
+    ownerId: 'local', sharedWith: [],
+    storage: { userDataDir: 'profiles/sync-totp', remoteRevision: 0, syncMode: 'local-only' },
+    startupUrls: [], status: 'idle', createdAt: now, updatedAt: now,
+  };
+}
+
+describe('个人配置资源的账号二步验证往返', () => {
+  let dir: string;
+  let source: ShadowEdgeDb;
+  let target: ShadowEdgeDb | undefined;
+
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'shadowedge-configuration-transfer-'));
+    source = openDatabase(':memory:');
+  });
+
+  afterEach(() => {
+    source.close();
+    target?.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('配置恢复后保留 TOTP 设置和可用密钥，数据库仍只保存密文', () => {
+    const crypto = new EnvelopeCrypto(KEK);
+    const profiles = new ProfileRepository(source);
+    const accounts = new AccountRepository(source, crypto);
+    profiles.save(makeProfile());
+    accounts.upsert({
+      profileId: 'sync-totp-profile', label: 'Shop', origin: 'https://example.com', username: 'alice',
+      usernameSelector: '#email', passwordSelector: '#password', password: PASSWORD,
+      totp: { selector: '#otp', digits: 8, period: 30 }, totpSecret: TOTP_SECRET,
+    });
+    const transfer = new ConfigurationTransfer({
+      db: source, profileRepo: profiles, proxyRepo: new ProxyRepository(source, crypto), accountRepo: accounts,
+      groupRepo: new GroupRepository(source), rpaRepo: new RpaRepository(source, crypto),
+      profilesDir: join(dir, 'source-profiles'), localWorkspaceId: 'source-workspace',
+    });
+    const resources = transfer.list();
+    expect(resources).toHaveLength(2);
+
+    target = openDatabase(':memory:');
+    const targetCrypto = new EnvelopeCrypto(KEK);
+    const targetAccounts = new AccountRepository(target, targetCrypto);
+    const restored = new ConfigurationTransfer({
+      db: target, profileRepo: new ProfileRepository(target), proxyRepo: new ProxyRepository(target, targetCrypto),
+      accountRepo: targetAccounts, groupRepo: new GroupRepository(target), rpaRepo: new RpaRepository(target, targetCrypto),
+      profilesDir: join(dir, 'target-profiles'), localWorkspaceId: 'target-workspace',
+    });
+    restored.replaceAll(resources);
+
+    const credentials = targetAccounts.list('sync-totp-profile');
+    expect(credentials).toHaveLength(1);
+    expect(credentials[0]!.totp).toEqual({ selector: '#otp', digits: 8, period: 30 });
+    expect(targetAccounts.reveal(credentials[0]!.id)).toMatchObject({ password: PASSWORD, totpSecret: TOTP_SECRET });
+    const raw = target.db.prepare('SELECT * FROM account_credentials').get();
+    expect(JSON.stringify(raw)).not.toContain(PASSWORD);
+    expect(JSON.stringify(raw)).not.toContain(TOTP_SECRET);
+  });
+});

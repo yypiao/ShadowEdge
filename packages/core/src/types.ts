@@ -758,6 +758,13 @@ export interface RpaRun {
 // 账号凭据（密码明文永远不进入跨进程返回契约）
 // ---------------------------------------------------------------------------
 
+export interface AccountTotpSettings {
+  /** 仅允许匹配当前 Origin 页面内的验证码输入框。 */
+  selector: string;
+  digits: 6 | 8;
+  period: 30;
+}
+
 export interface AccountCredential {
   id: Uuid;
   profileId: Uuid;
@@ -768,6 +775,8 @@ export interface AccountCredential {
   usernameSelector: string;
   passwordSelector: string;
   submitSelector?: string;
+  /** 只暴露配置状态与目标选择器，密钥和实时验证码不进入渲染契约。 */
+  totp?: AccountTotpSettings;
   createdAt: IsoDateTime;
   updatedAt: IsoDateTime;
 }
@@ -776,6 +785,10 @@ export type AccountCredentialInput = Omit<AccountCredential, 'id' | 'createdAt' 
   id?: Uuid;
   /** 新建必填；更新省略时保留原密文。 */
   password?: string;
+  /** 配置或替换 TOTP 时提供；省略时保留原密钥。 */
+  totpSecret?: string;
+  /** 只有显式禁用才清除已保存的二步验证配置与密文。 */
+  disableTotp?: boolean;
 };
 
 export interface AccountAutofillResult {
@@ -783,6 +796,7 @@ export interface AccountAutofillResult {
   profileId: Uuid;
   origin: string;
   submitted: boolean;
+  secondFactorFilled: boolean;
 }
 
 // ---------------------------------------------------------------------------

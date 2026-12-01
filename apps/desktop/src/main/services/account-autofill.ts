@@ -3,6 +3,7 @@ import type { AccountAutofillResult, Uuid } from '@shadowedge/core';
 import type { BrowserContext, Page } from 'patchright';
 import type { BrowserKernel } from '@shadowedge/kernel';
 import type { AccountRepository } from './account-repository.js';
+import { generateTotp } from './totp.js';
 
 interface AccountAutofillDeps {
   accountRepo: AccountRepository;
@@ -13,7 +14,7 @@ export async function autofillAccount(
   deps: AccountAutofillDeps,
   input: { id: Uuid; submit?: boolean },
 ): Promise<AccountAutofillResult> {
-  const { credential, password } = deps.accountRepo.reveal(input.id);
+  const { credential, password, totpSecret } = deps.accountRepo.reveal(input.id);
   const context = deps.kernel.getAutomationContext(credential.profileId);
   const page = findOriginPage(context, credential.origin);
   assertOrigin(page, credential.origin);
@@ -30,11 +31,23 @@ export async function autofillAccount(
   if (input.submit && !credential.submitSelector) {
     throw new ShadowEdgeError('E_ACCOUNT_SELECTOR_UNSAFE', '该凭据未配置提交按钮选择器');
   }
+  if (credential.totp) {
+    const tagName = await page.locator(credential.totp.selector).evaluate((element) => element.tagName);
+    if (tagName !== 'INPUT') {
+      throw new ShadowEdgeError('E_ACCOUNT_SELECTOR_UNSAFE', '二步验证码选择器必须指向输入框');
+    }
+  }
 
   await page.locator(credential.usernameSelector).fill(credential.username);
   assertOrigin(page, credential.origin);
   await passwordField.fill(password);
   assertOrigin(page, credential.origin);
+  const secondFactorFilled = Boolean(credential.totp && totpSecret);
+  if (credential.totp && totpSecret) {
+    const code = generateTotp(totpSecret, Date.now(), credential.totp);
+    await page.locator(credential.totp.selector).fill(code);
+    assertOrigin(page, credential.origin);
+  }
 
   const submitted = input.submit === true;
   if (submitted) await page.locator(credential.submitSelector!).click();
@@ -43,6 +56,7 @@ export async function autofillAccount(
     profileId: credential.profileId,
     origin: credential.origin,
     submitted,
+    secondFactorFilled,
   };
 }
 

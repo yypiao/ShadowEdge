@@ -2,6 +2,7 @@ import { ShadowEdgeError } from '@shadowedge/core';
 import type { AccountCredential, AccountCredentialInput, Uuid } from '@shadowedge/core';
 import type { EnvelopeCrypto } from '@shadowedge/crypto';
 import { allRows, getRow, type ShadowEdgeDb } from './db.js';
+import { normalizeTotpSecret } from './totp.js';
 
 interface AccountRow {
   id: string;
@@ -15,6 +16,12 @@ interface AccountRow {
   secret_ciphertext: string;
   secret_wrapped_key: string;
   secret_iv: string;
+  totp_selector: string | null;
+  totp_digits: number | null;
+  totp_period: number | null;
+  totp_ciphertext: string | null;
+  totp_wrapped_key: string | null;
+  totp_iv: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -29,6 +36,11 @@ function rowToAccount(row: AccountRow): AccountCredential {
     usernameSelector: row.username_selector,
     passwordSelector: row.password_selector,
     submitSelector: row.submit_selector ?? undefined,
+    totp: row.totp_selector && row.totp_ciphertext ? {
+      selector: row.totp_selector,
+      digits: row.totp_digits === 8 ? 8 : 6,
+      period: 30,
+    } : undefined,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -88,6 +100,19 @@ export class AccountRepository {
     if (!input.usernameSelector || !input.passwordSelector) {
       throw new ShadowEdgeError('E_ACCOUNT_SELECTOR_UNSAFE', '用户名和密码选择器不能为空');
     }
+    if (input.disableTotp && input.totpSecret) {
+      throw new ShadowEdgeError('E_ACCOUNT_TOTP_INVALID', '禁用二步验证时不能同时提供新密钥');
+    }
+    const totpEnabled = !input.disableTotp && (input.totp !== undefined || Boolean(existing?.totp_ciphertext));
+    const totpSettings = input.totp ?? (existing?.totp_selector ? {
+      selector: existing.totp_selector,
+      digits: existing.totp_digits === 8 ? 8 as const : 6 as const,
+      period: 30 as const,
+    } : undefined);
+    if (totpEnabled && (!totpSettings || !totpSettings.selector.trim() || totpSettings.selector.length > 512 ||
+      ![6, 8].includes(totpSettings.digits) || totpSettings.period !== 30)) {
+      throw new ShadowEdgeError('E_ACCOUNT_SELECTOR_UNSAFE', '二步验证码选择器无效，或验证码位数/周期不受支持');
+    }
     const now = new Date().toISOString();
     const id = input.id ?? crypto.randomUUID();
     const sealed = input.password
@@ -97,18 +122,33 @@ export class AccountRepository {
           wrappedKey: existing!.secret_wrapped_key,
           iv: existing!.secret_iv,
         };
+    const totpSealed = !totpEnabled ? null : input.totpSecret
+      ? this.crypto.seal(normalizeTotpSecret(input.totpSecret), 'account-totp-secret')
+      : existing?.totp_ciphertext ? {
+          ciphertext: existing.totp_ciphertext,
+          wrappedKey: existing.totp_wrapped_key!,
+          iv: existing.totp_iv!,
+        }
+      : (() => {
+          throw new ShadowEdgeError('E_ACCOUNT_TOTP_SECRET_REQUIRED', '配置二步验证必须提供密钥');
+        })();
     this.handle.db
       .prepare(
         `INSERT INTO account_credentials (
         id, profile_id, label, origin, username, username_selector, password_selector,
-        submit_selector, secret_ciphertext, secret_wrapped_key, secret_iv, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        submit_selector, secret_ciphertext, secret_wrapped_key, secret_iv,
+        totp_selector, totp_digits, totp_period, totp_ciphertext, totp_wrapped_key, totp_iv,
+        created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(id) DO UPDATE SET
         profile_id=excluded.profile_id, label=excluded.label, origin=excluded.origin,
         username=excluded.username, username_selector=excluded.username_selector,
         password_selector=excluded.password_selector, submit_selector=excluded.submit_selector,
         secret_ciphertext=excluded.secret_ciphertext, secret_wrapped_key=excluded.secret_wrapped_key,
-        secret_iv=excluded.secret_iv, updated_at=excluded.updated_at`,
+        secret_iv=excluded.secret_iv, totp_selector=excluded.totp_selector,
+        totp_digits=excluded.totp_digits, totp_period=excluded.totp_period,
+        totp_ciphertext=excluded.totp_ciphertext, totp_wrapped_key=excluded.totp_wrapped_key,
+        totp_iv=excluded.totp_iv, updated_at=excluded.updated_at`,
       )
       .run(
         id,
@@ -122,23 +162,36 @@ export class AccountRepository {
         sealed.ciphertext,
         sealed.wrappedKey,
         sealed.iv,
+        totpEnabled ? totpSettings!.selector.trim() : null,
+        totpEnabled ? totpSettings!.digits : null,
+        totpEnabled ? 30 : null,
+        totpSealed?.ciphertext ?? null,
+        totpSealed?.wrappedKey ?? null,
+        totpSealed?.iv ?? null,
         existing?.created_at ?? now,
         now,
       );
     return this.get(id)!;
   }
 
-  reveal(id: Uuid): { credential: AccountCredential; password: string } {
+  reveal(id: Uuid): { credential: AccountCredential; password: string; totpSecret?: string } {
     const row = this.getSecretRow(id);
     if (!row) throw new ShadowEdgeError('E_ACCOUNT_NOT_FOUND', `账号凭据 ${id} 不存在`);
+    const credential = rowToAccount(row);
     return {
-      credential: rowToAccount(row),
+      credential,
       password: this.crypto.unseal(
         row.secret_ciphertext,
         row.secret_wrapped_key,
         row.secret_iv,
         'account-secret',
       ),
+      totpSecret: credential.totp && row.totp_ciphertext ? this.crypto.unseal(
+        row.totp_ciphertext,
+        row.totp_wrapped_key!,
+        row.totp_iv!,
+        'account-totp-secret',
+      ) : undefined,
     };
   }
 

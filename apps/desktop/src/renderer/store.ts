@@ -62,7 +62,8 @@ export const useStore = create<AppState>((set) => ({
 
 export function errorMessage(error: unknown): string {
   const message = error instanceof Error ? error.message : String(error);
-  return message.replace(/^Error invoking remote method '[^']+': (Error: )?/, '');
+  return message.replace(/^Error invoking remote method '[^']+': (Error: )?/, '')
+    .replace(/^ShadowEdgeError:\s*/, '');
 }
 
 /** 统一把 IPC 错误转成 toast，避免每个页面各写一套 try/catch 样板。 */

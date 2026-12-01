@@ -372,6 +372,18 @@ const MIGRATIONS: Migration[] = [
       ALTER TABLE profiles ADD COLUMN deleted_at TEXT;
       CREATE INDEX idx_profiles_deleted_at ON profiles(deleted_at);
     `,
+  },
+  {
+    id: 20,
+    name: 'account_totp_secrets',
+    sql: `
+      ALTER TABLE account_credentials ADD COLUMN totp_selector TEXT;
+      ALTER TABLE account_credentials ADD COLUMN totp_digits INTEGER;
+      ALTER TABLE account_credentials ADD COLUMN totp_period INTEGER;
+      ALTER TABLE account_credentials ADD COLUMN totp_ciphertext TEXT;
+      ALTER TABLE account_credentials ADD COLUMN totp_wrapped_key TEXT;
+      ALTER TABLE account_credentials ADD COLUMN totp_iv TEXT;
+    `,
   }
 ];
 

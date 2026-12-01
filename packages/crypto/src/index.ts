@@ -5,7 +5,7 @@ import {
 
 /** 密钥用途标签，防止同一密钥被用于不同目的。 */
 export type KeyPurpose =
-  'profile-cookie' | 'profile-backup' | 'proxy-secret' | 'account-secret' | 'sync-payload' | 'auth-token' |
+  'profile-cookie' | 'profile-backup' | 'proxy-secret' | 'account-secret' | 'account-totp-secret' | 'sync-payload' | 'auth-token' |
   'rpa-schedule-input' | 'sync-workspace-key';
 
 /** 信封加密：用一个 KEK（密钥加密密钥）加密若干 DEK（数据加密密钥）。 */

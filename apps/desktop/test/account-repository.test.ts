@@ -21,6 +21,7 @@ function makeProfile(): BrowserProfile {
     id: 'account-profile',
     orgId: 'local',
     name: 'account-profile',
+    tags: [],
     kernel: 'chromium-patched',
     fingerprint: generateFingerprint({ seed: 'account-profile' }),
     ownerId: 'local',
@@ -153,5 +154,35 @@ describe('账号凭据加密仓储', () => {
     }
     expect(normalizeAccountOrigin('http://127.0.0.1:8080')).toBe('http://127.0.0.1:8080');
     expect(normalizeAccountOrigin('https://example.com/')).toBe('https://example.com');
+  });
+
+  it('TOTP 密钥独立加密，更新保留密钥且仅显式禁用才清除', () => {
+    const secret = 'GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ';
+    const accounts = new AccountRepository(handle!, new EnvelopeCrypto(KEK));
+    const saved = accounts.upsert({
+      profileId: 'account-profile', label: 'Shop TOTP', origin: 'https://example.com', username: 'alice',
+      usernameSelector: '#email', passwordSelector: '#password', password: PASSWORD,
+      totp: { selector: '#otp', digits: 6, period: 30 },
+      totpSecret: `otpauth://totp/Shop:alice?secret=${secret.toLowerCase()}`,
+    });
+    expect(saved.totp).toEqual({ selector: '#otp', digits: 6, period: 30 });
+    expect(saved).not.toHaveProperty('totpSecret');
+    expect(accounts.reveal(saved.id).totpSecret).toBe(secret);
+    expect(JSON.stringify(handle!.db.prepare('SELECT * FROM account_credentials WHERE id = ?').get(saved.id)))
+      .not.toContain(secret);
+
+    const updated = accounts.upsert({
+      ...saved, label: 'Shop TOTP updated', totp: { selector: '#code', digits: 8, period: 30 },
+    });
+    expect(updated.totp).toEqual({ selector: '#code', digits: 8, period: 30 });
+    expect(accounts.reveal(saved.id).totpSecret).toBe(secret);
+    const disabled = accounts.upsert({ ...updated, disableTotp: true });
+    expect(disabled.totp).toBeUndefined();
+    expect(accounts.reveal(saved.id).totpSecret).toBeUndefined();
+    expect(() => accounts.upsert({
+      profileId: 'account-profile', label: 'Missing secret', origin: 'https://example.com', username: 'alice',
+      usernameSelector: '#email', passwordSelector: '#password', password: PASSWORD,
+      totp: { selector: '#otp', digits: 6, period: 30 },
+    })).toThrowError(expect.objectContaining({ code: 'E_ACCOUNT_TOTP_SECRET_REQUIRED' }));
   });
 });

@@ -27,6 +27,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
   outline-offset: 2px;
 }
 input, select, textarea { color: var(--ink); }
+input::placeholder, textarea::placeholder { color: #a1a8b8; opacity: 1; }
 ::selection { background: #dfe3ff; }
 ::-webkit-scrollbar { width: 8px; height: 8px; }
 ::-webkit-scrollbar-thumb { background: #ced2df; border: 2px solid transparent; border-radius: 8px; background-clip: padding-box; }
@@ -237,6 +238,16 @@ input[type="checkbox"] { width: 14px; height: 14px; margin: 0; border-radius: 4p
 .credential-info small { overflow: hidden; color: #9aa1b0; font-size: 9px; text-overflow: ellipsis; white-space: nowrap; }
 .credential-actions { display: flex; grid-column: 1 / -1; align-items: center; gap: 7px; padding-top: 10px; border-top: 1px solid #eceef3; }
 .credential-actions .icon-button { margin-left: auto; }
+.credential-info .credential-totp { display: inline-flex; align-items: center; gap: 4px; width: fit-content; margin-top: 3px; color: #929aaa; font-size: 9px; }
+.credential-info .credential-totp.configured { color: #398065; }
+.totp-toggle { display: flex; align-items: flex-start; gap: 9px; margin-top: 16px; padding: 12px; border: 1px solid #e3e6ef; border-radius: 8px; background: #fafbfc; cursor: pointer; }
+.totp-toggle input { margin-top: 2px; }
+.totp-toggle span { display: flex; flex-direction: column; gap: 4px; }
+.totp-toggle strong { color: #454e61; font-size: 12px; }
+.totp-toggle small { color: #8992a3; font-size: 10px; }
+.totp-settings { margin-top: 10px; padding: 13px; border-left: 2px solid #a9b2ef; background: #f8f9fd; }
+.totp-hint { display: flex; align-items: flex-start; gap: 6px; margin: 11px 0 0; color: #7b8496; font-size: 10px; line-height: 1.6; }
+.totp-hint svg { flex: 0 0 auto; margin-top: 1px; }
 
 /* Proxy resources */
 .import-card { margin-bottom: 23px; padding: 18px 20px; }

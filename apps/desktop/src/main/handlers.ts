@@ -1226,6 +1226,7 @@ export function createHandlers(deps: HandlerDeps): Handlers {
         profileId: result.profileId,
         origin: result.origin,
         submitted: result.submitted,
+        secondFactorFilled: result.secondFactorFilled,
       });
       return result;
     },
