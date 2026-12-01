@@ -3,7 +3,7 @@ import { ShadowEdgeError } from '@shadowedge/core';
 import type {
   ConfigurationBinding, ConfigurationResourcePayload, LocalConfigurationBindingView,
   PersonalSyncStatus, SyncNowResult, SyncObject, SyncObjectInput,
-  SyncRecoveryKeyResult, SyncRestoreInput, SyncRestoreResult, SyncResourceType, Uuid,
+  SyncDeviceState, SyncRecoveryKeyResult, SyncRestoreInput, SyncRestoreResult, SyncResourceType, Uuid,
 } from '@shadowedge/core';
 import { hashSyncManifest, sealSyncObject, unsealSyncObject } from '@shadowedge/sync';
 import type { AuthClient } from './auth-client.js';
@@ -12,7 +12,6 @@ import { configurationContentHash } from './configuration-transfer.js';
 import type { WorkspaceKeys } from './workspace-keys.js';
 import { allRows, getRow, type ShadowEdgeDb } from './db.js';
 
-interface DeviceState { keyStatus: 'ready' | 'recovery-required' | 'not-initialized'; latestChangeSeq: number; recoveryWrappedKey?: string }
 interface ResourceState {
   resource_type: SyncResourceType; resource_id: string; revision: number; content_hash: string;
   locator: string | null; deleted: number; updated_at: string;
@@ -31,6 +30,8 @@ const META_STAGING = 'personal_sync_staging';
 const META_CHANGE_SEQ = 'personal_sync_change_seq';
 const META_LAST_SYNC = 'personal_sync_last_sync';
 const META_LAST_ERROR = 'personal_sync_last_error';
+const META_KEY_MODE = 'personal_sync_key_mode';
+const META_KEY_STATUS = 'personal_sync_key_status';
 const resourceKey = (type: SyncResourceType, id: string): string => `${type}:${id}`;
 
 export class PersonalSyncService {
@@ -55,7 +56,8 @@ export class PersonalSyncService {
       localWorkspaceId: this.deps.localWorkspaceId,
       connection: this.conflictKeys().size > 0 ? 'conflict' : this.meta(META_LAST_ERROR) ? 'offline' : binding && workspaceId ? 'ready' : 'local-only',
       binding, bindingView: this.getBindingView(),
-      keyStatus: !binding ? 'not-initialized' : workspaceId && this.deps.keys.hasWorkspaceKey(workspaceId) ? 'ready' : 'recovery-required',
+      keyStatus: workspaceId && this.deps.keys.hasWorkspaceKey(workspaceId) ? 'ready' : this.cachedKeyStatus() ?? (!binding ? 'not-initialized' : 'recovery-required'),
+      keyMode: this.cachedKeyMode(),
       latestChangeSeq: this.changeSeq(), pendingResources: this.pendingResources().length,
       conflictCount: this.conflictKeys().size,
       recoveryKeyAvailable: workspaceId ? this.hasRecoveryKey(workspaceId) : false,
@@ -64,19 +66,22 @@ export class PersonalSyncService {
   }
 
   async bindCurrentWorkspace(): Promise<LocalConfigurationBindingView> {
-    return this.exclusive(() => this.bindExclusive());
+    await this.exclusive(() => this.bindExclusive());
+    return this.getBindingView();
   }
 
-  private async bindExclusive(): Promise<LocalConfigurationBindingView> {
+  private async bindExclusive(): Promise<SyncNowResult> {
       const session = this.requireSession();
       const existing = this.binding();
       if (existing?.status === 'bound' && !existing.unboundAt) {
-        await this.syncNowExclusive();
-        return this.getBindingView();
+        return this.syncNowExclusive();
       }
       const state = await this.ensureDeviceKey(session.workspace.id, true);
       const resources = this.deps.transfer.list();
       const previousStaging = this.staging();
+      if (state.latestChangeSeq > 0 && !previousStaging) {
+        return this.joinAccountWorkspace(state.latestChangeSeq);
+      }
       const resumableIdempotencyKey = previousStaging ? this.meta(META_IDEMPOTENCY) : undefined;
       const staging = previousStaging ?? this.createStaging(resources, session.workspace.id);
       const objects = staging.objects;
@@ -87,9 +92,6 @@ export class PersonalSyncService {
           this.setMeta(META_IDEMPOTENCY, idempotencyKey);
           this.setMeta(META_STAGING, JSON.stringify(staging));
         });
-      }
-      if (state.latestChangeSeq > 0 && !resumableIdempotencyKey) {
-        throw new ShadowEdgeError('E_SYNC_CONFLICT', '云端已有配置。为防止覆盖，请使用“从云端恢复”而不是首次绑定');
       }
       const binding = await this.deps.auth.authorized<ConfigurationBinding>('/v1/personal-sync/bindings', {
         method: 'POST', body: {
@@ -115,7 +117,39 @@ export class PersonalSyncService {
         this.markSuccess();
       });
       this.deps.onChanged?.();
-      return this.getBindingView();
+      return {
+        connection: 'ready', pushed: resources.length, pulled: 0, conflicts: 0,
+        latestChangeSeq: committed.latestChangeSeq, syncedAt: new Date().toISOString(),
+      };
+  }
+
+  /** 首次登录已有账号时按资源合并；同一资源的双向修改才进入冲突队列。 */
+  private async joinAccountWorkspace(latestChangeSeq: number): Promise<SyncNowResult> {
+    const session = this.requireSession();
+    const pulledObjects = await this.pullAll(0);
+    const latest = [...this.latestObjects(pulledObjects).values()];
+    const pulled = await this.pullChanges(0, false, pulledObjects);
+    const idempotencyKey = this.meta(META_IDEMPOTENCY) ?? randomUUID();
+    const manifestHash = hashSyncManifest(latest);
+    this.setMeta(META_IDEMPOTENCY, idempotencyKey);
+    const binding = await this.deps.auth.authorized<ConfigurationBinding>('/v1/personal-sync/bindings', {
+      method: 'POST', body: {
+        localWorkspaceId: this.deps.localWorkspaceId, deviceId: session.deviceId, idempotencyKey,
+        configSchemaVersion: 1, manifestHash, resourceCounts: this.deps.transfer.counts(),
+      },
+    });
+    const confirmed = await this.deps.auth.authorized<ConfigurationBinding>(
+      `/v1/personal-sync/bindings/${binding.id}/confirm`, { method: 'POST', body: { manifestHash } },
+    );
+    this.saveBinding(confirmed);
+    const pushed = await this.pushChanges();
+    this.markSuccess();
+    this.deps.onChanged?.();
+    return {
+      connection: this.conflictKeys().size > 0 ? 'conflict' : 'ready', pushed, pulled,
+      conflicts: this.conflictKeys().size, latestChangeSeq: Math.max(latestChangeSeq, this.changeSeq()),
+      syncedAt: new Date().toISOString(),
+    };
   }
 
   async unbindCurrentWorkspace(bindingId: Uuid): Promise<LocalConfigurationBindingView> {
@@ -135,12 +169,15 @@ export class PersonalSyncService {
 
   async syncNow(): Promise<SyncNowResult> { return this.exclusive(() => this.syncNowExclusive()) }
 
+  async syncAfterLogin(): Promise<SyncNowResult> {
+    try { return await this.syncNow(); }
+    catch (error) { this.markError(error); throw error; }
+  }
+
   private async syncNowExclusive(): Promise<SyncNowResult> {
     const session = this.requireSession();
     if (!this.binding()) {
-      const resources = this.deps.transfer.list();
-      await this.bindExclusive();
-      return { connection: 'ready', pushed: resources.length, pulled: 0, conflicts: 0, latestChangeSeq: this.changeSeq(), syncedAt: new Date().toISOString() };
+      return this.bindExclusive();
     }
     try {
       await this.ensureDeviceKey(session.workspace.id, false);
@@ -205,30 +242,44 @@ export class PersonalSyncService {
     });
   }
 
-  private async ensureDeviceKey(workspaceId: Uuid, allowInitialize: boolean, recoveryKey?: string): Promise<DeviceState> {
-    let state = await this.deps.auth.authorized<DeviceState>('/v1/personal-sync/state');
+  private async ensureDeviceKey(workspaceId: Uuid, allowInitialize: boolean, recoveryKey?: string): Promise<SyncDeviceState> {
+    let state = await this.deps.auth.authorized<SyncDeviceState>('/v1/personal-sync/state');
+    this.cacheDeviceState(state);
+    if (state.keyMode === 'account') {
+      if (state.keyStatus === 'ready' && this.deps.keys.hasWorkspaceKey(workspaceId)) return state;
+      state = await this.deps.auth.authorized<SyncDeviceState>('/v1/personal-sync/devices/current', {
+        method: 'PUT', body: { publicKey: this.deps.keys.registrationForExisting(workspaceId).publicKey },
+      });
+      this.cacheDeviceState(state);
+      if (!state.wrappedWorkspaceKey) throw new ShadowEdgeError('E_SYNC_KEY_REQUIRED', '账号服务未返回当前设备的同步授权');
+      this.deps.keys.acceptDeviceWrappedKey(workspaceId, state.wrappedWorkspaceKey);
+      return state;
+    }
     if (state.keyStatus === 'not-initialized') {
       if (!allowInitialize && state.latestChangeSeq > 0) throw new ShadowEdgeError('E_SYNC_KEY_REQUIRED', '请使用恢复密钥授权当前设备');
-      state = await this.deps.auth.authorized<DeviceState>('/v1/personal-sync/devices/current', {
+      state = await this.deps.auth.authorized<SyncDeviceState>('/v1/personal-sync/devices/current', {
         method: 'PUT', body: this.deps.keys.initialize(workspaceId),
       });
+      this.cacheDeviceState(state);
     }
     if (state.keyStatus === 'recovery-required') {
       if (this.deps.keys.hasWorkspaceKey(workspaceId)) {
-        state = await this.deps.auth.authorized<DeviceState>('/v1/personal-sync/devices/current', {
+        state = await this.deps.auth.authorized<SyncDeviceState>('/v1/personal-sync/devices/current', {
           method: 'PUT', body: this.deps.keys.registrationForExisting(workspaceId),
         });
+        this.cacheDeviceState(state);
       } else {
         if (!state.recoveryWrappedKey) throw new ShadowEdgeError('E_SYNC_KEY_REQUIRED', '云端恢复密钥数据不存在');
         const registration = this.deps.keys.authorizeWithRecovery(workspaceId, state.recoveryWrappedKey, recoveryKey);
-        state = await this.deps.auth.authorized<DeviceState>('/v1/personal-sync/devices/current', { method: 'PUT', body: registration });
+        state = await this.deps.auth.authorized<SyncDeviceState>('/v1/personal-sync/devices/current', { method: 'PUT', body: registration });
+        this.cacheDeviceState(state);
       }
     }
     return state;
   }
 
-  private async pullChanges(after: number, restoring: boolean): Promise<number> {
-    const objects = await this.pullAll(after);
+  private async pullChanges(after: number, restoring: boolean, loadedObjects?: SyncObject[]): Promise<number> {
+    const objects = loadedObjects ?? await this.pullAll(after);
     if (objects.length === 0) return 0;
     const latest = this.latestObjects(objects);
     const current = new Map(this.deps.transfer.list().map((resource) => [resourceKey(resource.resourceType, resource.resourceId), resource]));
@@ -450,6 +501,19 @@ export class PersonalSyncService {
   }
   private markError(error: unknown): void { this.setMeta(META_LAST_ERROR, error instanceof Error ? error.message : String(error)) }
   private hasRecoveryKey(workspaceId: Uuid): boolean { try { this.deps.keys.recoveryKey(workspaceId); return true; } catch { return false; } }
+  private cacheDeviceState(state: SyncDeviceState): void {
+    // 旧服务端没有 keyMode 字段，只可能执行原 recovery 流程。
+    this.setMeta(META_KEY_MODE, state.keyMode ?? 'recovery');
+    this.setMeta(META_KEY_STATUS, state.keyStatus);
+  }
+  private cachedKeyMode(): PersonalSyncStatus['keyMode'] {
+    const value = this.meta(META_KEY_MODE);
+    return value === 'account' || value === 'recovery' ? value : undefined;
+  }
+  private cachedKeyStatus(): PersonalSyncStatus['keyStatus'] | undefined {
+    const value = this.meta(META_KEY_STATUS);
+    return value === 'ready' || value === 'recovery-required' || value === 'not-initialized' ? value : undefined;
+  }
   private exclusive<T>(operation: () => Promise<T>): Promise<T> {
     const result = this.operation.then(operation, operation);
     this.operation = result.catch(() => undefined);

@@ -37,8 +37,9 @@ export function App() {
   const { sidebar, setSidebar, profiles, proxies, setProfiles, setGroups, setProxies, setProxyHealth, setProxyRoute, toast } = useStore();
   const [initialLoad, setInitialLoad] = useState<InitialLoad>({ status: 'loading' });
 
-  const loadInitialData = useCallback(async () => {
-    setInitialLoad({ status: 'loading' });
+  const loadInitialData = useCallback(async (background = false) => {
+    // 后台同步只更新数据，不能卸载当前页面，否则弹窗、输入内容和滚动位置都会丢失。
+    if (!background) setInitialLoad({ status: 'loading' });
     try {
       // 全部成功后才进入列表，避免 IPC 故障被各页面的空数组初始值伪装成“没有数据”。
       const [profileList, groupList, proxyList] = await Promise.all([
@@ -51,6 +52,7 @@ export function App() {
       setProxies(proxyList);
       setInitialLoad({ status: 'ready' });
     } catch (error) {
+      if (background) return;
       setInitialLoad({ status: 'error', message: errorMessage(error) });
     }
   }, [setGroups, setProfiles, setProxies]);
@@ -68,7 +70,7 @@ export function App() {
       window.shadowedge.on['proxy:health'](setProxyHealth),
       window.shadowedge.on['proxy:routeChanged'](setProxyRoute),
       window.shadowedge.on['app:toast']((payload) => toast(payload.level, payload.message)),
-      window.shadowedge.on['configurationBinding:changed'](() => { void loadInitialData(); }),
+      window.shadowedge.on['configurationBinding:changed'](() => { void loadInitialData(true); }),
     ];
     return () => unsubscribers.forEach((unsubscribe) => unsubscribe());
   }, [loadInitialData, setProxyHealth, setProxyRoute, toast]);

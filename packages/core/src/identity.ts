@@ -112,7 +112,7 @@ export type ConfigurationBindingStatus = 'pending' | 'bound' | 'failed';
 export type LocalConfigurationBindingStatus = 'unbound' | ConfigurationBindingStatus;
 
 /**
- * 服务端只保存资源清单元数据，不保存名称、路径、URL、指纹或配置正文。
+ * 绑定记录只保存资源清单元数据；名称、路径、URL、指纹等正文保存在同步密文中。
  * localWorkspaceId 与 idempotencyKey 共同支持崩溃后的安全重试。
  */
 export interface ConfigurationBinding {

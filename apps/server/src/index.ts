@@ -10,6 +10,7 @@ import { config, validateProductionConfig } from './config.js';
 import { createDatabasePool, migrateDatabase } from './db.js';
 import { AuthService } from './services/auth-service.js';
 import { PersonalSyncService } from './services/sync-service.js';
+import { createWorkspaceKeyVault } from './services/workspace-key-vault.js';
 import { registerPersonalSyncRoutes } from './modules/personal-sync.js';
 import { createMailer, type Mailer } from './services/mailer.js';
 
@@ -26,7 +27,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
   const pool = options.pool ?? createDatabasePool();
   if (options.migrate !== false) await migrateDatabase(pool);
   const authService = new AuthService(pool, options.mailer ?? createMailer());
-  const syncService = new PersonalSyncService(pool);
+  const syncService = new PersonalSyncService(pool, createWorkspaceKeyVault(config.syncMasterKey, config.jwtSecret));
   const app = Fastify({ logger: false, trustProxy: process.env.TRUST_PROXY === 'true' });
 
   await app.register(jwt, { secret: config.jwtSecret });

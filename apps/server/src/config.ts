@@ -26,6 +26,7 @@ export const config = {
   corsOrigin: process.env.CORS_ORIGIN?.split(',').map((value) => value.trim()).filter(Boolean) ?? false,
   databaseUrl: process.env.DATABASE_URL ?? '',
   jwtSecret: process.env.JWT_SECRET ?? '',
+  syncMasterKey: process.env.SYNC_MASTER_KEY ?? '',
   smtpUrl: process.env.SMTP_URL ?? '',
   mailFrom: process.env.MAIL_FROM ?? 'ShadowEdge <no-reply@localhost>',
   requireEmailVerification: bool(process.env.AUTH_REQUIRE_EMAIL_VERIFICATION, false),
@@ -36,6 +37,9 @@ export const config = {
 export function validateProductionConfig(): void {
   if (!config.databaseUrl) throw new Error('DATABASE_URL 未配置');
   if (config.jwtSecret.length < 32) throw new Error('JWT_SECRET 至少需要 32 个字符');
+  if (config.syncMasterKey && !/^[a-fA-F0-9]{64}$/.test(config.syncMasterKey)) {
+    throw new Error('SYNC_MASTER_KEY 必须为 64 位十六进制字符串');
+  }
   if (config.requireEmailVerification && !config.smtpUrl) {
     throw new Error('启用邮箱验证时必须配置 SMTP_URL');
   }

@@ -3,17 +3,13 @@ import type { Pool, PoolConnection, ResultSetHeader, RowDataPacket } from 'mysql
 import { ShadowEdgeError } from '@shadowedge/core';
 import type {
   ConfigurationBinding, ConfigurationBindingCreateInput, ConfigurationResourceCounts,
-  SyncCipherEnvelope, SyncObject, SyncObjectInput, SyncResourceType,
+  SyncCipherEnvelope, SyncDeviceState, SyncKeyMode, SyncObject, SyncObjectInput, SyncResourceType,
 } from '@shadowedge/core';
 import { randomUUID } from 'node:crypto';
+import { generateWorkspaceKey, parseDevicePublicKey, wrapWorkspaceKeyForDevice } from '@shadowedge/crypto';
+import { WorkspaceKeyVault } from './workspace-key-vault.js';
 
 export interface AuthContext { userId: string; workspaceId: string; deviceId: string; sessionId: string }
-export interface SyncDeviceState {
-  keyStatus: 'ready' | 'recovery-required' | 'not-initialized';
-  latestChangeSeq: number;
-  recoveryWrappedKey?: string;
-  recoveryKeyHint?: string;
-}
 interface BindingRow extends RowDataPacket {
   id: string; user_id: string; workspace_id: string; local_workspace_id: string; device_id: string;
   idempotency_key: string; config_schema_version: number; manifest_hash: string;
@@ -23,6 +19,7 @@ interface BindingRow extends RowDataPacket {
 interface StateRow extends RowDataPacket {
   latest_change_seq: number; active_snapshot_id: string | null; recovery_wrapped_key: string | null;
   recovery_key_hint: string | null;
+  key_mode?: SyncKeyMode; managed_workspace_key?: string | null;
 }
 interface SnapshotRow extends RowDataPacket {
   id: string; status: 'uploading' | 'ready' | 'committed' | 'aborted' | 'expired';
@@ -86,7 +83,7 @@ const toObject = (row: ObjectRow): SyncObject => ({
 });
 
 export class PersonalSyncService {
-  constructor(private readonly pool: Pool) {}
+  constructor(private readonly pool: Pool, private readonly keyVault: WorkspaceKeyVault) {}
 
   async createBinding(auth: AuthContext, input: ConfigurationBindingCreateInput): Promise<ConfigurationBinding> {
     if (input.deviceId !== auth.deviceId) throw new ShadowEdgeError('E_PERMISSION_DENIED', '绑定设备与登录设备不一致');
@@ -153,7 +150,7 @@ export class PersonalSyncService {
 
   async deviceState(auth: AuthContext): Promise<SyncDeviceState> {
     const [states] = await this.pool.query<StateRow[]>(
-      'SELECT latest_change_seq,active_snapshot_id,recovery_wrapped_key,recovery_key_hint FROM sync_workspace_state WHERE workspace_id=? LIMIT 1',
+      'SELECT latest_change_seq,active_snapshot_id,recovery_wrapped_key,recovery_key_hint,key_mode,managed_workspace_key FROM sync_workspace_state WHERE workspace_id=? LIMIT 1',
       [auth.workspaceId],
     );
     const state = states[0];
@@ -162,9 +159,12 @@ export class PersonalSyncService {
       'SELECT wrapped_workspace_key FROM sync_devices WHERE workspace_id=? AND device_id=? LIMIT 1', [auth.workspaceId, auth.deviceId],
     );
     const wrapped = (devices[0] as { wrapped_workspace_key?: string | null } | undefined)?.wrapped_workspace_key;
+    const keyMode = state.key_mode ?? 'account';
     return {
-      keyStatus: wrapped ? 'ready' : state.recovery_wrapped_key ? 'recovery-required' : 'not-initialized',
+      keyStatus: wrapped ? 'ready' : keyMode === 'account' ? 'not-initialized' : state.recovery_wrapped_key ? 'recovery-required' : 'not-initialized',
+      keyMode,
       latestChangeSeq: Number(state.latest_change_seq),
+      wrappedWorkspaceKey: wrapped ?? undefined,
       recoveryWrappedKey: state.recovery_wrapped_key ?? undefined,
       recoveryKeyHint: state.recovery_key_hint ?? undefined,
     };
@@ -176,10 +176,47 @@ export class PersonalSyncService {
     await this.pool.execute<ResultSetHeader>('UPDATE devices SET public_key=?,last_seen_at=UTC_TIMESTAMP(3) WHERE id=? AND user_id=?', [input.publicKey, auth.deviceId, auth.userId]);
     await transaction(this.pool, async (connection) => {
       const [states] = await connection.query<StateRow[]>(
-        'SELECT latest_change_seq,active_snapshot_id,recovery_wrapped_key,recovery_key_hint FROM sync_workspace_state WHERE workspace_id=? FOR UPDATE', [auth.workspaceId],
+        'SELECT latest_change_seq,active_snapshot_id,recovery_wrapped_key,recovery_key_hint,key_mode,managed_workspace_key FROM sync_workspace_state WHERE workspace_id=? FOR UPDATE', [auth.workspaceId],
       );
       const state = states[0];
       if (!state) throw new ShadowEdgeError('E_SYNC_NOT_FOUND', '个人同步工作区不存在');
+      if ((state.key_mode ?? 'account') === 'account') {
+        // 老客户端首次同步会提交恢复密钥材料；空工作区可继续沿用旧模式，避免生成服务端无法解开的对象。
+        if (input.wrappedWorkspaceKey && input.recoveryWrappedKey) {
+          if (state.managed_workspace_key || Number(state.latest_change_seq) > 0) {
+            throw new ShadowEdgeError('E_SYNC_UNAVAILABLE', '请升级桌面客户端后再同步此账号工作区');
+          }
+          await connection.execute<ResultSetHeader>(
+            `UPDATE sync_workspace_state SET key_mode='recovery',recovery_wrapped_key=?,recovery_key_hint=?,updated_at=UTC_TIMESTAMP(3)
+             WHERE workspace_id=?`,
+            [input.recoveryWrappedKey, input.recoveryKeyHint ?? null, auth.workspaceId],
+          );
+          await connection.execute<ResultSetHeader>(
+            `INSERT INTO sync_devices (workspace_id,device_id,wrapped_workspace_key,key_version,authorized_at,updated_at)
+             VALUES (?,?,?,1,UTC_TIMESTAMP(3),UTC_TIMESTAMP(3))
+             ON DUPLICATE KEY UPDATE wrapped_workspace_key=VALUES(wrapped_workspace_key),authorized_at=UTC_TIMESTAMP(3),updated_at=UTC_TIMESTAMP(3)`,
+            [auth.workspaceId, auth.deviceId, input.wrappedWorkspaceKey],
+          );
+          return;
+        }
+        const workspaceKey = state.managed_workspace_key
+          ? this.keyVault.open(state.managed_workspace_key)
+          : generateWorkspaceKey();
+        if (!state.managed_workspace_key) {
+          await connection.execute<ResultSetHeader>(
+            'UPDATE sync_workspace_state SET managed_workspace_key=?,updated_at=UTC_TIMESTAMP(3) WHERE workspace_id=?',
+            [this.keyVault.seal(workspaceKey), auth.workspaceId],
+          );
+        }
+        const wrappedWorkspaceKey = wrapWorkspaceKeyForDevice(workspaceKey, parseDevicePublicKey(input.publicKey));
+        await connection.execute<ResultSetHeader>(
+          `INSERT INTO sync_devices (workspace_id,device_id,wrapped_workspace_key,key_version,authorized_at,updated_at)
+           VALUES (?,?,?,1,UTC_TIMESTAMP(3),UTC_TIMESTAMP(3))
+           ON DUPLICATE KEY UPDATE wrapped_workspace_key=VALUES(wrapped_workspace_key),authorized_at=UTC_TIMESTAMP(3),updated_at=UTC_TIMESTAMP(3)`,
+          [auth.workspaceId, auth.deviceId, wrappedWorkspaceKey],
+        );
+        return;
+      }
       if (!state.recovery_wrapped_key) {
         if (!input.wrappedWorkspaceKey || !input.recoveryWrappedKey) {
           throw new ShadowEdgeError('E_SYNC_KEY_REQUIRED', '首次同步必须初始化工作区密钥和恢复密钥');

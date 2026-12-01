@@ -17,7 +17,7 @@ export interface SyncCipherEnvelope {
   schemaVersion: number;
 }
 
-/** 服务端只能看到资源标识、版本与密文，正文始终由桌面主进程解封。 */
+/** 正文始终以信封密文存储；账号模式的密钥由服务端托管，recovery 模式才由用户独立持有。 */
 export interface SyncObject {
   workspaceId: Uuid;
   resourceType: SyncResourceType;
@@ -35,6 +35,17 @@ export interface SyncObjectInput extends SyncObject {
 
 export type SyncKeyStatus = 'ready' | 'recovery-required' | 'not-initialized';
 export type SyncConnectionStatus = 'local-only' | 'offline' | 'ready' | 'conflict' | 'error';
+export type SyncKeyMode = 'account' | 'recovery';
+
+/** 账号模式由服务端保管工作区密钥；recovery 仅兼容旧版端到端加密工作区。 */
+export interface SyncDeviceState {
+  keyStatus: SyncKeyStatus;
+  keyMode: SyncKeyMode;
+  latestChangeSeq: number;
+  wrappedWorkspaceKey?: string;
+  recoveryWrappedKey?: string;
+  recoveryKeyHint?: string;
+}
 
 export interface PersonalSyncStatus {
   localWorkspaceId: Uuid;
@@ -42,6 +53,7 @@ export interface PersonalSyncStatus {
   binding?: ConfigurationBinding;
   bindingView?: LocalConfigurationBindingView;
   keyStatus: SyncKeyStatus;
+  keyMode?: SyncKeyMode;
   latestChangeSeq: number;
   pendingResources: number;
   conflictCount: number;

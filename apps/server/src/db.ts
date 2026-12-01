@@ -173,6 +173,15 @@ const MIGRATIONS: Array<{ id: number; name: string; statements: string[] }> = [
       'ALTER TABLE sync_objects MODIFY resource_id VARCHAR(128) NOT NULL',
     ],
   },
+  {
+    id: 4,
+    name: 'account_managed_workspace_keys',
+    statements: [
+      "ALTER TABLE sync_workspace_state ADD COLUMN key_mode VARCHAR(16) NOT NULL DEFAULT 'account'",
+      'ALTER TABLE sync_workspace_state ADD COLUMN managed_workspace_key TEXT NULL',
+      "UPDATE sync_workspace_state SET key_mode='recovery' WHERE recovery_wrapped_key IS NOT NULL",
+    ],
+  },
 ];
 
 interface MigrationRow extends RowDataPacket {

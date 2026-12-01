@@ -1,9 +1,9 @@
 import { randomBytes } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { spawnSync } from 'node:child_process';
 import { ShadowEdgeError } from '@shadowedge/core';
 import { EnvelopeCrypto } from '@shadowedge/crypto';
+import { readMacOsKeychainSecret, writeMacOsKeychainSecret } from './macos-keychain.js';
 
 interface StoredEnvelope { version: 1; ciphertext: string; wrappedKey: string; iv: string }
 
@@ -52,18 +52,12 @@ export class SecureJsonStore {
     let hex: string | undefined;
     if (process.platform === 'darwin' && !process.env.SHADOWEDGE_INSECURE_SECRET_STORE) {
       const service = `com.shadowedge.desktop.${this.namespace}`;
-      const found = spawnSync('/usr/bin/security', ['find-generic-password', '-a', 'vault-kek', '-s', service, '-w'], { encoding: 'utf8' });
-      if (found.error || (found.status !== 0 && found.status !== 44)) throw new ShadowEdgeError('E_KEYRING_UNAVAILABLE', '无法读取 macOS Keychain', { cause: found.error });
-      hex = found.status === 0 ? found.stdout.trim() : undefined;
+      const keychainHex = readMacOsKeychainSecret(service, 'vault-kek');
+      hex = keychainHex;
       if (!hex && existsSync(keyPath)) hex = readFileSync(keyPath, 'utf8').trim();
       if (!hex) hex = randomBytes(32).toString('hex');
       if (!/^[0-9a-f]{64}$/.test(hex)) throw new ShadowEdgeError('E_KEYRING_UNAVAILABLE', '安全存储密钥格式无效');
-      if (found.status !== 0) {
-        const written = spawnSync('/usr/bin/security', ['add-generic-password', '-U', '-a', 'vault-kek', '-s', service, '-w'], {
-          input: `${hex}\n${hex}\n`, encoding: 'utf8',
-        });
-        if (written.error || written.status !== 0) throw new ShadowEdgeError('E_KEYRING_UNAVAILABLE', '无法写入 macOS Keychain', { cause: written.error });
-      }
+      if (keychainHex === undefined) writeMacOsKeychainSecret(service, 'vault-kek', hex);
       rmSync(keyPath, { force: true });
     } else {
       hex = existsSync(keyPath) ? readFileSync(keyPath, 'utf8').trim() : randomBytes(32).toString('hex');
