@@ -1,10 +1,17 @@
 import { randomUUID } from 'node:crypto';
-import { EnvelopeCrypto, generateDeviceKeyPair, generateRecoveryKey, generateWorkspaceKey, wrapWorkspaceKeyForDevice, wrapWorkspaceKeyForRecovery } from '../packages/crypto/dist/index.js';
+import { EnvelopeCrypto, generateDeviceKeyPair, generateRecoveryKey, generateWorkspaceKey, wrapWorkspaceKeyForDevice, wrapWorkspaceKeyForRecovery, unwrapWorkspaceKeyForDevice } from '../packages/crypto/dist/index.js';
 import { hashSyncManifest, sealSyncObject, unsealSyncObject } from '../packages/sync/dist/index.js';
-import { config } from '../apps/server/dist/config.js';
-import { createDatabasePool } from '../apps/server/dist/db.js';
+import { readFileSync } from 'node:fs';
+import mysql from 'mysql2/promise';
 
-const base = 'http://127.0.0.1:8787';
+for (const line of readFileSync(new URL('../.env', import.meta.url), 'utf8').split(/\r?\n/)) {
+  const match = line.match(/^\s*([A-Z][A-Z0-9_]*)=(.*)\s*$/);
+  if (!match || process.env[match[1]] !== undefined) continue;
+  process.env[match[1]] = match[2].trim().replace(/^(['"])(.*)\1$/, '$2');
+}
+if (!process.env.DATABASE_URL) throw new Error('DATABASE_URL 未配置');
+const base = process.env.SMOKE_BASE_URL ?? 'http://127.0.0.1:8787';
+const accountMode = process.env.SMOKE_ACCOUNT_MODE === '1';
 const email = `smoke-${randomUUID()}@example.com`;
 const password = randomUUID();
 async function request(path, { method = 'GET', body, token } = {}) {
@@ -17,19 +24,28 @@ async function request(path, { method = 'GET', body, token } = {}) {
   return value;
 }
 let userId;
-const pool = createDatabasePool();
+const pool = mysql.createPool({ uri: process.env.DATABASE_URL, connectionLimit: 2, charset: 'utf8mb4', supportBigNumbers: true, timezone: 'Z' });
 try {
   await request('/v1/auth/register', { method: 'POST', body: { email, displayName: 'Smoke', password } });
   let grant = await request('/v1/auth/login', { method: 'POST', body: { email, password, device: { deviceId: randomUUID(), name: 'Smoke', platform: 'macos' } } });
   userId = grant.session.user.id;
   const workspaceId = grant.session.workspace.id;
   const device = generateDeviceKeyPair();
-  const workspaceKey = generateWorkspaceKey();
-  const recoveryKey = generateRecoveryKey();
-  await request('/v1/personal-sync/devices/current', { method: 'PUT', token: grant.accessToken, body: {
-    publicKey: JSON.stringify(device.publicKey), wrappedWorkspaceKey: wrapWorkspaceKeyForDevice(workspaceKey, device.publicKey),
-    recoveryWrappedKey: wrapWorkspaceKeyForRecovery(workspaceKey, recoveryKey, workspaceId), recoveryKeyHint: 'smoke',
-  } });
+  let workspaceKey;
+  if (accountMode) {
+    const registration = await request('/v1/personal-sync/devices/current', { method: 'PUT', token: grant.accessToken, body: {
+      publicKey: JSON.stringify(device.publicKey),
+    } });
+    if (registration.keyMode !== 'account' || !registration.wrappedWorkspaceKey) throw new Error('account key registration failed');
+    workspaceKey = unwrapWorkspaceKeyForDevice(registration.wrappedWorkspaceKey, device.privateKey);
+  } else {
+    workspaceKey = generateWorkspaceKey();
+    const recoveryKey = generateRecoveryKey();
+    await request('/v1/personal-sync/devices/current', { method: 'PUT', token: grant.accessToken, body: {
+      publicKey: JSON.stringify(device.publicKey), wrappedWorkspaceKey: wrapWorkspaceKeyForDevice(workspaceKey, device.publicKey),
+      recoveryWrappedKey: wrapWorkspaceKeyForRecovery(workspaceKey, recoveryKey, workspaceId), recoveryKeyHint: 'smoke',
+    } });
+  }
   const crypto = new EnvelopeCrypto(workspaceKey);
   const secret = `ShadowEdge Smoke Secret ${randomUUID()}`;
   const object = sealSyncObject(crypto, workspaceId, 'profile', randomUUID(), 1, { name: ' smoke-only ', secret });
@@ -58,7 +74,9 @@ try {
   if (!revoked) throw new Error('session was not revoked after token reuse');
   const [leaks] = await pool.query('SELECT COUNT(*) AS count FROM sync_objects WHERE workspace_id=? AND ciphertext LIKE ?', [workspaceId, `%${secret}%`]);
   if (Number(leaks[0].count) !== 0) throw new Error('plaintext leaked');
-  console.log('SMOKE_OK auth+rotation+reuse-revocation+binding+encrypted snapshot+pull; plaintext leaks=0');
+  const [keyLeaks] = await pool.query('SELECT COUNT(*) AS count FROM sync_workspace_state WHERE workspace_id=? AND managed_workspace_key LIKE ?', [workspaceId, `%${workspaceKey}%`]);
+  if (Number(keyLeaks[0].count) !== 0) throw new Error('workspace key stored in plaintext');
+  console.log(`SMOKE_OK mode=${accountMode ? 'account' : 'recovery'} auth+rotation+reuse-revocation+binding+encrypted snapshot+pull; plaintext leaks=0`);
 } finally {
   if (userId) {
     await pool.execute('DELETE o FROM sync_objects o JOIN personal_workspaces w ON w.id=o.workspace_id WHERE w.owner_user_id=?', [userId]);
