@@ -1,5 +1,5 @@
 import type { BrowserProfile, ProxyResourceRoute, ProxyResourceRouteInput, Uuid } from '@shadowedge/core';
-import { ShadowEdgeError } from '@shadowedge/core';
+import { resolveFingerprintInjectionVersion, ShadowEdgeError } from '@shadowedge/core';
 import { allRows, getRow, localWorkspaceId, type ShadowEdgeDb } from './db.js';
 
 interface ProfileRow {
@@ -13,6 +13,7 @@ interface ProfileRow {
   platform_policy_version: string | null;
   kernel_version: string | null;
   kernel_upgrade_source_id: string | null;
+  injection_version: string | null;
   group_id: string | null;
   tags: string;
   deleted_at: string | null;
@@ -75,6 +76,7 @@ function rowToProfile(row: ProfileRow): BrowserProfile {
     platformPolicyVersion: row.platform_policy_version ?? undefined,
     kernelVersion: row.kernel_version ?? undefined,
     kernelUpgradeSourceId: row.kernel_upgrade_source_id ?? undefined,
+    injectionVersion: resolveFingerprintInjectionVersion(row.injection_version ?? undefined),
     groupId: row.group_id ?? undefined,
     tags: JSON.parse(row.tags || '[]') as string[],
     deletedAt: row.deleted_at ?? undefined,
@@ -198,8 +200,10 @@ export class ProfileRepository {
       throw new ShadowEdgeError('E_PROFILE_NOT_FOUND', '环境不存在或不属于当前工作区');
     }
     const existing = raw ? this.getIncludingDeleted(profile.id) : undefined;
+    const injectionVersion = resolveFingerprintInjectionVersion(profile.injectionVersion);
     profile = {
       ...profile,
+      injectionVersion,
       workspaceId: this.workspaceId,
       orgId: existing?.orgId ?? profile.orgId,
       ownerId: existing?.ownerId ?? profile.ownerId,
@@ -207,15 +211,16 @@ export class ProfileRepository {
     };
     this.handle.db
       .prepare(
-        `INSERT INTO profiles (id, workspace_id, org_id, name, appearance, platform_tag, platform_site_id, platform_policy_version, kernel_version, kernel_upgrade_source_id, group_id, tags, deleted_at, kernel, fingerprint, catalog_version, proxy_id, proxy_upstream_id, backup_proxy_id, backup_proxy_upstream_id, proxy_failover_enabled,
+        `INSERT INTO profiles (id, workspace_id, org_id, name, appearance, platform_tag, platform_site_id, platform_policy_version, kernel_version, kernel_upgrade_source_id, injection_version, group_id, tags, deleted_at, kernel, fingerprint, catalog_version, proxy_id, proxy_upstream_id, backup_proxy_id, backup_proxy_upstream_id, proxy_failover_enabled,
            owner_id, shared_with, storage, startup_urls, notes, status, last_used_at, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(id) DO UPDATE SET
            workspace_id=excluded.workspace_id, org_id=excluded.org_id, name=excluded.name, appearance=excluded.appearance,
            platform_tag=excluded.platform_tag,
            platform_site_id=excluded.platform_site_id, platform_policy_version=excluded.platform_policy_version,
            kernel_version=excluded.kernel_version,
            kernel_upgrade_source_id=excluded.kernel_upgrade_source_id,
+           injection_version=excluded.injection_version,
            group_id=excluded.group_id, tags=excluded.tags, deleted_at=excluded.deleted_at, kernel=excluded.kernel, fingerprint=excluded.fingerprint,
            catalog_version=excluded.catalog_version, proxy_id=excluded.proxy_id,
            proxy_upstream_id=excluded.proxy_upstream_id,
@@ -236,6 +241,7 @@ export class ProfileRepository {
         profile.platformPolicyVersion ?? null,
         profile.kernelVersion ?? null,
         profile.kernelUpgradeSourceId ?? null,
+        injectionVersion,
         profile.groupId ?? null,
         JSON.stringify(profile.tags ?? []),
         profile.deletedAt ?? null,

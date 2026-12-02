@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { BrowserProfile, ProfileBackupEnvelope } from '@shadowedge/core';
 import {
+  CURRENT_FINGERPRINT_INJECTION_VERSION,
   CURRENT_PLATFORM_POLICY_CATALOG_VERSION,
   LOCAL_BACKUP_PROXY_ID,
   LEGACY_PLATFORM_POLICY_CATALOG_VERSION,
@@ -360,6 +361,28 @@ describe('环境备份加密与导入', () => {
     expect(importedPinned.profile.platformPolicyVersion).toBe(LEGACY_PLATFORM_POLICY_CATALOG_VERSION);
     expect(profiles.get(importedPinned.profile.id)?.platformPolicyVersion)
       .toBe(LEGACY_PLATFORM_POLICY_CATALOG_VERSION);
+  });
+
+  it('旧备份缺少注入版本时明确归为 v1，未知版本拒绝导入', () => {
+    const legacy = importProfileBackup(deps(), {
+      contents: backupWithProfile({ injectionVersion: undefined }),
+      passphrase: PASSPHRASE,
+    });
+    expect(legacy.profile.injectionVersion).toBe(CURRENT_FINGERPRINT_INJECTION_VERSION);
+    expect(profiles.get(legacy.profile.id)?.injectionVersion).toBe('v1');
+    profiles.delete(legacy.profile.id);
+
+    const envelope = JSON.parse(contents) as ProfileBackupEnvelope;
+    const { kek } = deriveKek(PASSPHRASE, envelope.kdf.salt, envelope.kdf.iterations);
+    const crypto = new EnvelopeCrypto(kek);
+    const payload = JSON.parse(crypto.unseal(
+      envelope.payload.ciphertext, envelope.payload.wrappedKey, envelope.payload.iv, 'profile-backup',
+    )) as { profile: { injectionVersion?: string } };
+    payload.profile.injectionVersion = 'future-v9';
+    const invalid = { ...envelope, payload: crypto.seal(JSON.stringify(payload), 'profile-backup') };
+    expect(() => importProfileBackup(deps(), {
+      contents: JSON.stringify(invalid), passphrase: PASSPHRASE,
+    })).toThrowError(expect.objectContaining({ code: 'E_BACKUP_INVALID' }));
   });
 
   it('未知策略版本拒绝导入，不能静默回退到当前目录', () => {

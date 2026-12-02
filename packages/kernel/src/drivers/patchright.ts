@@ -86,7 +86,14 @@ export function buildLaunchConfig(
       : undefined,
   };
 
-  return { args, contextOptions, injectionScript: buildInjectionScript(fp, injectOpts) };
+  return {
+    args,
+    contextOptions,
+    injectionScript: buildInjectionScript(fp, {
+      ...injectOpts,
+      algorithmVersion: spec.profile.injectionVersion,
+    }),
+  };
 }
 
 /** 从 browser target 获取真实主进程 PID；失败时省略，不再返回虚假的 0。 */

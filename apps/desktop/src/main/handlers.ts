@@ -22,6 +22,7 @@ import type {
   Uuid,
 } from '@shadowedge/core';
 import {
+  CURRENT_FINGERPRINT_INJECTION_VERSION,
   CURRENT_PLATFORM_POLICY_CATALOG_VERSION,
   LOCAL_BACKUP_PROXY_ID,
   STARTUP_IP_CHECK_URL,
@@ -631,6 +632,7 @@ export function createHandlers(deps: HandlerDeps): Handlers {
         tags: input.tags ?? [],
         kernel: 'chromium-patched',
         kernelVersion,
+        injectionVersion: CURRENT_FINGERPRINT_INJECTION_VERSION,
         // 缺省跟随宿主机平台（紫鸟式同系微调哲学）；显式指定则尊重用户选择
         fingerprint: generateFingerprint({
           seed,

@@ -17,7 +17,8 @@
     "update-catalog": "node dist/catalog-cli.js",
     "dev": "tsc -b --watch",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run"
+    "test": "vitest run",
+    "test:golden": "vitest run test/golden.test.ts"
   },
   "dependencies": {
     "@photostructure/tz-lookup": "11.8.0",

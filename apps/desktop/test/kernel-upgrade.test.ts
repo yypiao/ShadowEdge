@@ -4,7 +4,11 @@ import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:f
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { createConsoleLogger, type BrowserProfile } from '@shadowedge/core';
+import {
+  createConsoleLogger,
+  CURRENT_FINGERPRINT_INJECTION_VERSION,
+  type BrowserProfile,
+} from '@shadowedge/core';
 import { EnvelopeCrypto } from '@shadowedge/crypto';
 import { BrowserKernel, type KernelDriver } from '@shadowedge/kernel';
 import { generateFingerprint } from '@shadowedge/fingerprint';
@@ -106,6 +110,7 @@ describe('按环境固定内核版本与升级灰度', () => {
     distribution.install(makePackage('1.0.0'));
     const source = await handlers['profile:create']({ name: 'pinned-source', fingerprintSeed: 'stable-upgrade' });
     expect(source.kernelVersion).toBe('1.0.0');
+    expect(source.injectionVersion).toBe(CURRENT_FINGERPRINT_INJECTION_VERSION);
     states.save(source.id, {
       cookies: [{ name: 'session', value: 'encrypted-copy', domain: 'example.com', path: '/' }],
       origins: [],
@@ -129,6 +134,7 @@ describe('按环境固定内核版本与升级灰度', () => {
     const clone = await handlers['profile:prepareKernelUpgrade']({ profileId: source.id, targetVersion: '2.0.0' });
     expect(clone.kernelUpgradeSourceId).toBe(source.id);
     expect(clone.kernelVersion).toBe('2.0.0');
+    expect(clone.injectionVersion).toBe(source.injectionVersion);
     expect(clone.fingerprint).toEqual(source.fingerprint);
     expect(clone.storage).toEqual({ userDataDir: join(dir, 'profiles', clone.id) });
     expect(states.reveal(clone.id)).toEqual(states.reveal(source.id));
@@ -141,6 +147,7 @@ describe('按环境固定内核版本与升级灰度', () => {
       profileId: source.id, upgradeProfileId: clone.id, confirmed: true,
     });
     expect(upgraded.kernelVersion).toBe('2.0.0');
+    expect(upgraded.injectionVersion).toBe(source.injectionVersion);
     expect(upgraded.fingerprint).toEqual(source.fingerprint);
     expect(profiles.get(clone.id)?.kernelVersion).toBe('2.0.0');
     expect(() => resolveFor(runtime, { ...source, kernelVersion: 'missing' }))

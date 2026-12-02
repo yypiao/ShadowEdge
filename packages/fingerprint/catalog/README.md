@@ -56,6 +56,14 @@ auditFingerprint(fingerprint);
 - 环境必须持久化自己使用的 `catalogVersion`；审计会自动选择同一份快照。
 - 修改内置 `DEFAULT_DB` 时必须在 `catalog-registry.ts` 新增版本并保留旧快照，不能原地覆盖。
 - 不要直接向 `DEFAULT_DB` 插入或重排素材；历史 seed 依赖候选池顺序与长度。
+- 环境同时固定 `injectionVersion`；缺少该字段的旧环境明确按 `v1` 处理，未知版本必须显式迁移，不能回退到当前算法。
+- `test/fixtures/fingerprint-v1.json` 冻结两个历史 catalog、当前 catalog 及完整画像和双策略注入摘要。修改历史文件或 v1 注入代码会阻断桌面发布；新素材或新算法必须新增版本及 fixture。
+
+单独执行发布闸门：
+
+```bash
+pnpm --filter @shadowedge/fingerprint test:golden
+```
 
 ## 运行时版本绑定
 

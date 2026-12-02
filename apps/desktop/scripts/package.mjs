@@ -5,6 +5,15 @@ import { spawnSync } from 'node:child_process';
 
 const desktop = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const repository = resolve(desktop, '../..');
+const golden = spawnSync(
+  process.platform === 'win32' ? 'pnpm.cmd' : 'pnpm',
+  ['--filter', '@shadowedge/fingerprint', 'test:golden'],
+  { cwd: repository, stdio: 'inherit' },
+);
+if (golden.error) throw golden.error;
+if (golden.status !== 0) {
+  throw new Error('跨版本指纹 golden 校验失败，已停止发布；不得用新算法或新素材覆盖历史环境');
+}
 const lock = readFileSync(join(repository, 'chromium.version'), 'utf8').match(/^tag=(.+)$/m)?.[1]?.trim();
 if (!lock) throw new Error('chromium.version 缺少 tag');
 

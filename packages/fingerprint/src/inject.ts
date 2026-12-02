@@ -1,4 +1,5 @@
-import type { FingerprintProfile } from '@shadowedge/core';
+import type { FingerprintInjectionVersion, FingerprintProfile } from '@shadowedge/core';
+import { resolveFingerprintInjectionVersion } from '@shadowedge/core';
 
 /**
  * 由 FingerprintProfile 生成注入主世界的确定性 JS（方案 A：Patchright init script）。
@@ -6,6 +7,8 @@ import type { FingerprintProfile } from '@shadowedge/core';
  * 因此脚本内禁止出现 Math.random()/Date.now() 等非确定源。
  */
 export interface InjectionOptions {
+  /** 环境固定的算法版本；独立调用缺省为 v1，以兼容 K1.1 前的调用方。 */
+  algorithmVersion?: FingerprintInjectionVersion;
   /**
    * ServiceWorker 策略：
    * - 'shield'（默认）：移除 navigator.serviceWorker，迫使探针回退到可注入的 Worker。
@@ -22,6 +25,7 @@ export interface InjectionOptions {
 }
 
 export function buildInjectionScript(fp: FingerprintProfile, opts: InjectionOptions = {}): string {
+  resolveFingerprintInjectionVersion(opts.algorithmVersion);
   const noiseSeed = fnv1a(fp.seed);
   const lines: string[] = [
     '/* shadowedge-fingerprint: deterministic injection, seed=' + fp.seed + ' */',

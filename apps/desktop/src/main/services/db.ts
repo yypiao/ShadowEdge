@@ -483,6 +483,14 @@ const MIGRATIONS: Migration[] = [
       }
     },
   },
+  {
+    id: 26,
+    name: 'profile_fingerprint_injection_version',
+    sql: `
+      ALTER TABLE profiles ADD COLUMN injection_version TEXT;
+      UPDATE profiles SET injection_version = 'v1' WHERE injection_version IS NULL;
+    `,
+  },
 ];
 
 function tx(db: DatabaseSync, fn: () => void): void {

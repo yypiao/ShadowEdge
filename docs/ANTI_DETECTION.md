@@ -69,6 +69,15 @@ ShadowEdge 分两阶段推进：当前阶段以 **Patchright + 主世界 init sc
 使用版本化 UA catalog 的环境会把 `catalogVersion` 持久化到画像；审计自动选择同一份素材快照。当前新建环境绑定 `156.0.8078.91`；131 与 156.0.8078.73 历史快照只读，并用固定 seed 的完整画像 SHA-256 回归防止升级漂移。
 旧画像缺省该字段时回退 131 内置快照；未知、缺失或损坏的快照不会被静默替换，显式 `overrides` 仍需在审计时传入。
 
+### 2.4 跨版本画像与注入闸门
+
+- 环境除 `fingerprint.catalogVersion`、`kernelVersion` 外，还持久化 `injectionVersion`。migration 26 将既有环境明确归为 `v1`，不修改画像 JSON；旧备份缺省同样按 `v1` 导入。
+- `packages/fingerprint/test/fixtures/fingerprint-v1.json` 冻结 131、156.0.8078.73 两个历史版本和 156.0.8078.91 当前新店版本，包含完整画像、catalog 摘要及 shield/kernel 两种 Window/Worker 注入脚本摘要。
+- `test/golden.test.ts` 逐字段重放 UA/CH、屏幕、WebGL、Canvas、Audio、字体、WebRTC、Worker 相关画像与注入产物。历史 catalog 或注入实现的任何字节变化都会失败，不能只更新期望摘要来让旧店漂移。
+- Patchright 与自研 Chromium 驱动都使用环境固定的注入版本。内核灰度克隆和确认只改变 `kernelVersion`，不会顺带切换 catalog 或注入算法。
+- 未注册的算法版本抛出 `E_FINGERPRINT_VERSION_UNSUPPORTED` 并停止读取/启动。未来必须变更算法时，新增版本和显式迁移入口、保留 v1 及其 golden；禁止原地修改 v1 或由普通应用升级自动迁移老店。
+- 桌面 `package` / `dist` 的打包脚本会先运行 `pnpm --filter @shadowedge/fingerprint test:golden`，失败即停止发布。
+
 ## 3. 代理与网络层
 
 - **DNS 全走代理** —— `--proxy-server` 配合 `--host-resolver-rules` 防止 DNS 泄露暴露真实 ISP。
@@ -135,6 +144,7 @@ ShadowEdge 分两阶段推进：当前阶段以 **Patchright + 主世界 init sc
 | UA-CH 实例属性      | 手工构造的 `userAgentData` 带 `brands/mobile/platform/getHighEntropyValues` 自有属性                        | 返回原生对象，getter/method 全部落在 `NavigatorUAData.prototype`；`brands` 每次返回新的冻结数组                                                    |
 | MediaDevices 源码   | `enumerateDevices` 挂成实例方法，`toString()` 直接输出注入用 async 源码                                     | 改为 `MediaDevices.prototype` 上的 Proxy 方法，实例无自有属性，`toString()` 为原生串                                                               |
 | WebRTC / Battery    | WebRTC 包装把 `addEventListener` / `onicecandidate` / `localDescription` 挂到连接实例；battery 同样落到实例 | WebRTC 改为原型级拦截（构造器保持原生）；BatteryManager 属性改挂原型；实测实例自有属性均为空                                                       |
+| 跨版本画像漂移      | 应用升级新增素材或修改注入代码后，旧环境的 UA/CH、Canvas、Audio、Worker 等结果发生变化                     | 环境固定 catalog / 注入 / 内核版本；三代完整画像与双策略注入 golden 进入每次 Release，历史版本失败即阻断发布                                     |
 
 修复后 Worker 实测与画像一致：UA `Chrome/131`、UA-CH `Chromium/Google Chrome 131`、
 `hardwareConcurrency = 12`、GPU `Google Inc. (Apple) / Apple M1 Pro`、`navigator` 无自有属性；

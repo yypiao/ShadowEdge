@@ -1,6 +1,7 @@
 import type { ErrorCode } from './errors.js';
 import type { ProfileAppearance } from './profile-appearance.js';
 import type { Permission } from './organization.js';
+import type { FingerprintInjectionVersion } from './fingerprint-version.js';
 
 export * from './organization.js';
 
@@ -181,6 +182,8 @@ export interface BrowserProfile {
   kernelVersion?: string;
   /** 内核灰度克隆来源；只有该克隆通过探针并人工确认后才能升级原环境。 */
   kernelUpgradeSourceId?: Uuid;
+  /** 环境创建时固定的注入算法；旧记录缺省按 v1 读取，普通应用升级不得改写。 */
+  injectionVersion?: FingerprintInjectionVersion;
   fingerprint: FingerprintProfile;
   proxyId?: Uuid;
   /** 环境级主代理前置；不再跟随代理节点共享。 */

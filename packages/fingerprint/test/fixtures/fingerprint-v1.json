@@ -1,0 +1,290 @@
+{
+  "schemaVersion": 1,
+  "fixtures": [
+    {
+      "id": "macos-131.0.6778.86",
+      "seed": "golden-v1-131.0.6778.86",
+      "platform": "macos",
+      "enforcePlatformGpu": true,
+      "catalogVersion": "131.0.6778.86",
+      "catalogSha256": "39ca010b0ac16fd29234817294cf3a922a39b9fadde14ce99ab79e570caa6f42",
+      "injectionVersion": "v1",
+      "kernelVersion": "131.0.6778.86",
+      "profile": {
+        "catalogVersion": "131.0.6778.86",
+        "seed": "golden-v1-131.0.6778.86",
+        "platform": "macos",
+        "userAgent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_6) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36",
+        "userAgentData": {
+          "brands": [
+            {
+              "brand": "Chromium",
+              "version": "130"
+            },
+            {
+              "brand": "Google Chrome",
+              "version": "130"
+            },
+            {
+              "brand": "Not?A_Brand",
+              "version": "99"
+            }
+          ],
+          "platform": "macOS",
+          "platformVersion": "14_6",
+          "architecture": "x86",
+          "bitness": "64",
+          "model": "",
+          "fullVersion": "130.0.6778.86",
+          "mobile": false
+        },
+        "screen": {
+          "width": 2560,
+          "height": 1440,
+          "availWidth": 2560,
+          "availHeight": 1400,
+          "colorDepth": 30,
+          "pixelRatio": 1
+        },
+        "viewport": {
+          "width": 2560,
+          "height": 1400
+        },
+        "languages": [
+          "en-US",
+          "en"
+        ],
+        "timezone": "America/Chicago",
+        "hardware": {
+          "deviceMemoryGb": 16,
+          "hardwareConcurrency": 4,
+          "maxTouchPoints": 0
+        },
+        "webgl": {
+          "vendor": "Google Inc. (Apple)",
+          "renderer": "ANGLE (Apple, Apple M1 Pro, OpenGL 4.1)",
+          "noise": "noise"
+        },
+        "canvas": "noise",
+        "audio": "noise",
+        "clientRects": "noise",
+        "fonts": {
+          "mode": "whitelist",
+          "families": [
+            "Arial",
+            "Helvetica",
+            "Verdana",
+            "Times New Roman",
+            "Courier",
+            "Menlo",
+            "Monaco",
+            "Georgia"
+          ]
+        },
+        "webrtc": {
+          "mode": "replace"
+        },
+        "media": {
+          "audioInputs": 1,
+          "videoInputs": 1,
+          "audioOutputs": 1
+        },
+        "disabledFeatures": []
+      },
+      "injectionSha256": {
+        "shield": "8f7272beddebec4be5adfd6a219612530b7ecf961d5aae0fbe517e82a518b03d",
+        "kernel": "513aa61a1a3403bd5a6dcf98594a97e00368264d51f518448ad568ec6aa2f18c"
+      }
+    },
+    {
+      "id": "macos-156.0.8078.73",
+      "seed": "golden-v1-156.0.8078.73",
+      "platform": "macos",
+      "enforcePlatformGpu": true,
+      "catalogVersion": "156.0.8078.73",
+      "catalogSha256": "ec3288bf2903ad269562ffea1186611fb2fd1f6979650f0de7c8510e22060827",
+      "injectionVersion": "v1",
+      "kernelVersion": "156.0.8078.73",
+      "profile": {
+        "catalogVersion": "156.0.8078.73",
+        "seed": "golden-v1-156.0.8078.73",
+        "platform": "macos",
+        "userAgent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_6) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36",
+        "userAgentData": {
+          "brands": [
+            {
+              "brand": "Chromium",
+              "version": "156"
+            },
+            {
+              "brand": "Google Chrome",
+              "version": "156"
+            },
+            {
+              "brand": "Not?A_Brand",
+              "version": "99"
+            }
+          ],
+          "platform": "macOS",
+          "platformVersion": "14_6",
+          "architecture": "x86",
+          "bitness": "64",
+          "model": "",
+          "fullVersion": "156.0.8078.73",
+          "mobile": false
+        },
+        "screen": {
+          "width": 1366,
+          "height": 768,
+          "availWidth": 1366,
+          "availHeight": 730,
+          "colorDepth": 24,
+          "pixelRatio": 1
+        },
+        "viewport": {
+          "width": 1366,
+          "height": 730
+        },
+        "languages": [
+          "en-US",
+          "en"
+        ],
+        "timezone": "Asia/Shanghai",
+        "hardware": {
+          "deviceMemoryGb": 32,
+          "hardwareConcurrency": 12,
+          "maxTouchPoints": 0
+        },
+        "webgl": {
+          "vendor": "Google Inc. (Apple)",
+          "renderer": "ANGLE (Apple, Apple M1 Pro, OpenGL 4.1)",
+          "noise": "noise"
+        },
+        "canvas": "noise",
+        "audio": "noise",
+        "clientRects": "noise",
+        "fonts": {
+          "mode": "whitelist",
+          "families": [
+            "Arial",
+            "Times New Roman",
+            "Verdana",
+            "Trebuchet MS",
+            "Lucida Grande",
+            "Georgia",
+            "Helvetica",
+            "Courier"
+          ]
+        },
+        "webrtc": {
+          "mode": "replace"
+        },
+        "media": {
+          "audioInputs": 1,
+          "videoInputs": 1,
+          "audioOutputs": 1
+        },
+        "disabledFeatures": []
+      },
+      "injectionSha256": {
+        "shield": "49d267f2ece085d9f0982f1c104d35ca4036eeaa26a3be0c3a652903c420152f",
+        "kernel": "ec4e46c31eb0c3f7df18a5d2e6cbc463062ebc22fda206ea184d8fe0c6a89485"
+      }
+    },
+    {
+      "id": "macos-156.0.8078.91",
+      "seed": "golden-v1-156.0.8078.91",
+      "platform": "macos",
+      "enforcePlatformGpu": true,
+      "catalogVersion": "156.0.8078.91",
+      "catalogSha256": "ad0249d26c3b2618270f09a3a3b5179c3cd58e97a9e77f53c60ac8c5e7442625",
+      "injectionVersion": "v1",
+      "kernelVersion": "156.0.8078.91",
+      "profile": {
+        "catalogVersion": "156.0.8078.91",
+        "seed": "golden-v1-156.0.8078.91",
+        "platform": "macos",
+        "userAgent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_6) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36",
+        "userAgentData": {
+          "brands": [
+            {
+              "brand": "Chromium",
+              "version": "156"
+            },
+            {
+              "brand": "Google Chrome",
+              "version": "156"
+            },
+            {
+              "brand": "Not?A_Brand",
+              "version": "99"
+            }
+          ],
+          "platform": "macOS",
+          "platformVersion": "14_6",
+          "architecture": "x86",
+          "bitness": "64",
+          "model": "",
+          "fullVersion": "156.0.8078.91",
+          "mobile": false
+        },
+        "screen": {
+          "width": 1920,
+          "height": 1080,
+          "availWidth": 1920,
+          "availHeight": 1040,
+          "colorDepth": 24,
+          "pixelRatio": 1
+        },
+        "viewport": {
+          "width": 1920,
+          "height": 1040
+        },
+        "languages": [
+          "zh-CN",
+          "zh"
+        ],
+        "timezone": "America/Chicago",
+        "hardware": {
+          "deviceMemoryGb": 8,
+          "hardwareConcurrency": 12,
+          "maxTouchPoints": 0
+        },
+        "webgl": {
+          "vendor": "Google Inc. (AMD)",
+          "renderer": "ANGLE (AMD, AMD Radeon Pro 5500M, OpenGL 4.1)",
+          "noise": "noise"
+        },
+        "canvas": "noise",
+        "audio": "noise",
+        "clientRects": "noise",
+        "fonts": {
+          "mode": "whitelist",
+          "families": [
+            "Lucida Grande",
+            "Menlo",
+            "Verdana",
+            "Monaco",
+            "Times New Roman",
+            "Georgia",
+            "Courier",
+            "Arial"
+          ]
+        },
+        "webrtc": {
+          "mode": "replace"
+        },
+        "media": {
+          "audioInputs": 1,
+          "videoInputs": 1,
+          "audioOutputs": 1
+        },
+        "disabledFeatures": []
+      },
+      "injectionSha256": {
+        "shield": "f4519e63e94d3a54c9634704d01be27980a22b114a0c10252df669e64229cbc5",
+        "kernel": "db5737cc4d7ea440d039d0121db6e422dc797c509ba37220a60816935bf0312d"
+      }
+    }
+  ]
+}

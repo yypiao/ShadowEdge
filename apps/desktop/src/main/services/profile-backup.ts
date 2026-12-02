@@ -10,7 +10,12 @@ import type {
   RpaWorkflow,
   Uuid,
 } from '@shadowedge/core';
-import { CURRENT_PLATFORM_POLICY_CATALOG_VERSION, LOCAL_BACKUP_PROXY_ID, ShadowEdgeError } from '@shadowedge/core';
+import {
+  CURRENT_PLATFORM_POLICY_CATALOG_VERSION,
+  LOCAL_BACKUP_PROXY_ID,
+  resolveFingerprintInjectionVersion,
+  ShadowEdgeError,
+} from '@shadowedge/core';
 import { deriveKek, EnvelopeCrypto } from '@shadowedge/crypto';
 import { auditFingerprint } from '@shadowedge/fingerprint';
 import type { BrowserKernel } from '@shadowedge/kernel';
@@ -194,6 +199,7 @@ export function importProfileBackup(
       ? LOCAL_BACKUP_PROXY_ID
       : backupUpstreamId ? proxyIds.get(backupUpstreamId) : undefined,
     kernelVersion: payload.profile.kernelVersion ?? deps.defaultKernelVersion,
+    injectionVersion: resolveFingerprintInjectionVersion(payload.profile.injectionVersion),
     platformPolicyVersion: payload.profile.platformPolicyVersion ??
       (payload.profile.platformTag || payload.profile.platformSiteId
         ? CURRENT_PLATFORM_POLICY_CATALOG_VERSION
@@ -347,6 +353,7 @@ export function isBrowserProfile(value: unknown): value is BrowserProfile {
     (value.platformPolicyVersion !== undefined &&
       (typeof value.platformPolicyVersion !== 'string' || !/^[\w.-]{1,80}$/.test(value.platformPolicyVersion))) ||
     (value.kernelVersion !== undefined && (typeof value.kernelVersion !== 'string' || !/^[\w.-]{1,80}$/.test(value.kernelVersion))) ||
+    (value.injectionVersion !== undefined && typeof value.injectionVersion !== 'string') ||
     (value.kernelUpgradeSourceId !== undefined && typeof value.kernelUpgradeSourceId !== 'string') ||
     (value.proxyId !== undefined && typeof value.proxyId !== 'string') ||
     (value.backupProxyId !== undefined && typeof value.backupProxyId !== 'string') ||
@@ -359,6 +366,7 @@ export function isBrowserProfile(value: unknown): value is BrowserProfile {
     !value.startupUrls.every((url) => typeof url === 'string') ||
     !Array.isArray(value.sharedWith)) return false;
   try {
+    resolveFingerprintInjectionVersion(value.injectionVersion);
     if (!isRecord(value.fingerprint)) return false;
     // SAFETY: auditFingerprint 会逐维校验画像；失败时整个备份拒绝导入。
     const fingerprint = JSON.parse(JSON.stringify(value.fingerprint)) as BrowserProfile['fingerprint'];
