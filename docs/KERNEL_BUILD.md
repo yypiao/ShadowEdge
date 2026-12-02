@@ -25,6 +25,21 @@ hdiutil attach "/Volumes/UNIS PN C1 /ChromiumBuild.sparsebundle" \
 
 ## 3. 首次构建
 
+### 上游 Stable 检查与 rebase 任务
+
+```bash
+# 获取官方 Stable、校验锁定文件与补丁连续性，并生成机器可读报告
+pnpm chromium:upstream
+
+# 发布前要求锁定版本等于当前 Stable；有更新或上游异常时非零退出
+pnpm chromium:upstream --require-current
+```
+
+默认报告写入 `chromium-build/reports/upstream-check.json`（不提交生成物）。发现新版时会生成
+包含补丁顺序、干净工作树 rebase、catalog 新快照和完整探针步骤的 P0 人工任务；构建目录不可用会
+明确记录 `runner.available=false`，不会伪装成 rebase 或构建已完成。补丁冲突必须人工三方合并并
+重新导出，不允许脚本强行套用。
+
 ```bash
 # 代理必须对 git/cipd/gsutil 同时生效
 export http_proxy=http://127.0.0.1:7897 https_proxy=http://127.0.0.1:7897

@@ -144,12 +144,16 @@ React 页面（无 Node、无网络、无明文密钥）
 
 **验收**：至少保留两个历史版本的画像样本；每次 Release 自动验证老店零漂移，新店才允许使用新素材。
 
-### K1.2 Chromium rebase、构建与探针流水线 — P0（公开分发）
+### K1.2 Chromium rebase、构建与探针流水线 — P0（进行中：上游发现已完成）
 
 - 自动获取上游安全版本，按补丁顺序 rebase，冲突生成人工任务。
 - 构建后运行 40/40 探针、五类 Worker、网络 UA-CH、WebRTC、启动令牌和裸启拒绝。
 - 将 os1/os2 夜间回归从“工作流存在”推进到有实际 runner、失败通知和可追踪报告。
 - UA catalog 更新生成快照和测试报告，历史 catalog 永不改写。
+
+- **上游发现子步骤已完成（2026-12-02）**：新增 `pnpm chromium:upstream`，从官方 Chrome for Testing Stable 获取版本，校验 `chromium.version` 的 tag/commit 和补丁编号连续性，输出原子写入的 JSON 报告；`--require-current` 在锁定版本落后或上游异常旧版本时阻断发布。
+- 当前实测锁定 `156.0.8078.91`，上游 Stable 为 `158.0.8127.91`，报告生成 `chromium-rebase-158.0.8127.91` P0 人工任务，列出 16 个既有补丁及 rebase、catalog、40/40 探针和专项验收步骤。当前 `/Volumes/ChromiumBuild/chromium` 不存在，报告如实标记 `runner.available=false`，**尚未完成实际 rebase、构建或新探针回归**。
+- **子步骤验证**：类型检查、459 项 TypeScript 测试和全部 Go 测试通过；其中 5 项覆盖版本发现、任务生成、补丁缺口和异常上游，真实官方接口请求及 `--require-current` 非零阻断通过。后续仍需可用构建 runner、os1/os2 实际夜间 runner 和失败通知，不能据本子步骤将 K1.2 整体标为完成。
 
 ### K1.3 真实登录态业务回归 — P0
 
