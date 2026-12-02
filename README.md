@@ -27,9 +27,9 @@ packages/
   proxy/         代理池、健康探测、地理一致性
   kernel/        浏览器内核适配层（启动、隔离、CDP）
   rpa/           工作流 DSL 与执行引擎
-  sync/          环境数据端到端加密同步
+  sync/          个人工作区配置逐资源加密同步
   crypto/        信封加密与凭据保险箱
-  sdk/           OpenAPI 客户端
+  sdk/           SDK 包（真实 OpenAPI 契约发布前不导出客户端）
 ```
 
 数据流：渲染层只能经 preload 白名单调用 `IpcApi` → 主进程 handlers 做鉴权与编排 → 各 package 执行领域逻辑 → 内核层启动隔离浏览器实例。

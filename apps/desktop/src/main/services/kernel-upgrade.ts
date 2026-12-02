@@ -23,9 +23,6 @@ export function prepareKernelUpgrade(
     kernelUpgradeSourceId: source.id,
     storage: {
       userDataDir: managedProfilePath(profilesDir, id),
-      remoteRevision: 0,
-      // 验证克隆不能和原环境争用远端同步 revision。
-      syncMode: 'local-only',
     },
     status: 'idle',
     lastUsedAt: undefined,

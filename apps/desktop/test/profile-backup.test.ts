@@ -47,11 +47,12 @@ describe('环境备份加密与导入', () => {
         seed: 'backup-unit', catalogVersion: CURRENT_CATALOG_VERSION,
       }),
       proxyId: 'source-proxy', backupProxyId: 'backup-proxy', proxyFailover: { enabled: true }, ownerId: 'local-user', sharedWith: [],
-      storage: { userDataDir: 'profiles/source-profile', remoteRevision: 3, syncMode: 'auto' },
+      storage: { userDataDir: 'profiles/source-profile' },
       startupUrls: [], status: 'running', createdAt: now, updatedAt: now,
     };
     const payload = {
-      profile,
+      // 旧备份仍带环境云同步字段；导入必须兼容读取但不得继续传播。
+      profile: { ...profile, storage: { ...profile.storage, remoteRevision: 3, syncMode: 'auto' } },
       proxyResourceRoutes: [{
         profileId: 'source-profile', host: 'cdn.example.com', port: 443, scheme: 'https',
         mode: 'backup-only', source: 'learned', evidenceCount: 3,
@@ -184,7 +185,7 @@ describe('环境备份加密与导入', () => {
     expect(result.profile.kernelVersion).toBe('156.0.0.0');
     expect(result.profile.kernelUpgradeSourceId).toBeUndefined();
     expect(result.profile.storage.userDataDir).toBe(join(dir, 'profiles', result.profile.id));
-    expect(result.profile.storage.remoteRevision).toBe(0);
+    expect(result.profile.storage).toEqual({ userDataDir: join(dir, 'profiles', result.profile.id) });
     expect(result.profile.proxyId).not.toBe('source-proxy');
     expect(proxies.reveal(result.profile.proxyId!)).toBe('proxy-secret');
     expect(result.profile.backupProxyId).not.toBe('backup-proxy');

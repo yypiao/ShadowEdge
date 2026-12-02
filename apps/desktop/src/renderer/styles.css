@@ -131,7 +131,7 @@ input[type="checkbox"] { width: 14px; height: 14px; margin: 0; border-radius: 4p
 .status-dot { width: 5px; height: 5px; border-radius: 50%; background: currentColor; }
 .status-badge[data-status="running"] { color: #248b68; background: #edf8f3; }
 .status-badge[data-status="running"] .status-dot { box-shadow: 0 0 0 3px rgba(36,139,104,.1); }
-.status-badge[data-status="launching"], .status-badge[data-status="syncing"] { color: #6473d9; background: #f0f2ff; }
+.status-badge[data-status="launching"] { color: #6473d9; background: #f0f2ff; }
 .status-badge[data-status="launching"] .status-dot { animation: pulse 1.2s infinite; }
 .status-badge[data-status="error"] { color: #cc5360; background: #fff0f1; }
 .profile-tags { display: flex; flex-wrap: wrap; gap: 5px; margin: 14px 0 12px; }

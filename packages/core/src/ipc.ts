@@ -231,9 +231,6 @@ export interface IpcApi {
   'rpa:cancel': (runId: Uuid) => void;
   'rpa:openArtifact': (input: { runId: Uuid; uri: string }) => void;
 
-  'sync:push': (profileId: Uuid) => { revision: number };
-  'sync:pull': (profileId: Uuid) => { revision: number; applied: boolean };
-
   'app:info': () => { version: string; kernelVersion?: string; platform: string };
 }
 
@@ -350,8 +347,6 @@ export const IPC_CHANNELS: IpcChannel[] = [
   'rpa:listRuns',
   'rpa:cancel',
   'rpa:openArtifact',
-  'sync:push',
-  'sync:pull',
   'app:info',
 ];
 

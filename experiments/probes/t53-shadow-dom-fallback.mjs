@@ -76,7 +76,7 @@ try {
     fingerprint: generateFingerprint({ seed: profileId, platform: 'host', catalogVersion: '156.0.8078.91' }),
     proxyId: 'primary', backupProxyId: 'backup', proxyFailover: { enabled: true },
     ownerId: 'local', sharedWith: [],
-    storage: { userDataDir: join(root, 'profile'), remoteRevision: 0, syncMode: 'local-only' },
+    storage: { userDataDir: join(root, 'profile') },
     startupUrls: [], status: 'idle', createdAt: now, updatedAt: now,
   };
   kernel = new BrowserKernel({

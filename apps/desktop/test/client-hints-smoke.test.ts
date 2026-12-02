@@ -73,7 +73,7 @@ describe.skipIf(!SMOKE)('Chromium 网络层 Client Hints', () => {
       fingerprint,
       ownerId: 'local',
       sharedWith: [],
-      storage: { userDataDir: join(dir, 'profile'), remoteRevision: 0, syncMode: 'local-only' },
+      storage: { userDataDir: join(dir, 'profile') },
       startupUrls: [],
       status: 'idle',
       createdAt: now,

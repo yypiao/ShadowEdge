@@ -26,7 +26,7 @@ function makeProfile(): BrowserProfile {
     fingerprint: generateFingerprint({ seed: 'account-profile' }),
     ownerId: 'local',
     sharedWith: [],
-    storage: { userDataDir: 'profiles/account', remoteRevision: 0, syncMode: 'local-only' },
+    storage: { userDataDir: 'profiles/account' },
     startupUrls: [],
     status: 'idle',
     createdAt: now,
@@ -230,7 +230,7 @@ describe('账号凭据加密仓储', () => {
       ...makeProfile(),
       id: 'account-profile-2',
       name: 'account-profile-2',
-      storage: { userDataDir: 'profiles/account-2', remoteRevision: 0, syncMode: 'local-only' },
+      storage: { userDataDir: 'profiles/account-2' },
     });
     const accounts = new AccountRepository(handle!, new EnvelopeCrypto(KEK));
     const shop = accounts.upsert({

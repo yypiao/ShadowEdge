@@ -138,7 +138,7 @@ function makeProfile(id: string, userDataDir: string): BrowserProfile {
     fingerprint: generateFingerprint({ seed: id }),
     ownerId: 'local',
     sharedWith: [],
-    storage: { userDataDir, remoteRevision: 0, syncMode: 'local-only' },
+    storage: { userDataDir },
     startupUrls: [],
     status: 'idle',
     createdAt: now,

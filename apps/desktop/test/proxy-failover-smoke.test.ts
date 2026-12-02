@@ -84,7 +84,7 @@ function makeProfile(dir: string, id: string, backupProxyId: string): BrowserPro
     fingerprint: generateFingerprint({ seed: id, platform: 'host', catalogVersion: CURRENT_CATALOG_VERSION }),
     proxyId: `${id}-primary`, backupProxyId, proxyFailover: { enabled: true },
     ownerId: 'local-user', sharedWith: [],
-    storage: { userDataDir: join(dir, id), remoteRevision: 0, syncMode: 'local-only' },
+    storage: { userDataDir: join(dir, id) },
     startupUrls: [], status: 'idle', createdAt: now, updatedAt: now,
   };
 }

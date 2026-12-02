@@ -8,7 +8,7 @@ function profile(platformTag?: string): BrowserProfile {
   return {
     id: 'preflight', orgId: 'local', name: 'preflight', platformTag, kernel: 'chromium-patched',
     fingerprint: generateFingerprint({ seed: 'preflight' }), ownerId: 'local', sharedWith: [],
-    storage: { userDataDir: 'profiles/preflight', remoteRevision: 0, syncMode: 'local-only' },
+    storage: { userDataDir: 'profiles/preflight' },
     startupUrls: [], status: 'idle', createdAt: now, updatedAt: now,
   };
 }

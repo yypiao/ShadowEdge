@@ -40,9 +40,7 @@ function makeProfile(dir: string, id: string): BrowserProfile {
     sharedWith: [],
     storage: {
       userDataDir: join(dir, id),
-      remoteRevision: 0,
-      syncMode: 'local-only',
-    },
+      },
     startupUrls: [],
     status: 'idle',
     createdAt: now,

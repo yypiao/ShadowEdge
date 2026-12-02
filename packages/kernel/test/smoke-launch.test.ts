@@ -22,7 +22,7 @@ describe.skipIf(!SMOKE)('Patchright 真机冒烟', () => {
       id: 'smoke-1', orgId: 'local', name: 'smoke', kernel: 'chromium-patched',
       fingerprint: generateFingerprint({ seed: 'smoke-seed-1' }),
       ownerId: 'local-user', sharedWith: [],
-      storage: { userDataDir: join(dir, 'ud'), remoteRevision: 0, syncMode: 'local-only' },
+      storage: { userDataDir: join(dir, 'ud') },
       startupUrls: [], status: 'idle', createdAt: now, updatedAt: now,
     };
 

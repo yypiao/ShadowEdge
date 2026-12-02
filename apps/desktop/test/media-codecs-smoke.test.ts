@@ -19,7 +19,7 @@ describe.skipIf(!SMOKE)('真实 Chromium 专有编解码器', () => {
       id: 'media-codecs', orgId: 'local', name: 'media-codecs', kernel: 'chromium-patched',
       fingerprint: generateFingerprint({ seed: 'media-codecs', platform: 'host' }),
       ownerId: 'local', sharedWith: [],
-      storage: { userDataDir: join(dir, 'profile'), remoteRevision: 0, syncMode: 'local-only' },
+      storage: { userDataDir: join(dir, 'profile') },
       startupUrls: [], status: 'idle', createdAt: now, updatedAt: now,
     };
     const kernel = new BrowserKernel({

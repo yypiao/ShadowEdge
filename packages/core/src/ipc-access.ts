@@ -112,8 +112,6 @@ export const IPC_ACCESS_RULES: Readonly<Record<IpcChannel, IpcAccessRule>> = {
   'rpa:listRuns': resource('rpa:read'),
   'rpa:cancel': resource('rpa:run'),
   'rpa:openArtifact': resource('rpa:read'),
-  'sync:push': resource('profile:write'),
-  'sync:pull': resource('profile:write'),
   'app:info': PUBLIC,
 };
 

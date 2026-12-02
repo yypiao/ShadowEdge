@@ -101,7 +101,7 @@ React 页面（无 Node、无网络、无明文密钥）
 
 **验收**：每一个 IPC/OpenAPI 能力都能映射到权限点；无权限调用在 handler 层失败，跨组织 ID 永远返回不泄露资源存在的错误。
 
-### G0.2 清理演示接口和过时兼容接口 — P0
+### G0.2 清理演示接口和过时兼容接口 — P0（已完成）
 
 **涉及**：`apps/server/internal/httpapi/`、`apps/server/internal/sync/`，桌面 `sync:push/pull`，`packages/sdk`。
 
@@ -109,6 +109,10 @@ React 页面（无 Node、无网络、无明文密钥）
 - 旧 `sync:push/pull` 要么对接真实状态同步，要么明确废弃并移除 UI/契约，不能只改 revision。
 - SDK 只暴露真实存在且有契约测试的端点；错误统一映射 `ShadowEdgeError`。
 - 文档中的“骨架/设计完成/真实完成”采用不同状态，禁止混用。
+- **已完成（2026-12-02）**：删除桌面 `sync:push/pull`、handlers 中的本地 revision 自增/固定未应用响应，以及 `BrowserProfile.storage.remoteRevision/syncMode` 和历史 `syncing` 状态；旧数据库与旧备份仍可读取，导入/恢复后不再传播废弃字段。
+- 删除 `packages/sync` 的旧 `SyncManager/SyncSnapshot` 单环境 API，保留真实个人工作区逐资源密文同步工具；删除 SDK 的 profiles/proxies/launch 演示客户端，真实 OpenAPI 契约落地前 SDK 不导出远端方法。
+- Go 主路由未注册 profiles/proxies 演示端点，并新增四条路由 404 契约测试；SDK 增加无伪造导出测试。README、ROADMAP 和架构文档已同步纠正，不再宣称 OpenAPI 或环境登录态云同步已完成。
+- **验证（2026-12-02）**：类型检查、420 项 TypeScript 测试和全部 Go 测试通过；真实 Electron 环境管理闭环通过创建、编辑、筛选、回收站恢复与永久删除，四张关键页面截图已逐张检查，无明显遮挡、溢出或错位。
 
 **验收**：全仓库不存在会返回伪造成功结果的生产路径；每个公开 SDK 方法至少有一个真实服务端集成测试。
 
@@ -505,7 +509,7 @@ React 页面（无 Node、无网络、无明文密钥）
 
 ### 阶段 A：真实性与团队底座（P0）
 
-1. G0.1 Core 契约、权限矩阵和现有 IPC 映射已完成，继续 OpenAPI 映射与鉴权执行；随后完成 G0.2–G0.3 的假闭环清理和所有权负向测试。
+1. G0.1 Core 契约、权限矩阵和现有 IPC 映射已完成，继续 OpenAPI 映射与鉴权执行；G0.2 假闭环清理已完成，下一步完成 G0.3 所有权与负向授权测试。
 2. S4.1–S4.3：组织、成员、资源授权、团队密钥、设备与登录控制。
 3. N3.2：环境在线租约、并发占用、接管与强制下线。
 4. U8.5：组织管理页面；handlers 与 OpenAPI 同步实施鉴权。

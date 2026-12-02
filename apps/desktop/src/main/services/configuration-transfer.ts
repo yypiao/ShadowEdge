@@ -125,7 +125,7 @@ export class ConfigurationTransfer {
         const profile = resource.value;
         this.deps.profileRepo.save({
           ...profile, workspaceId: this.deps.localWorkspaceId, status: 'idle',
-          storage: { ...profile.storage, userDataDir: join(this.deps.profilesDir, profile.id), remoteRevision: 0 },
+          storage: { userDataDir: join(this.deps.profilesDir, profile.id) },
         });
         break;
       }

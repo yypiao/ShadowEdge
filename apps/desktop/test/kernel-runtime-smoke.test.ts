@@ -44,7 +44,7 @@ describe.skipIf(!SMOKE)('桌面配置到自研内核的真实启动链路', () =
       fingerprint: generateFingerprint({ seed: 'desktop-kernel-smoke' }),
       ownerId: 'local-user',
       sharedWith: [],
-      storage: { userDataDir: join(dir, 'profile'), remoteRevision: 0, syncMode: 'local-only' },
+      storage: { userDataDir: join(dir, 'profile') },
       startupUrls: [],
       status: 'idle',
       createdAt: now,

@@ -430,7 +430,7 @@ POST   /v1/sync/keys/recovery
 
 - `SyncResourceType`、`SyncResourceManifestItem`
 - `SyncEnvelope`、`SyncChange`、`SyncChangeBatch`
-- `SyncSnapshot`、`SyncSnapshotStatus`
+- 工作区快照及其状态（实际名称以 `core/personal-sync.ts` 为准；不是已删除的旧单环境 `SyncManager` API）
 - `SyncObjectState`、`SyncOutboxItem`
 - `SyncConflict`、`SyncConflictResolution`
 - `SyncWorkspaceStatus`、`SyncDevice`
@@ -451,7 +451,7 @@ sync:approveDevice
 sync:revokeDevice
 ```
 
-现有 `sync:push(profileId)` / `sync:pull(profileId)` 只是早期占位，不能直接当作工作区级同步协议使用；实施时需要版本化替换或明确兼容映射。
+早期 `sync:push(profileId)` / `sync:pull(profileId)` 占位已于 2026-12-02 删除，不得恢复为工作区级同步协议；实际通道以 `core/ipc.ts` 为准。
 
 主进程事件：
 

@@ -15,7 +15,7 @@ import { presentProxyRoute } from '../components/proxy-route-presentation.js';
 import { toastError, useStore } from '../store.js';
 
 const STATUS_LABEL: Record<string, string> = {
-  idle: '空闲', launching: '启动中', running: '运行中', syncing: '同步中', error: '异常',
+  idle: '空闲', launching: '启动中', running: '运行中', error: '异常',
 };
 
 interface BatchFeedback {

@@ -20,7 +20,7 @@ function profile(): BrowserProfile {
     fingerprint: generateFingerprint({ seed: 'platform-policy', platform: 'host' }),
     platformTag: 'amazon', platformSiteId: 'amazon-us',
     platformPolicyVersion: LEGACY_PLATFORM_POLICY_CATALOG_VERSION, proxyId: 'proxy-us', ownerId: 'local-user', sharedWith: [],
-    storage: { userDataDir: 'profiles/platform-profile', remoteRevision: 0, syncMode: 'local-only' },
+    storage: { userDataDir: 'profiles/platform-profile' },
     startupUrls: ['https://www.amazon.com/'], status: 'idle', createdAt: now, updatedAt: now,
   };
 }

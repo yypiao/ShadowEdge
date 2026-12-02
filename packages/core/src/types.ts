@@ -192,13 +192,10 @@ export interface BrowserProfile {
   storage: {
     /** 本地用户数据目录，按环境隔离。 */
     userDataDir: string;
-    /** 远端加密快照版本号，用于跨设备同步。 */
-    remoteRevision: number;
-    syncMode: 'auto' | 'manual' | 'local-only';
   };
   startupUrls: string[];
   notes?: string;
-  status: 'idle' | 'launching' | 'running' | 'syncing' | 'error';
+  status: 'idle' | 'launching' | 'running' | 'error';
   lastUsedAt?: IsoDateTime;
   createdAt: IsoDateTime;
   updatedAt: IsoDateTime;

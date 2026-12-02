@@ -604,7 +604,7 @@ export function createHandlers(deps: HandlerDeps): Handlers {
         proxyFailover: input.backupProxyId ? { enabled: input.proxyFailover?.enabled ?? true } : undefined,
         ownerId: 'local-user',
         sharedWith: [],
-        storage: { userDataDir: managedProfilePath(profilesDir, id), remoteRevision: 0, syncMode: 'auto' },
+        storage: { userDataDir: managedProfilePath(profilesDir, id) },
         startupUrls: selectedSite
           ? [selectedSite.url, ...(input.startupUrls ?? []).filter((url) => url !== selectedSite.url)]
           : input.startupUrls ?? [],
@@ -1541,21 +1541,6 @@ export function createHandlers(deps: HandlerDeps): Handlers {
       }
       await deps.openArtifact(path);
     },
-
-    'sync:push': async (profileId) => {
-      const profile = requireProfile(profileId);
-      const revision = profile.storage.remoteRevision + 1;
-      deps.profileRepo.save({
-        ...profile,
-        storage: { ...profile.storage, remoteRevision: revision },
-      });
-      return { revision };
-    },
-
-    'sync:pull': async (profileId) => ({
-      revision: requireProfile(profileId).storage.remoteRevision,
-      applied: false,
-    }),
 
     'app:info': async () => ({ version: '0.1.0', platform: process.platform }),
   };

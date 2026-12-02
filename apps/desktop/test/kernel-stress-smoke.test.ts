@@ -51,7 +51,7 @@ function makeProfile(dir: string, index: number): BrowserProfile {
     proxyId: id,
     ownerId: 'local-user',
     sharedWith: [],
-    storage: { userDataDir: join(dir, id), remoteRevision: 0, syncMode: 'local-only' },
+    storage: { userDataDir: join(dir, id) },
     startupUrls: [],
     status: 'idle',
     createdAt: now,

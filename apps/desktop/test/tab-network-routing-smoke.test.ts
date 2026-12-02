@@ -98,7 +98,7 @@ function makeProfile(dir: string, id: string): BrowserProfile {
       seed: `t68-${id}`, platform: 'host', catalogVersion: CURRENT_CATALOG_VERSION,
     }),
     proxyId: `${id}-primary`, ownerId: 'local-user', sharedWith: [],
-    storage: { userDataDir: join(dir, id), remoteRevision: 0, syncMode: 'local-only' },
+    storage: { userDataDir: join(dir, id) },
     startupUrls: [], status: 'idle', createdAt: now, updatedAt: now,
   };
 }

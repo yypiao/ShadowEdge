@@ -18,7 +18,7 @@ function profile(): BrowserProfile {
     platformSiteId: 'amazon-us', platformPolicyVersion: '2026-11-06.1', kernel: 'chromium-cdp',
     fingerprint: generateFingerprint({ seed: 'policy-migration', platform: 'host' }),
     ownerId: 'local-user', sharedWith: [],
-    storage: { userDataDir: 'profiles/policy-migration', remoteRevision: 0, syncMode: 'local-only' },
+    storage: { userDataDir: 'profiles/policy-migration' },
     startupUrls: ['https://www.amazon.com/'], status: 'idle', createdAt: now, updatedAt: now,
   };
 }

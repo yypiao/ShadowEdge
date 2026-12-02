@@ -86,10 +86,10 @@ function rowToProfile(row: ProfileRow): BrowserProfile {
     proxyFailover: row.backup_proxy_id ? { enabled: row.proxy_failover_enabled !== 0 } : undefined,
     ownerId: row.owner_id,
     sharedWith: JSON.parse(row.shared_with) as BrowserProfile['sharedWith'],
-    storage: JSON.parse(row.storage) as BrowserProfile['storage'],
+    storage: rowToStorage(row.storage),
     startupUrls: JSON.parse(row.startup_urls) as string[],
     notes: row.notes ?? undefined,
-    status: row.status as BrowserProfile['status'],
+    status: row.status === 'syncing' ? 'idle' : row.status as BrowserProfile['status'],
     lastUsedAt: row.last_used_at ?? undefined,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
@@ -258,8 +258,14 @@ export class ProfileRepository {
   /** 进程重启后没有可恢复的运行上下文，持久化的活跃状态必须统一归零。 */
   resetActiveStatuses(): number {
     const result = this.handle.db
-      .prepare("UPDATE profiles SET status = 'idle' WHERE status IN ('running', 'launching')")
+      .prepare("UPDATE profiles SET status = 'idle' WHERE status IN ('running', 'launching', 'syncing')")
       .run();
     return Number(result.changes);
   }
+}
+
+function rowToStorage(value: string): BrowserProfile['storage'] {
+  const storage = JSON.parse(value) as BrowserProfile['storage'];
+  // 旧记录可能带 remoteRevision/syncMode；只读取仍有效的本地目录字段。
+  return { userDataDir: storage.userDataDir };
 }

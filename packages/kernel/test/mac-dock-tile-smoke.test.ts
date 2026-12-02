@@ -15,7 +15,7 @@ function makeProfile(id: string, name: string, userDataDir: string): BrowserProf
   return {
     id, orgId: 'local', name, kernel: 'chromium-patched',
     fingerprint: generateFingerprint({ seed: `dock-${id}` }), ownerId: 'local', sharedWith: [],
-    storage: { userDataDir, remoteRevision: 0, syncMode: 'local-only' }, startupUrls: [],
+    storage: { userDataDir }, startupUrls: [],
     status: 'idle', createdAt: now, updatedAt: now,
   };
 }

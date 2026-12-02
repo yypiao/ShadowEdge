@@ -203,9 +203,7 @@ export function importProfileBackup(
     ownerId: 'local-user',
     sharedWith: [],
     storage: {
-      ...payload.profile.storage,
       userDataDir: managedProfilePath(deps.profilesDir, id),
-      remoteRevision: 0,
     },
     status: 'idle',
     createdAt: now,
@@ -356,7 +354,6 @@ export function isBrowserProfile(value: unknown): value is BrowserProfile {
     (value.backupProxyUpstreamId !== undefined && typeof value.backupProxyUpstreamId !== 'string') ||
     (value.proxyFailover !== undefined && (!isRecord(value.proxyFailover) || typeof value.proxyFailover.enabled !== 'boolean')) ||
     !isRecord(value.storage) || typeof value.storage.userDataDir !== 'string' ||
-    !['auto', 'manual', 'local-only'].includes(String(value.storage.syncMode)) ||
     !['chromium-patched', 'chromium-cdp', 'firefox-gecko'].includes(String(value.kernel)) ||
     !Array.isArray(value.startupUrls) ||
     !value.startupUrls.every((url) => typeof url === 'string') ||

@@ -44,7 +44,7 @@ function profile(id: string, proxyId: string, root: string): BrowserProfile {
   return {
     id, orgId: 'local', name: id, kernel: 'chromium-patched', proxyId,
     fingerprint: generateFingerprint({ seed: `clash-smoke-${id}` }), ownerId: 'local', sharedWith: [],
-    storage: { userDataDir: join(root, id), remoteRevision: 0, syncMode: 'local-only' },
+    storage: { userDataDir: join(root, id) },
     startupUrls: ['about:blank'], status: 'idle', createdAt: now, updatedAt: now,
   };
 }

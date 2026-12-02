@@ -25,7 +25,7 @@ function profile(id) {
     id, orgId: 'local', name: id, kernel: 'chromium-patched',
     fingerprint: generateFingerprint({ seed: id, platform: 'host', catalogVersion: '156.0.8078.91' }),
     ownerId: 'local', sharedWith: [],
-    storage: { userDataDir, remoteRevision: 0, syncMode: 'local-only' },
+    storage: { userDataDir },
     startupUrls: [], status: 'idle', createdAt: startedAt, updatedAt: startedAt,
   };
 }

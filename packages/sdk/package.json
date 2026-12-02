@@ -2,7 +2,7 @@
   "name": "@shadowedge/sdk",
   "version": "0.1.0",
   "private": true,
-  "description": "ShadowEdge OpenAPI 客户端与本地自动化 SDK",
+  "description": "ShadowEdge SDK（真实 OpenAPI 契约发布前不导出远端客户端）",
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",

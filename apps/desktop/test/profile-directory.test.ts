@@ -29,7 +29,7 @@ describe('环境数据目录迁移与删除', () => {
       id: 'profile-one', orgId: 'local', name: 'one', kernel: 'chromium-patched',
       fingerprint: generateFingerprint({ seed: 'directory-test', catalogVersion: CURRENT_CATALOG_VERSION }),
       ownerId: 'local-user', sharedWith: [],
-      storage: { userDataDir: 'profiles/profile-one', remoteRevision: 0, syncMode: 'auto' },
+      storage: { userDataDir: 'profiles/profile-one' },
       startupUrls: [], status: 'idle', createdAt: now, updatedAt: now,
     };
     repository.save(profile);

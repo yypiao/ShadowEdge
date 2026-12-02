@@ -20,7 +20,7 @@ function makeSpec(): Parameters<KernelDriver['launch']>[0] {
     fingerprint: generateFingerprint({ seed: 'chromium-cdp-test' }),
     ownerId: 'local-user',
     sharedWith: [],
-    storage: { userDataDir: 'profiles/p1', remoteRevision: 0, syncMode: 'local-only' },
+    storage: { userDataDir: 'profiles/p1' },
     startupUrls: [],
     status: 'idle',
     createdAt: now,

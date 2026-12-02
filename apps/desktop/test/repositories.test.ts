@@ -19,7 +19,7 @@ function makeProfile(id: string): BrowserProfile {
     fingerprint: generateFingerprint({ seed: 'seed-' + id }),
     ownerId: 'local-user',
     sharedWith: [],
-    storage: { userDataDir: `profiles/${id}`, remoteRevision: 0, syncMode: 'auto' },
+    storage: { userDataDir: `profiles/${id}` },
     startupUrls: [],
     status: 'idle',
     createdAt: now,
@@ -47,6 +47,14 @@ describe('本地持久层', () => {
     expect(back).toBeDefined();
     expect(JSON.stringify(back!.fingerprint)).toBe(JSON.stringify(p.fingerprint));
     expect(back!.name).toBe('env-p1');
+  });
+
+  it('读取旧环境时移除已废弃的云同步字段', () => {
+    profiles.save(makeProfile('legacy-storage'));
+    handle.db.prepare('UPDATE profiles SET storage = ? WHERE id = ?').run(JSON.stringify({
+      userDataDir: 'profiles/legacy-storage', remoteRevision: 7, syncMode: 'auto',
+    }), 'legacy-storage');
+    expect(profiles.get('legacy-storage')?.storage).toEqual({ userDataDir: 'profiles/legacy-storage' });
   });
 
   it('环境更新与删除', () => {
@@ -107,15 +115,18 @@ describe('本地持久层', () => {
     expect(sessions.sweepOrphans()).toBe(1);
   });
 
-  it('重启恢复只清理运行中和启动中的假状态', () => {
+  it('重启恢复清理运行中、启动中和历史同步假状态', () => {
     profiles.save({ ...makeProfile('active-1'), status: 'running' });
     profiles.save({ ...makeProfile('active-2'), status: 'launching' });
     profiles.save({ ...makeProfile('inactive'), status: 'idle' });
+    profiles.save(makeProfile('legacy-syncing'));
+    handle.db.prepare("UPDATE profiles SET status = 'syncing' WHERE id = 'legacy-syncing'").run();
 
-    expect(profiles.resetActiveStatuses()).toBe(2);
+    expect(profiles.resetActiveStatuses()).toBe(3);
     expect(profiles.get('active-1')?.status).toBe('idle');
     expect(profiles.get('active-2')?.status).toBe('idle');
     expect(profiles.get('inactive')?.status).toBe('idle');
+    expect(profiles.get('legacy-syncing')?.status).toBe('idle');
     expect(profiles.resetActiveStatuses()).toBe(0);
   });
 

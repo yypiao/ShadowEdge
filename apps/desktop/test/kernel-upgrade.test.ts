@@ -130,7 +130,7 @@ describe('按环境固定内核版本与升级灰度', () => {
     expect(clone.kernelUpgradeSourceId).toBe(source.id);
     expect(clone.kernelVersion).toBe('2.0.0');
     expect(clone.fingerprint).toEqual(source.fingerprint);
-    expect(clone.storage.syncMode).toBe('local-only');
+    expect(clone.storage).toEqual({ userDataDir: join(dir, 'profiles', clone.id) });
     expect(states.reveal(clone.id)).toEqual(states.reveal(source.id));
     const before = profiles.get(source.id)!;
     await expect(handlers['profile:commitKernelUpgrade']({
@@ -162,7 +162,7 @@ describe('按环境固定内核版本与升级灰度', () => {
     const legacy: BrowserProfile = {
       id: 'legacy', orgId: 'local', name: 'legacy', kernel: 'chromium-patched',
       fingerprint: generateFingerprint({ seed: 'legacy-kernel' }), ownerId: 'local', sharedWith: [],
-      storage: { userDataDir: join(dir, 'legacy'), remoteRevision: 0, syncMode: 'local-only' },
+      storage: { userDataDir: join(dir, 'legacy') },
       startupUrls: [], status: 'idle', createdAt: now, updatedAt: now,
     };
     profiles.save(legacy);

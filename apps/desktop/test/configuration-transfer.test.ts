@@ -24,7 +24,7 @@ function makeProfile(): BrowserProfile {
     id: 'sync-totp-profile', orgId: 'local', name: 'sync-totp-profile', tags: [],
     kernel: 'chromium-patched', fingerprint: generateFingerprint({ seed: 'sync-totp-profile' }),
     ownerId: 'local', sharedWith: [],
-    storage: { userDataDir: 'profiles/sync-totp', remoteRevision: 0, syncMode: 'local-only' },
+    storage: { userDataDir: 'profiles/sync-totp' },
     startupUrls: [], status: 'idle', createdAt: now, updatedAt: now,
   };
 }

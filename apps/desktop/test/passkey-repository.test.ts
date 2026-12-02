@@ -40,7 +40,7 @@ function makeProfile(): BrowserProfile {
     fingerprint: generateFingerprint({ seed: 'passkey-profile' }),
     ownerId: 'local',
     sharedWith: [],
-    storage: { userDataDir: 'profiles/passkey', remoteRevision: 0, syncMode: 'local-only' },
+    storage: { userDataDir: 'profiles/passkey' },
     startupUrls: [],
     status: 'idle',
     createdAt: now,

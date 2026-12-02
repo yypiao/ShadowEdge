@@ -30,7 +30,7 @@ describe('实例个性化配置', () => {
       id: 'appearance-one', orgId: 'local', name: input.name, appearance: input.appearance,
       kernel: 'chromium-patched', fingerprint: generateFingerprint({ seed: 'appearance-one' }),
       ownerId: 'local', sharedWith: [],
-      storage: { userDataDir: '/tmp/appearance-one', remoteRevision: 0, syncMode: 'local-only' },
+      storage: { userDataDir: '/tmp/appearance-one' },
       startupUrls: [], status: 'idle', createdAt: now, updatedAt: now,
     };
     repository.save(profile);

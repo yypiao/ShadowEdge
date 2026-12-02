@@ -15,7 +15,7 @@ function makeProfile(id = 'lifecycle'): BrowserProfile {
     fingerprint: generateFingerprint({ seed: `lifecycle-${id}` }),
     ownerId: 'local',
     sharedWith: [],
-    storage: { userDataDir: `profiles/${id}`, remoteRevision: 0, syncMode: 'local-only' },
+    storage: { userDataDir: `profiles/${id}` },
     startupUrls: [],
     status: 'idle',
     createdAt: now,

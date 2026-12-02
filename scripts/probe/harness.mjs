@@ -21,7 +21,7 @@ function profile(id, seed, userDataDir, proxyId, catalogVersion) {
     fingerprint: generateFingerprint({ seed, platform: 'host', catalogVersion: catalogVersion ?? '131.0.6778.86' }),
     ownerId: 'local-probe',
     sharedWith: [],
-    storage: { userDataDir, remoteRevision: 0, syncMode: 'local-only' },
+    storage: { userDataDir },
     startupUrls: [],
     ...(proxyId ? { proxyId } : {}),
     status: 'idle',

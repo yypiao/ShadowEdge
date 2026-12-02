@@ -77,9 +77,7 @@ describe.skipIf(!SMOKE)('RPA 硬超时与取消真实 Chromium 链路', () => {
       sharedWith: [],
       storage: {
         userDataDir: join(dir, 'profile'),
-        remoteRevision: 0,
-        syncMode: 'local-only',
-      },
+        },
       startupUrls: [],
       status: 'idle',
       createdAt: now,

@@ -82,7 +82,7 @@ describe.skipIf(!SMOKE)('Chromium 全 Worker 作用域原生画像', () => {
       fingerprint,
       ownerId: 'local',
       sharedWith: [],
-      storage: { userDataDir: join(dir, 'profile'), remoteRevision: 0, syncMode: 'local-only' },
+      storage: { userDataDir: join(dir, 'profile') },
       startupUrls: [],
       status: 'idle',
       createdAt: now,

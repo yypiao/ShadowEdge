@@ -1,26 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { SyncCipherEnvelope, SyncObject, SyncResourceType, Uuid } from '@shadowedge/core';
-import { EnvelopeCrypto } from '@shadowedge/crypto';
-
-export interface SyncSnapshot {
-  profileId: Uuid;
-  revision: number;
-  payload: { ciphertext: string; wrappedKey: string; iv: string };
-  checksum: string;
-  createdAt: string;
-}
-
-/** 保留旧单环境 API；个人工作区同步使用下面的逐资源上下文密文。 */
-export class SyncManager {
-  constructor(private crypto: EnvelopeCrypto) {}
-  async push(profileId: Uuid, data: unknown, currentRevision: number): Promise<SyncSnapshot> {
-    const sealed = this.crypto.seal(JSON.stringify(data), 'sync-payload');
-    return { profileId, revision: currentRevision + 1, payload: sealed, checksum: '', createdAt: new Date().toISOString() };
-  }
-  async pull(snapshot: SyncSnapshot): Promise<unknown> {
-    return JSON.parse(this.crypto.unseal(snapshot.payload.ciphertext, snapshot.payload.wrappedKey, snapshot.payload.iv, 'sync-payload'));
-  }
-}
+import type { EnvelopeCrypto } from '@shadowedge/crypto';
 
 export function syncContext(workspaceId: Uuid, type: SyncResourceType, id: Uuid, revision: number, schemaVersion: number): string {
   return `${workspaceId}:${type}:${id}:${revision}:schema-${schemaVersion}`;

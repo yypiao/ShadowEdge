@@ -70,7 +70,7 @@ describe.skipIf(!SMOKE)('T71 TikTok 真实站点与出口验收', () => {
       proxyFailover: { enabled: true },
       ownerId: 'local-user',
       sharedWith: [],
-      storage: { userDataDir: join(dir, 'profile'), remoteRevision: 0, syncMode: 'local-only' },
+      storage: { userDataDir: join(dir, 'profile') },
       startupUrls: [],
       status: 'idle',
       createdAt: now,

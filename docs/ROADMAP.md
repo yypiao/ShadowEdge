@@ -9,8 +9,8 @@
 - [x] 加密模块（`crypto/`）
 - [x] 内核适配层（`kernel/`）
 - [x] RPA 引擎骨架（`rpa/`）
-- [x] 同步管理器（`sync/`）
-- [x] OpenAPI 客户端（`sdk/`）
+- [x] 个人配置逐资源密文同步工具（`sync/`）
+- [ ] 真实 OpenAPI 客户端（`sdk/`；旧 profiles/proxies 演示客户端已移除）
 - [x] Electron 主进程 + IPC 桥接 + React 渲染层
 - [x] Go 后端（`apps/server/`）
 - [ ] 架构文档、路线图、反检测技术方案
@@ -53,8 +53,8 @@
 
 ## Phase 5 — 云同步与跨设备
 
-- [ ] 环境配置云端同步
-- [ ] 加密 Cookie 增量同步
+- [x] 个人工作区配置云端同步（不含店铺登录态）
+- [x] 明确不做环境 Cookie/Storage 云同步；提供本机加密版本与备份
 - [ ] 冲突检测与手动解决
 - [ ] 手机端远程控制（WebSocket 隧道）
 

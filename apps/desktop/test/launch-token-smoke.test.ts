@@ -77,7 +77,7 @@ describe.skipIf(!SMOKE)('Chromium 启动令牌原生校验', () => {
       fingerprint,
       ownerId: 'local',
       sharedWith: [],
-      storage: { userDataDir: join(dir, 'profile'), remoteRevision: 0, syncMode: 'local-only' },
+      storage: { userDataDir: join(dir, 'profile') },
       startupUrls: [],
       status: 'idle',
       createdAt: now,

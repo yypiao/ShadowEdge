@@ -10,7 +10,7 @@ function makeProfile(timezone?: string): BrowserProfile {
   return {
     id: 'p1', orgId: 'local', name: 'gate-env', kernel: 'chromium-patched',
     fingerprint, proxyId: 'px1', ownerId: 'local-user', sharedWith: [],
-    storage: { userDataDir: 'profiles/p1', remoteRevision: 0, syncMode: 'auto' },
+    storage: { userDataDir: 'profiles/p1' },
     startupUrls: [], status: 'idle', createdAt: now, updatedAt: now,
   };
 }

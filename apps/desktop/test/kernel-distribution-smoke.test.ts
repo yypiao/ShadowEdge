@@ -35,7 +35,7 @@ describe.skipIf(!ENABLED)('完整 Chromium 签名包真实安装', () => {
       fingerprint: generateFingerprint({ seed: id, platform: 'host' }),
       kernelVersion: process.env.SHADOWEDGE_TEST_KERNEL_VERSION,
       ownerId: 'local', sharedWith: [],
-      storage: { userDataDir: join(dataDir, 'profile'), remoteRevision: 0, syncMode: 'local-only' as const },
+      storage: { userDataDir: join(dataDir, 'profile') },
       startupUrls: [], status: 'idle' as const, createdAt: now, updatedAt: now,
     };
     try {

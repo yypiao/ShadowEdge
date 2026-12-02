@@ -196,7 +196,7 @@ try {
     }),
     proxyId: 'controlled-primary', backupProxyId: 'controlled-backup', proxyFailover: { enabled: true },
     ownerId: 'local', sharedWith: [],
-    storage: { userDataDir: join(root, 'profile'), remoteRevision: 0, syncMode: 'local-only' },
+    storage: { userDataDir: join(root, 'profile') },
     startupUrls: [], status: 'idle', createdAt: startedAt, updatedAt: startedAt,
   };
   const routes = new Map([

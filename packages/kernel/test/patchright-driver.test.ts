@@ -17,7 +17,7 @@ function makeSpec(
     fingerprint: generateFingerprint({ seed: 'driver-test' }),
     ownerId: 'local-user',
     sharedWith: [],
-    storage: { userDataDir: 'profiles/p1', remoteRevision: 0, syncMode: 'auto' },
+    storage: { userDataDir: 'profiles/p1' },
     startupUrls: [],
     status: 'idle',
     createdAt: now,

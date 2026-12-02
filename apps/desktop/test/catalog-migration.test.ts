@@ -47,7 +47,7 @@ describe('catalogVersion 数据库迁移', () => {
       fingerprint: original,
       ownerId: 'local',
       sharedWith: [],
-      storage: { userDataDir: 'profiles/legacy', remoteRevision: 0, syncMode: 'local-only' },
+      storage: { userDataDir: 'profiles/legacy' },
       startupUrls: [],
       status: 'idle',
       createdAt: now,

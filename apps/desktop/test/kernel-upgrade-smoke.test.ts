@@ -37,7 +37,7 @@ describe.skipIf(!ENABLED)('双真实 Release 内核灰度升级', () => {
       id: 't36-real-upgrade', orgId: 'local', name: 't36-real-upgrade', kernel: 'chromium-cdp',
       fingerprint: generateFingerprint({ seed: 't36-real-upgrade', platform: 'host', catalogVersion: '131.0.6778.86' }),
       kernelVersion: oldVersion, ownerId: 'local', sharedWith: [],
-      storage: { userDataDir: join(dataDir, 'profiles', 't36-real-upgrade'), remoteRevision: 0, syncMode: 'local-only' },
+      storage: { userDataDir: join(dataDir, 'profiles', 't36-real-upgrade') },
       startupUrls: [], status: 'idle', createdAt: now, updatedAt: now,
     };
     const snapshot = async (profile: BrowserProfile) => {
