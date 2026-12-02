@@ -31,10 +31,10 @@ export interface FailoverRelayTiming {
 const DEFAULT_TIMING: FailoverRelayTiming = {
   globalFailureWindowMs: 10_000,
   globalFailureHostThreshold: 3,
-  hostCooldownsMs: [30_000, 120_000, 300_000],
+  hostCooldownsMs: [2_000],
   evidenceMinIntervalMs: 60_000,
   evidenceRequired: 3,
-  recoverySuccessThreshold: 2,
+  recoverySuccessThreshold: 1,
   recoveryDelaysMs: [5_000, 15_000, 30_000, 60_000],
 };
 
@@ -48,6 +48,10 @@ export interface FailoverRelayOptions {
   timeoutMs?: number;
   enabled?: boolean;
   resourceRoutes?: ProxyResourceRoute[];
+  /** 兼容旧调用方；默认绝不把单目标故障扩散到整个环境。 */
+  globalFailover?: boolean;
+  /** 兼容旧调用方；默认绝不自动学习固定备用规则。 */
+  automaticResourceLearning?: boolean;
   /** 强制实时完整链路检查；全局故障判定和恢复都不能读取健康缓存。 */
   checkPrimary?: () => Promise<boolean>;
   onResourceRouteLearned?: (route: ProxyResourceRoute) => void;
@@ -99,12 +103,13 @@ function classify(error: unknown): FailureClassification {
 const iso = (timestamp: number): string => new Date(timestamp).toISOString();
 
 const targetFromKey = (key: string): ReturnType<typeof normalizeProxyTarget> => {
-  const url = new URL(key);
-  const scheme = url.protocol === 'http:' ? 'http' : 'https';
+  const separator = key.lastIndexOf(':');
+  const host = key.startsWith('[') ? key.slice(1, key.indexOf(']')) : key.slice(0, separator);
+  const port = Number(key.slice(separator + 1));
   return normalizeProxyTarget({
-    host: url.hostname,
-    port: Number(url.port || (scheme === 'https' ? 443 : 80)),
-    scheme,
+    host,
+    port,
+    scheme: port === 80 ? 'http' : 'https',
   });
 };
 
@@ -145,7 +150,7 @@ export async function startFailoverRelay(
   const fixedState = (route: ProxyResourceRoute): ProxyRouteState => ({
     profileId: options.profileId,
     scope: 'host',
-    host: normalizeProxyTarget(route).host,
+    host: normalizeProxyTarget(route).domain,
     port: route.port,
     scheme: route.scheme,
     active: 'backup',
@@ -325,6 +330,7 @@ export async function startFailoverRelay(
   }
 
   function notePrimaryFailure(key: string, classification: FailureClassification): 'host' | 'profile' {
+    if (!options.globalFailover) return 'host';
     if (classification.scope === 'profile') {
       // 认证错误是确定性的；TCP 抖动只兜底当前主机，必须由完整链路或连续失败确认全局故障。
       if (classification.reason === 'PRIMARY_PROXY_AUTH_FAILED') {
@@ -353,7 +359,7 @@ export async function startFailoverRelay(
   }
 
   function recordResourceEvidence(key: string): void {
-    if (!options.checkPrimary || !options.onResourceRouteLearned || profileRoute ||
+    if (!options.automaticResourceLearning || !options.checkPrimary || !options.onResourceRouteLearned || profileRoute ||
       resourceRoutes.has(key) || evidenceChecks.has(key)) return;
     const previous = evidence.get(key);
     const now = Date.now();

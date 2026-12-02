@@ -495,7 +495,13 @@ export function createHandlers(deps: HandlerDeps): Handlers {
     'auth:register': async (input) => deps.authClient?.register(input) ?? identityServiceUnavailable(),
     'auth:verifyEmail': async (input) => deps.authClient?.verifyEmail(input) ?? identityServiceUnavailable(),
     'auth:resendVerification': async (input) => deps.authClient?.resendVerification(input) ?? identityServiceUnavailable(),
-    'auth:login': async (input) => deps.authClient?.login(input) ?? identityServiceUnavailable(),
+    'auth:login': async (input) => {
+      const client = deps.authClient ?? identityServiceUnavailable();
+      const session = await client.login(input);
+      // 登录已经成功时，离线或旧版恢复流程不能把用户误判为登录失败。
+      await deps.personalSync?.syncAfterLogin().catch(() => undefined);
+      return session;
+    },
     'auth:logout': async () => {
       const client = deps.authClient ?? identityServiceUnavailable();
       await client.logout();

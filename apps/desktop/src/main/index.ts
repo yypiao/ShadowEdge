@@ -33,6 +33,7 @@ import { GroupRepository } from './services/group-repository.js';
 import { migrateProfileDirectories } from './services/profile-directory.js';
 import { recoverWorkspaceBackupDirectories } from './services/workspace-backup.js';
 import { sendRendererEvent } from './services/renderer-events.js';
+import { focusMainWindow } from './services/main-window.js';
 import { SecureJsonStore } from './services/secure-store.js';
 import { AuthClient } from './services/auth-client.js';
 import { WorkspaceKeys } from './services/workspace-keys.js';
@@ -94,7 +95,7 @@ function registerRendererProtocol(): void {
 }
 
 function createWindow(): void {
-  mainWindow = new BrowserWindow({
+  const window = new BrowserWindow({
     width: 1440,
     height: 900,
     minWidth: 1080,
@@ -111,19 +112,25 @@ function createWindow(): void {
       webSecurity: true,
     },
   });
+  mainWindow = window;
 
-  mainWindow.on('ready-to-show', () => mainWindow?.show());
+  window.on('ready-to-show', () => {
+    if (!window.isDestroyed()) window.show();
+  });
+  window.once('closed', () => {
+    if (mainWindow === window) mainWindow = null;
+  });
 
   // 外部链接一律交给系统浏览器，避免在应用内产生非受控会话。
-  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
+  window.webContents.setWindowOpenHandler(({ url }) => {
     void shell.openExternal(url);
     return { action: 'deny' };
   });
 
   if (process.env.ELECTRON_RENDERER_URL) {
-    void mainWindow.loadURL(process.env.ELECTRON_RENDERER_URL);
+    void window.loadURL(process.env.ELECTRON_RENDERER_URL);
   } else {
-    void mainWindow.loadURL(`${RENDERER_SCHEME}://app/index.html`);
+    void window.loadURL(`${RENDERER_SCHEME}://app/index.html`);
   }
 }
 
@@ -290,21 +297,25 @@ function registerIpc(): void {
     });
   }
 
-  // 已绑定设备在重启后自动续传；未绑定设备与离线本地工作区不做任何自动覆盖。
-  if (personalSync.getBindingView().binding && authClient.getSession()) {
-    void personalSync.syncNow().catch((error: unknown) => {
-      logger.warn('启动时增量同步未完成，本地功能继续可用', { error: String(error) });
+  // 已登录工作区启动后自动同步；仅空本地工作区允许自动恢复，非空冲突仍需人工确认。
+  if (authClient.getSession()) {
+    void personalSync.syncAfterLogin().catch((error: unknown) => {
+      logger.warn('启动时自动同步未完成，本地功能继续可用', { error: String(error) });
     });
   }
+  const syncTimer = setInterval(() => {
+    if (shutdownStarted || !authClient.getSession()) return;
+    // 定时器只负责增量同步；冲突与旧版恢复提示保存在状态中，不打断当前操作。
+    void personalSync.syncAfterLogin().catch(() => undefined);
+  }, 30_000);
+  syncTimer.unref();
 
 }
 
 const singleInstance = app.requestSingleInstanceLock();
 if (!singleInstance) app.quit();
 app.on('second-instance', () => {
-  if (!mainWindow) return;
-  if (mainWindow.isMinimized()) mainWindow.restore();
-  mainWindow.focus();
+  if (!focusMainWindow(mainWindow) && app.isReady() && !shutdownStarted) createWindow();
 });
 
 if (singleInstance) app.whenReady().then(() => {

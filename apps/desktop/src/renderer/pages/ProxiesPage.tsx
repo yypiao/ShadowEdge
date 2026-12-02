@@ -113,7 +113,7 @@ export function ProxiesPage() {
                 </div>
                 {health && <div className={`health-details ${health.reachable ? '' : 'danger'}`}>
                   {health.reachable ? <>
-                    <div className="health-primary"><Icon name="check" size={14} /><strong>出口 {health.exitIp}</strong>{health.geo && <span>{health.geo.country} {health.geo.city ?? ''} · {health.geo.timezone ?? ''}</span>}{health.latencyMs !== undefined && <span className="latency">{health.latencyMs} ms</span>}</div>
+                    <div className="health-primary"><Icon name="check" size={14} /><strong>出口 {health.exitIp}</strong>{health.geo && <span>{health.geo.country} {health.geo.city ?? ''} · {health.geo.timezone ?? ''}</span>}</div>
                     <div className={`risk-line ${riskTone}`}>{riskText(health)}</div>
                     {health.risk && <div className="health-meta">{health.risk.sources.map((source) => `${SOURCE_LABELS[source.id]}：${source.status === 'clear' ? '未命中' : source.status === 'listed' ? '命中' : '未确认'}`).join(' · ')}</div>}
                     {health.cache && <div className="health-meta">{health.cache.hit ? '缓存结果' : '实时结果'} · 缓存到期 {new Date(health.cache.expiresAt).toLocaleTimeString()}</div>}

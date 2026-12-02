@@ -7,7 +7,6 @@ import type {
   ProxyHealth,
   ProxyResourceRoute,
   ProxyRouteReason,
-  ProxyRouteState,
 } from '@shadowedge/core';
 import { LOCAL_BACKUP_PROXY_ID } from '@shadowedge/core/proxy';
 import { localProxyRouteLabel, proxyRouteLabel } from './proxy-display.js';
@@ -27,8 +26,8 @@ const REASON_LABELS: Record<ProxyRouteReason, string> = {
 
 function healthText(health?: ProxyHealth): string {
   if (!health) return '尚未检查';
-  if (!health.reachable) return `不可用${health.latencyMs !== undefined ? ` · ${health.latencyMs}ms` : ''}`;
-  return `可用${health.latencyMs !== undefined ? ` · ${health.latencyMs}ms` : ''}`;
+  // latencyMs 是包含目标网站响应和风险查询的完整检测耗时，不代表代理网络延迟。
+  return health.reachable ? '可用' : '不可用';
 }
 
 interface Props {
@@ -136,9 +135,10 @@ export function ProxyChainPanel({ profile, proxies, health, route, onRestart }: 
   const backupHealth = result?.backup ?? (profile.backupProxyId ? health[profile.backupProxyId] : undefined);
   const presentation = activeRoute ? presentProxyRoute(activeRoute, primaryHealth) : undefined;
   const routeDetails = activeRoute?.routes.filter((item) => item.active !== 'primary') ?? [];
+  const temporaryBackups = routeDetails.filter((item) => item.kind === 'temporary-host' && item.active === 'backup');
+  const nextPrimaryRetry = temporaryBackups.map((item) => item.retryPrimaryAt).filter((value) => value !== undefined).sort()[0];
   const hasTemporaryRoute = routeDetails.some((item) => item.kind !== 'fixed-resource');
   const primaryRecovered = presentation?.primaryRecovered === true && hasTemporaryRoute;
-  const canPin = (item: ProxyRouteState): boolean => item.kind === 'temporary-host' && Boolean(item.host);
 
   return (
     <div style={{ marginTop: 8, padding: 9, borderRadius: 6, background: '#f8fafc', fontSize: 11, lineHeight: 1.55 }}>
@@ -164,19 +164,19 @@ export function ProxyChainPanel({ profile, proxies, health, route, onRestart }: 
           全局临时备用中：主代理已连续恢复 {activeRoute.primaryRecovery.consecutiveSuccesses} 次，达到 2 次后自动切回。
         </div>
       )}
+      {temporaryBackups.length > 0 && (
+        <div style={{ color: '#1d4ed8', marginTop: 4 }}>
+          主代理优先 · 仅 {temporaryBackups.length} 个故障域名临时使用备用；2 秒后可重试主代理，首次成功立即切回。
+          {nextPrimaryRetry && ` 下次重试：${new Date(nextPrimaryRetry).toLocaleTimeString()}。`}
+        </div>
+      )}
       {routeDetails.length > 0 && (
         <div style={{ color: '#9a3412', marginTop: 4 }}>
           {routeDetails.slice(0, 4).map((item) => (
             <div key={`${item.kind}-${item.scope}-${item.host ?? 'profile'}`}>
               {item.host ?? '整个环境'} · {item.kind === 'fixed-resource' ? '固定资源' : '临时故障'}
               {item.reason ? ` · ${REASON_LABELS[item.reason]}` : ''}
-              {item.retryPrimaryAt ? ` · 冷却后重试主代理` : ''}
-              {canPin(item) && (
-                <button type="button" disabled={busy !== null} style={{ marginLeft: 5 }}
-                  onClick={() => void saveResourceRoute(item.host!, item.port, item.scheme)}>
-                  始终走备用
-                </button>
-              )}
+              {item.retryPrimaryAt ? ` · ${new Date(item.retryPrimaryAt).toLocaleTimeString()} 后优先重试主代理` : ''}
             </div>
           ))}
           {routeDetails.length > 4 && <div>另有 {routeDetails.length - 4} 个目标使用备用路由</div>}
@@ -184,7 +184,7 @@ export function ProxyChainPanel({ profile, proxies, health, route, onRestart }: 
       )}
       {profile.backupProxyId && (
         <div style={{ marginTop: 7, borderTop: '1px solid #e5e7eb', paddingTop: 6 }}>
-          <div style={{ color: '#4b5563' }}>固定资源分流（按协议、主机名和端口，默认 HTTPS；其它资源仍走主代理）：</div>
+          <div style={{ color: '#4b5563' }}>固定资源分流（按一级 + 二级域名和端口，覆盖其子域名；其它资源仍走主代理）：</div>
           {resourceRoutes.map((item) => (
             <div key={`${item.scheme}-${item.host}-${item.port}`} style={{ display: 'flex', gap: 5, alignItems: 'center' }}>
               <span style={{ flex: 1 }}>{item.host}:{item.port} · {item.source === 'learned' ? `自动学习（${item.evidenceCount} 次证据）` : '手动确认'}</span>

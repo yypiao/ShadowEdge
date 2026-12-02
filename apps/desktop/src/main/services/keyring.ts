@@ -1,9 +1,9 @@
 import { randomBytes } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { spawnSync } from 'node:child_process';
 import { ShadowEdgeError } from '@shadowedge/core';
 import { EnvelopeCrypto } from '@shadowedge/crypto';
+import { readMacOsKeychainSecret, writeMacOsKeychainSecret } from './macos-keychain.js';
 
 export interface KeychainAdapter {
   read(): string | undefined;
@@ -21,24 +21,12 @@ const KEYCHAIN_ACCOUNT = 'local-user';
 
 class MacOsKeychain implements KeychainAdapter {
   read(): string | undefined {
-    const result = spawnSync('/usr/bin/security', [
-      'find-generic-password', '-a', KEYCHAIN_ACCOUNT, '-s', KEYCHAIN_SERVICE, '-w',
-    ], { encoding: 'utf8' });
-    if (result.error) throw result.error;
-    if (result.status === 44) return undefined;
-    if (result.status !== 0) throw new Error('macOS Keychain 读取失败');
-    return result.stdout.trim();
+    return readMacOsKeychainSecret(KEYCHAIN_SERVICE, KEYCHAIN_ACCOUNT);
   }
 
   write(secret: string): void {
-    // -w 放在末尾让 security 从 stdin 读取，避免 KEK 出现在进程参数列表。
-    const result = spawnSync('/usr/bin/security', [
-      'add-generic-password', '-U', '-a', KEYCHAIN_ACCOUNT, '-s', KEYCHAIN_SERVICE, '-w',
-    ], { input: `${secret}\n${secret}\n`, encoding: 'utf8' });
-    if (result.error) throw result.error;
-    if (result.status !== 0 || this.read() !== secret) {
-      throw new Error('macOS Keychain 写入或读回校验失败');
-    }
+    writeMacOsKeychainSecret(KEYCHAIN_SERVICE, KEYCHAIN_ACCOUNT, secret);
+    if (this.read() !== secret) throw new Error('macOS Keychain 写入或读回校验失败');
   }
 }
 
