@@ -11,20 +11,30 @@ import { SecureJsonStore } from '../src/main/services/secure-store.js';
 describe('账号服务主机配置', () => {
   let dir: string;
   let previousInsecureStore: string | undefined;
+  let previousServerUrl: string | undefined;
   let server: Server | undefined;
 
   beforeEach(() => {
     dir = mkdtempSync(join(tmpdir(), 'shadowedge-auth-client-'));
     previousInsecureStore = process.env.SHADOWEDGE_INSECURE_SECRET_STORE;
+    previousServerUrl = process.env.SHADOWEDGE_SERVER_URL;
+    delete process.env.SHADOWEDGE_SERVER_URL;
     process.env.SHADOWEDGE_INSECURE_SECRET_STORE = '1';
   });
 
   afterEach(async () => {
     if (previousInsecureStore === undefined) delete process.env.SHADOWEDGE_INSECURE_SECRET_STORE;
     else process.env.SHADOWEDGE_INSECURE_SECRET_STORE = previousInsecureStore;
+    if (previousServerUrl === undefined) delete process.env.SHADOWEDGE_SERVER_URL;
+    else process.env.SHADOWEDGE_SERVER_URL = previousServerUrl;
     if (server) await new Promise<void>((resolve) => server!.close(() => resolve()));
     server = undefined;
     rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('默认使用公共账号服务', () => {
+    const client = new AuthClient(new SecureJsonStore(dir, 'auth-test'), () => 'device-one');
+    expect(client.getServerConfig()).toEqual({ url: 'https://br.lankun.xyz', source: 'default' });
   });
 
   it('规范化地址，保存自定义主机并在重启客户端后保留', () => {

@@ -90,7 +90,7 @@ export function AccountSyncPanel() {
     <div className="surface-card settings-card account-sync-card">
       <div className="section-heading"><div><h3 className="section-title">账号与个人配置云同步</h3><p className="section-description">跨设备加密同步环境、代理和自动化配置</p></div><Icon name="shield" size={18} /></div>
       <div className="server-connection">
-        <label className="field">账号服务主机地址<input className="input" value={serverUrl} onChange={(event) => setServerUrl(event.target.value)} placeholder="http://192.168.1.10:8787" inputMode="url" /></label>
+        <label className="field">账号服务主机地址<input className="input" value={serverUrl} onChange={(event) => setServerUrl(event.target.value)} placeholder="https://br.lankun.xyz" inputMode="url" /></label>
         <div className="inline-actions"><button type="button" className="button" disabled={busy || !serverUrl.trim()} onClick={() => void connectServer()}>保存并测试连接</button><span className={`status-pill ${serverConfig ? 'success' : 'warning'}`}>{serverConfig ? `当前：${serverConfig.url}` : '正在读取主机配置'}</span></div>
         <p className="form-hint">新电脑填写运行 钧界 服务的主机地址；HTTP 仅用于可信局域网，请勿暴露到公网。切换主机会退出当前账号。</p>
       </div>

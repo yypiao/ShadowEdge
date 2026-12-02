@@ -62,7 +62,7 @@ export class AuthClient {
   ) {
     const saved = store.read('server', storedServerConfig);
     const environmentUrl = baseUrl ?? process.env.SHADOWEDGE_SERVER_URL;
-    this.baseUrl = saved?.url ?? normalizeAuthServerUrl(environmentUrl ?? 'http://127.0.0.1:8787');
+    this.baseUrl = saved?.url ?? normalizeAuthServerUrl(environmentUrl ?? 'https://br.lankun.xyz');
     this.serverSource = saved?.source ?? (environmentUrl ? 'environment' : 'default');
   }
 
