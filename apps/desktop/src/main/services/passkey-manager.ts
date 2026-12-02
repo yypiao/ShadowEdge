@@ -12,6 +12,7 @@ interface PasskeyAttachment {
   page: Page;
   session: CDPSession;
   authenticatorId: string;
+  restoring: boolean;
 }
 
 interface PendingRegistration {
@@ -24,6 +25,7 @@ interface PendingRegistration {
 interface ProfilePasskeyRuntime {
   context: BrowserContext;
   attachments: Map<Page, Promise<PasskeyAttachment>>;
+  assertionQueue: Promise<void>;
   pending?: PendingRegistration;
   onPage: (page: Page) => void;
 }
@@ -59,6 +61,7 @@ export class PasskeyManager {
     const runtime: ProfilePasskeyRuntime = {
       context,
       attachments: new Map(),
+      assertionQueue: Promise.resolve(),
       onPage: () => undefined,
     };
     runtime.onPage = (page) => {
@@ -183,12 +186,17 @@ export class PasskeyManager {
       for (const { material } of this.repository.listMaterials(profileId)) {
         await session.send('WebAuthn.addCredential', { authenticatorId, credential: material });
       }
-      const attachment = { page, session, authenticatorId };
+      const attachment: PasskeyAttachment = { page, session, authenticatorId, restoring: false };
       session.on('WebAuthn.credentialAdded', (event) => {
-        void this.credentialAdded(profileId, event.credential).catch((error) => this.hooks.onError?.(error));
+        if (attachment.restoring) return;
+        void this.credentialAdded(profileId, attachment, event.credential).catch((error) => this.hooks.onError?.(error));
       });
       session.on('WebAuthn.credentialAsserted', (event) => {
-        void this.credentialAsserted(profileId, event.credential).catch((error) => this.hooks.onError?.(error));
+        const runtime = this.runtimes.get(profileId);
+        if (!runtime || attachment.restoring) return;
+        runtime.assertionQueue = runtime.assertionQueue
+          .then(() => this.credentialAsserted(profileId, attachment, event.credential))
+          .catch((error: unknown) => this.hooks.onError?.(error));
       });
       return attachment;
     } catch (error) {
@@ -197,7 +205,7 @@ export class PasskeyManager {
     }
   }
 
-  private async credentialAdded(profileId: Uuid, input: unknown): Promise<void> {
+  private async credentialAdded(profileId: Uuid, source: PasskeyAttachment, input: unknown): Promise<void> {
     const runtime = this.runtimes.get(profileId);
     if (!runtime?.pending) return;
     const material = parsePasskeyMaterial(input);
@@ -210,13 +218,53 @@ export class PasskeyManager {
     }
     const info = this.repository.create(runtime.pending.account, material);
     this.hooks.onRegistered?.(info);
+    await this.distributeCredential(profileId, source, material, false);
     this.settlePending(runtime, info);
   }
 
-  private async credentialAsserted(profileId: Uuid, input: unknown): Promise<void> {
+  private async credentialAsserted(profileId: Uuid, source: PasskeyAttachment, input: unknown): Promise<void> {
     const material = parsePasskeyMaterial(input);
     const info = this.repository.recordAssertion(profileId, material);
-    if (info) this.hooks.onAsserted?.(info);
+    if (!info) return;
+    this.hooks.onAsserted?.(info);
+    await this.distributeCredential(profileId, source, material, true);
+  }
+
+  private async distributeCredential(
+    profileId: Uuid,
+    source: PasskeyAttachment,
+    material: PasskeyCredentialMaterial,
+    replaceExisting: boolean,
+  ): Promise<void> {
+    const runtime = this.runtimes.get(profileId);
+    if (!runtime) return;
+    const results = await Promise.allSettled(runtime.attachments.values());
+    for (const result of results) {
+      if (result.status !== 'fulfilled') continue;
+      const attachment = result.value;
+      if (attachment === source || attachment.page.isClosed()) continue;
+      attachment.restoring = true;
+      try {
+        if (replaceExisting) {
+          // 注册前已打开的页面可能尚未拥有此凭据；移除失败仍要继续尝试添加。
+          await attachment.session.send('WebAuthn.removeCredential', {
+            authenticatorId: attachment.authenticatorId,
+            credentialId: material.credentialId,
+          }).catch(() => undefined);
+        }
+        await attachment.session.send('WebAuthn.addCredential', {
+          authenticatorId: attachment.authenticatorId,
+          credential: material,
+        });
+      } catch (error) {
+        this.hooks.onError?.(new ShadowEdgeError('E_PASSKEY_UNAVAILABLE', '跨标签页同步 Passkey 计数器失败', {
+          retryable: true,
+          cause: error,
+        }));
+      } finally {
+        attachment.restoring = false;
+      }
+    }
   }
 
   private settlePending(

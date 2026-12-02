@@ -77,7 +77,11 @@ describe.skipIf(!SMOKE)('Passkey 单环境产品链路', () => {
       expect(page).toBeDefined();
       await page!.getByRole('heading', { name: 'Passkey 真实 WebAuthn 验证' }).waitFor();
 
+      const secondPage = await context.newPage();
+      await secondPage.goto(testServer.origin);
+      await secondPage.getByRole('heading', { name: 'Passkey 真实 WebAuthn 验证' }).waitFor();
       const registration = handlers['passkey:register']({ accountId: account.id });
+      await page!.bringToFront();
       await page!.getByRole('button', { name: '创建 Passkey', exact: true }).click();
       const created = await registration;
       expect(created).toMatchObject({ accountId: account.id, profileId, rpId: 'localhost' });
@@ -85,10 +89,15 @@ describe.skipIf(!SMOKE)('Passkey 单环境产品链路', () => {
       expect(JSON.stringify(created)).not.toContain('credentialId');
       await page!.locator('body[data-registration="success"]').waitFor();
       if (artifactDir) await page!.screenshot({ path: join(artifactDir, '00-product-passkey-created.png'), fullPage: true });
-
       await page!.getByRole('button', { name: '使用 Passkey 登录', exact: true }).click();
       await page!.locator('body[data-login="success"]').waitFor({ timeout: 30000 });
       await expect.poll(() => accountRepo.passkeys.list(account.id)[0]?.signCount).toBeGreaterThan(created.signCount);
+      const firstAssertionCount = accountRepo.passkeys.list(account.id)[0]!.signCount;
+      await secondPage.bringToFront();
+      await secondPage.getByRole('button', { name: '免用户名发现式登录', exact: true }).click();
+      await secondPage.locator('body[data-login="discoverable-success"]').waitFor({ timeout: 30000 });
+      await expect.poll(() => accountRepo.passkeys.list(account.id)[0]?.signCount).toBeGreaterThan(firstAssertionCount);
+      if (artifactDir) await secondPage.screenshot({ path: join(artifactDir, '01-product-passkey-cross-tab-discoverable.png'), fullPage: true });
       const privateKey = accountRepo.passkeys.reveal(created.id).privateKey;
       const raw = handle.db.prepare('SELECT * FROM passkey_credentials WHERE id = ?').get(created.id);
       expect(JSON.stringify(raw)).not.toContain(privateKey);
@@ -105,7 +114,7 @@ describe.skipIf(!SMOKE)('Passkey 单环境产品链路', () => {
       await page!.locator('body[data-login="success"]').waitFor({ timeout: 30000 });
       await expect.poll(() => accountRepo.passkeys.list(account.id)[0]?.signCount).toBeGreaterThan(previousCount);
       expect(accountRepo.passkeys.reveal(created.id).privateKey).toBe(privateKey);
-      if (artifactDir) await page!.screenshot({ path: join(artifactDir, '01-product-passkey-restored-login.png'), fullPage: true });
+      if (artifactDir) await page!.screenshot({ path: join(artifactDir, '02-product-passkey-restored-login.png'), fullPage: true });
 
       await handlers['passkey:delete']({ id: created.id });
       expect(await handlers['passkey:list'](account.id)).toEqual([]);
