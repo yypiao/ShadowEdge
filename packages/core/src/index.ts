@@ -1,4 +1,5 @@
 export * from './types.js';
+export * from './authorization.js';
 export * from './profile-appearance.js';
 export * from './identity.js';
 export * from './personal-sync.js';

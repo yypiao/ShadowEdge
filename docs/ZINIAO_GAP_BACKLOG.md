@@ -1,6 +1,6 @@
 # ShadowEdge 对标紫鸟：全栈差距与实施总清单
 
-> 更新日期：2026-12-01
+> 更新日期：2026-12-02
 > 适用范围：从 Chromium 内核、指纹与网络，到本地数据、服务端、团队安全、自动化、桌面页面和发布运营。
 > 本文是当前对标工作的主清单；`FEATURE_MATRIX.md` 保留速查，`NEXT_TASKS.md` 保留已完成工程记录。
 
@@ -84,15 +84,19 @@ React 页面（无 Node、无网络、无明文密钥）
 
 ## 4. L0：Core 契约与假闭环清理
 
-### G0.1 建立统一领域模型与权限矩阵 — P0
+### G0.1 建立统一领域模型与权限矩阵 — P0（Core 契约与矩阵已完成，授权接入待完成）
 
-**涉及**：`packages/core/src/types.ts`、`identity.ts`、`ipc.ts`、`errors.ts`。
+**涉及**：`packages/core/src/types.ts`、`organization.ts`、`authorization.ts`、`identity.ts`、`ipc.ts`、`errors.ts`。
 
 - 补齐 `Team/Department`、`OrganizationMembership`、`Device`、`ResourceGrant`、`ProfileLease`、`ApprovalRequest`、`SecurityPolicy`、`Notification`、`ApiCredential`、`AgentJob` 等契约。
 - 权限至少覆盖环境读/改/启动/停止/转让/删除/导出、凭据使用/更新/导出、代理使用/管理、RPA 读/运行/发布、审计、成员、审批、计费。
 - 明确个人工作区与组织的所有权转换，不能给个人工作区伪造一个“单成员组织”后就算完成。
 - 增加 `E_ORG_*`、`E_DEVICE_*`、`E_GRANT_*`、`E_LEASE_*`、`E_APPROVAL_*`、`E_API_*` 等稳定错误码。
 - 产出一份角色默认权限 × 成员覆盖 × 资源 ACL × 临时审批的可执行真值表。
+- **Core 契约与可执行矩阵已完成（2026-12-02）**：组织、部门、团队、成员、设备、资源授权、环境租约、审批、安全策略、通知、API 凭据和智能体任务均有统一模型；个人 `DeviceInfo` 与组织 `Device` 保持分离，未伪造单成员组织。
+- `PERMISSIONS` 与 `PERMISSION_RESOURCE_TYPES` 固定 23 个权限点及资源归属；`ROLE_PERMISSIONS`、`resolveMembershipPermissions()` 和 `hasOrganizationPermission()` 落实角色能力、成员显式授予/撤销、成员/团队 ACL 和限时审批。leader/operator 对共享资源必须另有匹配 ACL，ACL 不能突破角色能力；显式撤销优先，跨组织、停用成员、错误资源类型和过期审批均拒绝。
+- `packages/core/test/authorization.test.ts` 的 8 项真值表测试已通过；稳定错误码已加入 `ErrorCode`。
+- **尚未完成**：现有及后续 IPC/OpenAPI 的逐能力权限映射、handlers/服务端鉴权接入和跨组织集成攻击测试；因此本项不能整体标为完成，继续与 G0.3、S4.1–S4.3 同步验收。
 
 **验收**：每一个 IPC/OpenAPI 能力都能映射到权限点；无权限调用在 handler 层失败，跨组织 ID 永远返回不泄露资源存在的错误。
 
@@ -253,7 +257,7 @@ React 页面（无 Node、无网络、无明文密钥）
 - 环境可按成员/部门授权，权限包含启动、编辑、导出、凭据使用、RPA 运行等。
 - 数据密钥只在客户端生成；向成员设备分发 wrapped key，服务端仅保存封装结果和公钥。
 - 成员移除、设备撤销、密钥轮换后，新密文不得再由旧设备解开；已下载明文无法远程收回，要在威胁模型中明确。
-- `Organization.masterKeyRef` 的服务端 KMS 思路需与零知识目标重新统一，不能让服务器同时持有密文和可用主密钥。
+- `Organization` 契约已移除服务端 KMS `masterKeyRef`；后续只保存成员设备的 wrapped key 和公钥材料，不能让服务器同时持有密文和可用主密钥。
 
 ### S4.3 登录控制与设备管理 — P0/P1
 
@@ -500,7 +504,7 @@ React 页面（无 Node、无网络、无明文密钥）
 
 ### 阶段 A：真实性与团队底座（P0）
 
-1. G0.1–G0.3：契约、权限矩阵、清理假闭环。
+1. G0.1 Core 契约和权限矩阵已完成，继续逐能力权限映射与鉴权接入；随后完成 G0.2–G0.3 的假闭环清理和所有权负向测试。
 2. S4.1–S4.3：组织、成员、资源授权、团队密钥、设备与登录控制。
 3. N3.2：环境在线租约、并发占用、接管与强制下线。
 4. U8.5：组织管理页面；handlers 与 OpenAPI 同步实施鉴权。

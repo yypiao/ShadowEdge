@@ -1,5 +1,9 @@
 import type { ErrorCode } from './errors.js';
 import type { ProfileAppearance } from './profile-appearance.js';
+import type { Permission } from './organization.js';
+
+export * from './organization.js';
+
 /** ShadowEdge 核心领域契约。所有跨包数据结构以此为唯一事实来源。 */
 
 export type Uuid = string;
@@ -10,49 +14,6 @@ export type Platform = 'windows' | 'macos' | 'linux';
 
 /** 浏览器内核类型。Chromium 为自研补丁内核，其余为兼容驱动。 */
 export type KernelType = 'chromium-patched' | 'chromium-cdp' | 'firefox-gecko';
-
-// ---------------------------------------------------------------------------
-// 组织 / 权限
-// ---------------------------------------------------------------------------
-
-export type Role = 'owner' | 'admin' | 'leader' | 'operator' | 'auditor';
-
-/** 细粒度权限点。RBAC 之上叠加资源级 ACL。 */
-export type Permission =
-  | 'profile:read'
-  | 'profile:write'
-  | 'profile:launch'
-  | 'profile:transfer'
-  | 'profile:export-cookie'
-  | 'proxy:read'
-  | 'proxy:write'
-  | 'rpa:read'
-  | 'rpa:run'
-  | 'rpa:publish'
-  | 'member:manage'
-  | 'audit:read'
-  | 'billing:manage';
-
-export interface Organization {
-  id: Uuid;
-  name: string;
-  /** 组织级主密钥的 KMS 引用，明文永不落库。 */
-  masterKeyRef: string;
-  createdAt: IsoDateTime;
-}
-
-export interface Member {
-  id: Uuid;
-  orgId: Uuid;
-  email: string;
-  displayName: string;
-  role: Role;
-  /** 显式授予或撤销的权限，覆盖角色默认值。 */
-  permissionOverrides?: Partial<Record<Permission, boolean>>;
-  teamIds: Uuid[];
-  status: 'active' | 'suspended' | 'invited';
-  createdAt: IsoDateTime;
-}
 
 // ---------------------------------------------------------------------------
 // 指纹画像

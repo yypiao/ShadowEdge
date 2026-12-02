@@ -62,11 +62,12 @@
 
 ## 5. 权限模型
 
-三层叠加：
+四层叠加：
 
-1. **角色（Role）** —— owner / admin / leader / operator / auditor 的默认权限集。
-2. **权限覆盖（permissionOverrides）** —— 成员级的显式授予或撤销。
-3. **资源 ACL（sharedWith）** —— 环境级的协作授权。
+1. **角色（Role）** —— owner / admin / leader / operator / auditor 的能力集；owner/admin 可管理组织内资源，auditor 全局只读。
+2. **权限覆盖（permissionOverrides）** —— 成员级的显式授予或撤销，显式撤销优先。
+3. **资源 ACL（ResourceGrant）** —— 环境、代理和工作流的协作授权；leader/operator 必须有匹配 ACL，且 ACL 不能突破角色能力。
+4. **临时审批（ApprovalRequest）** —— 仅对申请人、指定资源和动作在有效期内提升权限。
 
 关键设计：`operator` 可以 `profile:launch` 但没有 `profile:export-cookie`，也拿不到平台账号密码 —— 密码由主进程在启动后自动填充，明文不经过渲染层。这是相对紫鸟的核心安全增强。
 
