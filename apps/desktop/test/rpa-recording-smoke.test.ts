@@ -78,7 +78,8 @@ describe.skipIf(!SMOKE)('RPA 录制回放真实 Chromium 链路', () => {
         graph: { entry: 'wait', nodes: { wait: { id: 'wait', kind: 'wait', params: { ms: 0 } } } },
         createdBy: 'local-user', updatedAt: new Date().toISOString(),
       };
-      const blocked = await handlers['rpa:run']({ workflow: placeholder, profileIds: [profile.id] });
+      await handlers['rpa:save']({ id: placeholder.id, name: placeholder.name, graph: placeholder.graph });
+      const blocked = await handlers['rpa:run']({ workflowId: placeholder.id, profileIds: [profile.id] });
       expect(blocked[0]).toMatchObject({ status: 'failed', error: expect.stringContaining('正在录制') });
       await page.locator('#name').fill('Ada');
       await page.locator('#password').fill('do-not-record-this-password');
@@ -94,7 +95,7 @@ describe.skipIf(!SMOKE)('RPA 录制回放真实 Chromium 链路', () => {
       const saved = await handlers['rpa:save']({ name: '录制问候', graph: recorded.graph });
       expect(JSON.stringify(saved)).not.toContain('do-not-record-this-password');
 
-      const runs = await handlers['rpa:run']({ workflow: saved, profileIds: [profile.id] });
+      const runs = await handlers['rpa:run']({ workflowId: saved.id, profileIds: [profile.id] });
       await expect.poll(async () => (await handlers['rpa:get'](runs[0]!.id)).status, {
         timeout: 30000,
       }).toBe('succeeded');

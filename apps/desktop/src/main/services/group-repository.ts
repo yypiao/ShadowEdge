@@ -1,6 +1,6 @@
 import type { ProfileGroup, ProfileGroupInput, Uuid } from '@shadowedge/core';
 import { ShadowEdgeError } from '@shadowedge/core';
-import { allRows, getRow, type ShadowEdgeDb } from './db.js';
+import { allRows, getRow, localWorkspaceId, type ShadowEdgeDb } from './db.js';
 
 interface GroupRow {
   id: string;
@@ -25,18 +25,39 @@ function toGroup(row: GroupRow): ProfileGroup {
 }
 
 export class GroupRepository {
-  constructor(private readonly handle: ShadowEdgeDb) {}
+  private readonly workspaceId: string;
+
+  constructor(private readonly handle: ShadowEdgeDb) {
+    this.workspaceId = localWorkspaceId(handle);
+  }
 
   list(): ProfileGroup[] {
-    return allRows<GroupRow>(this.handle.db, 'SELECT * FROM profile_groups ORDER BY name').map(toGroup);
+    return allRows<GroupRow>(
+      this.handle.db,
+      'SELECT * FROM profile_groups WHERE workspace_id = ? ORDER BY name',
+      this.workspaceId,
+    ).map(toGroup);
   }
 
   get(id: Uuid): ProfileGroup | undefined {
-    const row = getRow<GroupRow>(this.handle.db, 'SELECT * FROM profile_groups WHERE id = ?', id);
+    const row = getRow<GroupRow>(
+      this.handle.db,
+      'SELECT * FROM profile_groups WHERE id = ? AND workspace_id = ?',
+      id,
+      this.workspaceId,
+    );
     return row ? toGroup(row) : undefined;
   }
 
   save(input: ProfileGroupInput, id: Uuid): ProfileGroup {
+    const raw = getRow<Pick<GroupRow, 'workspace_id'>>(
+      this.handle.db,
+      'SELECT workspace_id FROM profile_groups WHERE id = ?',
+      id,
+    );
+    if (raw && raw.workspace_id !== this.workspaceId) {
+      throw new ShadowEdgeError('E_PROFILE_GROUP_NOT_FOUND', '分组不存在或不属于当前工作区');
+    }
     const name = input.name.trim();
     if (!name || name.length > 80) {
       throw new ShadowEdgeError('E_PROFILE_INVALID', '分组名称长度必须为 1–80 个字符');
@@ -48,8 +69,8 @@ export class GroupRepository {
     const now = new Date().toISOString();
     const group: ProfileGroup = {
       id,
-      workspaceId: existing?.workspaceId ?? getRow<{ value: string }>(this.handle.db, "SELECT value FROM meta WHERE key='local_workspace_id'")?.value,
-      orgId: 'local',
+      workspaceId: this.workspaceId,
+      orgId: existing?.orgId ?? 'local',
       name,
       color: input.color,
       createdAt: existing?.createdAt ?? now,
@@ -69,6 +90,6 @@ export class GroupRepository {
   }
 
   delete(id: Uuid): void {
-    this.handle.db.prepare('DELETE FROM profile_groups WHERE id = ?').run(id);
+    this.handle.db.prepare('DELETE FROM profile_groups WHERE id = ? AND workspace_id = ?').run(id, this.workspaceId);
   }
 }

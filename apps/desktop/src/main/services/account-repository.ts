@@ -1,7 +1,7 @@
 import { ShadowEdgeError } from '@shadowedge/core';
 import type { AccountCredential, AccountCredentialInput, AccountKind, AccountWorkspaceList, Uuid } from '@shadowedge/core';
 import type { EnvelopeCrypto } from '@shadowedge/crypto';
-import { allRows, getRow, type ShadowEdgeDb } from './db.js';
+import { allRows, getRow, localWorkspaceId, type ShadowEdgeDb } from './db.js';
 import { normalizeTotpSecret } from './totp.js';
 import { PasskeyRepository } from './passkey-repository.js';
 
@@ -120,19 +120,24 @@ function normalizeAccountTags(tags: string[]): string[] {
 /** 密码只在 reveal 中短暂返回给主进程自动填充服务，不得经 IPC 暴露。 */
 export class AccountRepository {
   readonly passkeys: PasskeyRepository;
+  private readonly workspaceId: string;
 
   constructor(
     private readonly handle: ShadowEdgeDb,
     private readonly crypto: EnvelopeCrypto,
   ) {
+    this.workspaceId = localWorkspaceId(handle);
     this.passkeys = new PasskeyRepository(handle, crypto);
   }
 
   list(profileId: Uuid): AccountCredential[] {
     return allRows<AccountRow>(
       this.handle.db,
-      'SELECT * FROM account_credentials WHERE profile_id = ? AND deleted_at IS NULL ORDER BY label',
+      `SELECT a.* FROM account_credentials a
+       JOIN profiles p ON p.id = a.profile_id
+       WHERE a.profile_id = ? AND p.workspace_id = ? AND a.deleted_at IS NULL ORDER BY a.label`,
       profileId,
+      this.workspaceId,
     ).map(rowToAccount);
   }
 
@@ -143,36 +148,63 @@ export class AccountRepository {
   listAll(): AccountCredential[] {
     return allRows<AccountRow>(
       this.handle.db,
-      'SELECT * FROM account_credentials WHERE deleted_at IS NULL ORDER BY label, created_at',
+      `SELECT a.* FROM account_credentials a
+       JOIN profiles p ON p.id = a.profile_id
+       WHERE p.workspace_id = ? AND a.deleted_at IS NULL ORDER BY a.label, a.created_at`,
+      this.workspaceId,
     ).map(rowToAccount);
   }
 
   listAllDeleted(): AccountCredential[] {
     return allRows<AccountRow>(
       this.handle.db,
-      'SELECT * FROM account_credentials WHERE deleted_at IS NOT NULL ORDER BY deleted_at DESC',
+      `SELECT a.* FROM account_credentials a
+       JOIN profiles p ON p.id = a.profile_id
+       WHERE p.workspace_id = ? AND a.deleted_at IS NOT NULL ORDER BY a.deleted_at DESC`,
+      this.workspaceId,
     ).map(rowToAccount);
   }
 
   listDeleted(profileId: Uuid): AccountCredential[] {
     return allRows<AccountRow>(
       this.handle.db,
-      'SELECT * FROM account_credentials WHERE profile_id = ? AND deleted_at IS NOT NULL ORDER BY deleted_at DESC',
+      `SELECT a.* FROM account_credentials a
+       JOIN profiles p ON p.id = a.profile_id
+       WHERE a.profile_id = ? AND p.workspace_id = ? AND a.deleted_at IS NOT NULL ORDER BY a.deleted_at DESC`,
       profileId,
+      this.workspaceId,
     ).map(rowToAccount);
   }
 
   get(id: Uuid): AccountCredential | undefined {
     const row = getRow<AccountRow>(
       this.handle.db,
-      'SELECT * FROM account_credentials WHERE id = ? AND deleted_at IS NULL',
+      `SELECT a.* FROM account_credentials a
+       JOIN profiles p ON p.id = a.profile_id
+       WHERE a.id = ? AND p.workspace_id = ? AND a.deleted_at IS NULL`,
       id,
+      this.workspaceId,
     );
     return row ? rowToAccount(row) : undefined;
   }
 
   upsert(input: AccountCredentialInput): AccountCredential {
+    if (!getRow<{ id: string }>(
+      this.handle.db,
+      'SELECT id FROM profiles WHERE id = ? AND workspace_id = ? AND deleted_at IS NULL',
+      input.profileId,
+      this.workspaceId,
+    )) {
+      throw new ShadowEdgeError('E_PROFILE_NOT_FOUND', '环境不存在或不属于当前工作区');
+    }
     const existing = input.id ? this.getSecretRow(input.id) : undefined;
+    if (input.id && !existing && getRow<{ id: string }>(
+      this.handle.db,
+      'SELECT id FROM account_credentials WHERE id = ?',
+      input.id,
+    )) {
+      throw new ShadowEdgeError('E_ACCOUNT_NOT_FOUND', '账号凭据不存在或不属于当前工作区');
+    }
     if (existing?.deleted_at) {
       throw new ShadowEdgeError('E_ACCOUNT_NOT_FOUND', '回收站中的凭据需要先恢复再编辑');
     }
@@ -286,23 +318,30 @@ export class AccountRepository {
 
   markAutofilled(id: Uuid): AccountCredential {
     const result = this.handle.db.prepare(
-      'UPDATE account_credentials SET last_autofill_at = ? WHERE id = ? AND deleted_at IS NULL',
-    ).run(new Date().toISOString(), id);
+      `UPDATE account_credentials SET last_autofill_at = ?
+       WHERE id = ? AND deleted_at IS NULL
+         AND EXISTS (SELECT 1 FROM profiles p WHERE p.id = profile_id AND p.workspace_id = ?)`,
+    ).run(new Date().toISOString(), id, this.workspaceId);
     if (result.changes === 0) throw new ShadowEdgeError('E_ACCOUNT_NOT_FOUND', '账号凭据不存在或已移入回收站');
     return this.get(id)!;
   }
 
   delete(id: Uuid): void {
     const result = this.handle.db.prepare(
-      'UPDATE account_credentials SET deleted_at = ? WHERE id = ? AND deleted_at IS NULL',
-    ).run(new Date().toISOString(), id);
+      `UPDATE account_credentials SET deleted_at = ?
+       WHERE id = ? AND deleted_at IS NULL
+         AND EXISTS (SELECT 1 FROM profiles p WHERE p.id = profile_id AND p.workspace_id = ?)`,
+    ).run(new Date().toISOString(), id, this.workspaceId);
     if (result.changes === 0) throw new ShadowEdgeError('E_ACCOUNT_NOT_FOUND', '账号凭据不存在或已在回收站');
   }
 
   restore(id: Uuid): AccountCredential {
     const existing = this.getSecretRow(id);
     if (!existing?.deleted_at) throw new ShadowEdgeError('E_ACCOUNT_NOT_FOUND', '回收站中不存在该账号凭据');
-    this.handle.db.prepare('UPDATE account_credentials SET deleted_at = NULL WHERE id = ?').run(id);
+    this.handle.db.prepare(
+      `UPDATE account_credentials SET deleted_at = NULL WHERE id = ?
+       AND EXISTS (SELECT 1 FROM profiles p WHERE p.id = profile_id AND p.workspace_id = ?)`,
+    ).run(id, this.workspaceId);
     return this.get(id)!;
   }
 
@@ -312,10 +351,20 @@ export class AccountRepository {
     if (!existing.deleted_at) {
       throw new ShadowEdgeError('E_ACCOUNT_NOT_DELETED', '只有回收站中的账号凭据才能永久删除');
     }
-    this.handle.db.prepare('DELETE FROM account_credentials WHERE id = ?').run(id);
+    this.handle.db.prepare(
+      `DELETE FROM account_credentials WHERE id = ?
+       AND EXISTS (SELECT 1 FROM profiles p WHERE p.id = profile_id AND p.workspace_id = ?)`,
+    ).run(id, this.workspaceId);
   }
 
   private getSecretRow(id: Uuid): AccountRow | undefined {
-    return getRow<AccountRow>(this.handle.db, 'SELECT * FROM account_credentials WHERE id = ?', id);
+    return getRow<AccountRow>(
+      this.handle.db,
+      `SELECT a.* FROM account_credentials a
+       JOIN profiles p ON p.id = a.profile_id
+       WHERE a.id = ? AND p.workspace_id = ?`,
+      id,
+      this.workspaceId,
+    );
   }
 }

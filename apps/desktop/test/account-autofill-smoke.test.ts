@@ -108,7 +108,8 @@ describe.skipIf(!SMOKE)('账号自动填充真实 Chromium 链路', () => {
         createdBy: 'local-user',
         updatedAt: new Date().toISOString(),
       };
-      const run = (await handlers['rpa:run']({ workflow, profileIds: [profile.id] }))[0]!;
+      await handlers['rpa:save']({ id: workflow.id, name: workflow.name, graph: workflow.graph });
+      const run = (await handlers['rpa:run']({ workflowId: workflow.id, profileIds: [profile.id] }))[0]!;
       await expect
         .poll(async () => (await handlers['rpa:get'](run.id)).status, {
           timeout: 15000,

@@ -52,7 +52,7 @@ describe('全工作区本地加密备份与灾难恢复', () => {
   beforeEach(() => {
     dir = mkdtempSync(join(tmpdir(), 'shadowedge-workspace-backup-'));
     handle = openDatabase(':memory:');
-    handle.db.prepare('INSERT INTO meta (key,value) VALUES (?,?)').run('local_workspace_id', 'workspace-backup-test');
+    handle.db.prepare('UPDATE meta SET value=? WHERE key=?').run('workspace-backup-test', 'local_workspace_id');
     const crypto = new EnvelopeCrypto('77'.repeat(32));
     profiles = new ProfileRepository(handle);
     groups = new GroupRepository(handle);

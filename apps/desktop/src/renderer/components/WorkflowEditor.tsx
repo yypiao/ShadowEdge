@@ -98,15 +98,19 @@ export function createWorkflowDraft(): RpaWorkflow {
 interface Props {
   workflow: RpaWorkflow;
   persisted: boolean;
+  onDirtyChange: (dirty: boolean) => void;
   onSaved: (workflow: RpaWorkflow) => Promise<void>;
   onDeleted: (id: string) => Promise<void>;
 }
 
-export function WorkflowEditor({ workflow, persisted, onSaved, onDeleted }: Props) {
+export function WorkflowEditor({ workflow, persisted, onDirtyChange, onSaved, onDeleted }: Props) {
   const [draft, setDraft] = useState(workflow);
   const [kind, setKind] = useState<SupportedKind>('click');
   const [busy, setBusy] = useState(false);
   useEffect(() => setDraft(workflow), [workflow]);
+  const dirty = draft.name !== workflow.name || draft.inputsSchema !== workflow.inputsSchema ||
+    JSON.stringify(draft.graph) !== JSON.stringify(workflow.graph);
+  useEffect(() => onDirtyChange(dirty), [dirty, onDirtyChange]);
 
   const nodes = orderedNodes(draft);
   const hasControl = nodes.some((node) => node.kind === 'condition' || node.kind === 'loop');

@@ -1,5 +1,5 @@
 import { createRequire } from 'node:module';
-import { mkdtempSync, rmSync, statSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, statSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -20,6 +20,14 @@ describe.skipIf(!SMOKE)('Electron RPA 工作流闭环', () => {
     let server: Server | undefined;
     let electronApp: ElectronApplication | undefined;
     let page: Page;
+    const artifactDir = process.env.SHADOWEDGE_UI_ARTIFACTS;
+    if (artifactDir) mkdirSync(artifactDir, { recursive: true });
+    const capture = async (name: string) => {
+      if (artifactDir) await page.screenshot({ path: join(artifactDir, `${name}.png`), fullPage: true });
+    };
+    const dismissToasts = async () => {
+      while (await page.locator('.toast').count() > 0) await page.locator('.toast').first().click();
+    };
     try {
       server = createServer((_request, response) => {
         response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
@@ -79,6 +87,11 @@ describe.skipIf(!SMOKE)('Electron RPA 工作流闭环', () => {
       await expect.poll(() => page.locator('[data-node-kind]').count()).toBe(1);
       await page.getByLabel('工作流名称').fill('UI RPA');
       await page.getByLabel('页面 URL').fill(origin);
+      await expect.poll(() => page.getByRole('button', { name: '运行工作流', exact: true }).isDisabled()).toBe(true);
+      await page.getByText('保存工作流后即可运行', { exact: true }).waitFor();
+      await dismissToasts();
+      await page.locator('.run-card').scrollIntoViewIfNeeded();
+      await capture('01-workflow-unsaved');
       await addNode('输入文本');
       await addNode('点击元素');
       await addNode('提取文本');
@@ -90,6 +103,23 @@ describe.skipIf(!SMOKE)('Electron RPA 工作流闭环', () => {
       expect(await page.locator('[data-node-kind]').count()).toBe(8);
       await page.getByRole('button', { name: '保存工作流', exact: true }).click();
       await page.getByText('工作流「UI RPA」已保存', { exact: true }).waitFor();
+      await page.getByLabel('运行环境 rpa-ui').check();
+      await expect.poll(() => page.getByRole('button', { name: '运行工作流', exact: true }).isEnabled()).toBe(true);
+      await page.getByLabel('工作流名称').fill('UI RPA（未保存）');
+      await page.getByText('有未保存修改，请先保存再运行', { exact: true }).waitFor();
+      await expect.poll(() => page.getByRole('button', { name: '运行工作流', exact: true }).isDisabled()).toBe(true);
+      await dismissToasts();
+      await page.locator('.run-card').scrollIntoViewIfNeeded();
+      await capture('02-workflow-dirty');
+      await page.getByLabel('工作流名称').fill('UI RPA');
+      await expect.poll(() => page.getByRole('button', { name: '运行工作流', exact: true }).isEnabled()).toBe(true);
+      await page.getByLabel('输入参数（JSON 对象）').fill('[]');
+      await page.getByRole('button', { name: '运行工作流', exact: true }).click();
+      await page.getByText('输入参数必须是 JSON 对象', { exact: true }).waitFor();
+      expect(await page.locator('.run-item').count()).toBe(0);
+      await capture('03-workflow-input-error');
+      await dismissToasts();
+      await page.getByLabel('输入参数（JSON 对象）').fill('{\n  "name": "Ada"\n}');
       await page.getByLabel('定时环境', { exact: true }).selectOption({ label: 'rpa-ui' });
       await page.getByLabel('定时间隔', { exact: true }).fill('5');
       await page.getByRole('button', { name: '启用定时', exact: true }).click();
@@ -97,26 +127,32 @@ describe.skipIf(!SMOKE)('Electron RPA 工作流闭环', () => {
       await page.getByRole('button', { name: '停用定时', exact: true }).click();
       await page.getByText('定时任务已停用', { exact: true }).waitFor();
 
-      await page.getByLabel('运行环境 rpa-ui').check();
       await page.getByRole('button', { name: '运行工作流', exact: true }).click();
       await page.getByText('"result": "Hello Ada"', { exact: false }).waitFor({ timeout: 30000 });
       await page.getByRole('button', { name: '打开 result.png', exact: true }).waitFor();
       await page.getByRole('button', { name: '打开 outputs.json', exact: true }).waitFor();
+      await dismissToasts();
+      await page.locator('.run-history').scrollIntoViewIfNeeded();
+      await capture('04-workflow-run-succeeded');
 
       const dbPath = join(dir, 'electron-data', 'shadowedge.db');
       const db = new DatabaseSync(dbPath, { readOnly: true });
-      const workflow = db.prepare('SELECT name, version, graph FROM rpa_workflows').get() as {
+      const workflow = db.prepare('SELECT name, version, graph, workspace_id FROM rpa_workflows').get() as {
         name: string;
         version: number;
         graph: string;
+        workspace_id: string | null;
       };
-      const run = db.prepare('SELECT status, outputs, artifacts FROM rpa_runs').get() as {
+      const run = db.prepare('SELECT status, outputs, artifacts, workspace_id FROM rpa_runs').get() as {
         status: string;
         outputs: string;
         artifacts: string;
+        workspace_id: string | null;
       };
       db.close();
       expect(workflow).toMatchObject({ name: 'UI RPA', version: 1 });
+      expect(workflow.workspace_id).toBeTruthy();
+      expect(run.workspace_id).toBe(workflow.workspace_id);
       const graph = JSON.parse(workflow.graph) as { nodes: Record<string, { kind: string }> };
       expect(Object.values(graph.nodes).map((node) => node.kind)).toEqual(
         expect.arrayContaining(['condition', 'loop']),

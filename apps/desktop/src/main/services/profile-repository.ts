@@ -1,5 +1,6 @@
 import type { BrowserProfile, ProxyResourceRoute, ProxyResourceRouteInput, Uuid } from '@shadowedge/core';
-import { allRows, getRow, type ShadowEdgeDb } from './db.js';
+import { ShadowEdgeError } from '@shadowedge/core';
+import { allRows, getRow, localWorkspaceId, type ShadowEdgeDb } from './db.js';
 
 interface ProfileRow {
   id: string;
@@ -105,15 +106,23 @@ function rowToFingerprint(row: ProfileRow): BrowserProfile['fingerprint'] {
 
 /** 环境仓储：BrowserProfile 的 SQLite 持久化。fingerprint 整列 JSON 存储，保证逐字节可复现。 */
 export class ProfileRepository {
-  constructor(private readonly handle: ShadowEdgeDb) {}
+  private readonly workspaceId: string;
+
+  constructor(private readonly handle: ShadowEdgeDb) {
+    this.workspaceId = localWorkspaceId(handle);
+  }
 
   transaction<T>(fn: () => T): T {
     return this.handle.transaction(fn);
   }
 
   list(query?: { groupId?: Uuid; keyword?: string; tag?: string; view?: 'active' | 'trash' }): BrowserProfile[] {
-    const where = query?.view === 'trash' ? 'WHERE deleted_at IS NOT NULL' : 'WHERE deleted_at IS NULL';
-    const rows = allRows<ProfileRow>(this.handle.db, `SELECT * FROM profiles ${where} ORDER BY updated_at DESC`);
+    const deleted = query?.view === 'trash' ? 'deleted_at IS NOT NULL' : 'deleted_at IS NULL';
+    const rows = allRows<ProfileRow>(
+      this.handle.db,
+      `SELECT * FROM profiles WHERE ${deleted} AND workspace_id = ? ORDER BY updated_at DESC`,
+      this.workspaceId,
+    );
     const keyword = query?.keyword?.trim().toLowerCase();
     return rows.map(rowToProfile).filter((profile) =>
       (!query?.groupId || profile.groupId === query.groupId) &&
@@ -123,24 +132,40 @@ export class ProfileRepository {
   }
 
   get(id: Uuid): BrowserProfile | undefined {
-    const row = getRow<ProfileRow>(this.handle.db, 'SELECT * FROM profiles WHERE id = ? AND deleted_at IS NULL', id);
+    const row = getRow<ProfileRow>(
+      this.handle.db,
+      'SELECT * FROM profiles WHERE id = ? AND workspace_id = ? AND deleted_at IS NULL',
+      id,
+      this.workspaceId,
+    );
     return row ? rowToProfile(row) : undefined;
   }
 
   getIncludingDeleted(id: Uuid): BrowserProfile | undefined {
-    const row = getRow<ProfileRow>(this.handle.db, 'SELECT * FROM profiles WHERE id = ?', id);
+    const row = getRow<ProfileRow>(
+      this.handle.db,
+      'SELECT * FROM profiles WHERE id = ? AND workspace_id = ?',
+      id,
+      this.workspaceId,
+    );
     return row ? rowToProfile(row) : undefined;
   }
 
   listProxyResourceRoutes(profileId: Uuid): ProxyResourceRoute[] {
     return allRows<ProxyResourceRouteRow>(
       this.handle.db,
-      'SELECT * FROM profile_proxy_resource_routes WHERE profile_id = ? ORDER BY host, port',
+      `SELECT r.* FROM profile_proxy_resource_routes r
+       JOIN profiles p ON p.id = r.profile_id
+       WHERE r.profile_id = ? AND p.workspace_id = ? ORDER BY r.host, r.port`,
       profileId,
+      this.workspaceId,
     ).map(rowToProxyResourceRoute);
   }
 
   saveProxyResourceRoute(route: ProxyResourceRoute): void {
+    if (!this.get(route.profileId)) {
+      throw new ShadowEdgeError('E_PROFILE_NOT_FOUND', '环境不存在或不属于当前工作区');
+    }
     this.handle.db.prepare(
       `INSERT INTO profile_proxy_resource_routes
         (profile_id, scheme, host, port, mode, source, evidence_count, last_evidence_at, created_at, updated_at)
@@ -157,12 +182,29 @@ export class ProfileRepository {
   deleteProxyResourceRoute(input: ProxyResourceRouteInput): void {
     const scheme = input.scheme ?? 'https';
     this.handle.db.prepare(
-      'DELETE FROM profile_proxy_resource_routes WHERE profile_id = ? AND scheme = ? AND host = ? AND port = ?',
-    ).run(input.profileId, scheme, input.host, input.port ?? (scheme === 'https' ? 443 : 80));
+      `DELETE FROM profile_proxy_resource_routes
+       WHERE profile_id = ? AND scheme = ? AND host = ? AND port = ?
+         AND EXISTS (SELECT 1 FROM profiles p WHERE p.id = profile_id AND p.workspace_id = ?)`,
+    ).run(input.profileId, scheme, input.host, input.port ?? (scheme === 'https' ? 443 : 80), this.workspaceId);
   }
 
   save(profile: BrowserProfile): void {
-    const workspaceId = profile.workspaceId ?? this.get(profile.id)?.workspaceId ?? getRow<{ value: string }>(this.handle.db, "SELECT value FROM meta WHERE key='local_workspace_id'")?.value;
+    const raw = getRow<Pick<ProfileRow, 'workspace_id'>>(
+      this.handle.db,
+      'SELECT workspace_id FROM profiles WHERE id = ?',
+      profile.id,
+    );
+    if (raw && raw.workspace_id !== this.workspaceId) {
+      throw new ShadowEdgeError('E_PROFILE_NOT_FOUND', '环境不存在或不属于当前工作区');
+    }
+    const existing = raw ? this.getIncludingDeleted(profile.id) : undefined;
+    profile = {
+      ...profile,
+      workspaceId: this.workspaceId,
+      orgId: existing?.orgId ?? profile.orgId,
+      ownerId: existing?.ownerId ?? profile.ownerId,
+      sharedWith: existing?.sharedWith ?? profile.sharedWith,
+    };
     this.handle.db
       .prepare(
         `INSERT INTO profiles (id, workspace_id, org_id, name, appearance, platform_tag, platform_site_id, platform_policy_version, kernel_version, kernel_upgrade_source_id, group_id, tags, deleted_at, kernel, fingerprint, catalog_version, proxy_id, proxy_upstream_id, backup_proxy_id, backup_proxy_upstream_id, proxy_failover_enabled,
@@ -185,7 +227,7 @@ export class ProfileRepository {
       )
       .run(
         profile.id,
-        workspaceId ?? null,
+        this.workspaceId,
         profile.orgId,
         profile.name,
         profile.appearance ? JSON.stringify(profile.appearance) : null,
@@ -220,16 +262,22 @@ export class ProfileRepository {
   /** 仅在迁移或首次引入签名分发时回填；已有固定版本永不覆盖。 */
   pinMissingKernelVersions(version: string | undefined): number {
     if (!version) return 0;
-    const missing = allRows<{ id: string }>(this.handle.db, 'SELECT id FROM profiles WHERE kernel_version IS NULL');
+    const missing = allRows<{ id: string }>(
+      this.handle.db,
+      'SELECT id FROM profiles WHERE kernel_version IS NULL AND workspace_id = ?',
+      this.workspaceId,
+    );
     if (missing.length === 0) return 0;
     return this.transaction(() => {
-      const update = this.handle.db.prepare('UPDATE profiles SET kernel_version = ? WHERE id = ? AND kernel_version IS NULL');
+      const update = this.handle.db.prepare(
+        'UPDATE profiles SET kernel_version = ? WHERE id = ? AND kernel_version IS NULL AND workspace_id = ?',
+      );
       const audit = this.handle.db.prepare(
         "INSERT INTO audit_local (at, actor, action, target_type, target_id, detail) VALUES (?, 'system', 'migration:kernel-version', 'profile', ?, ?)",
       );
       let count = 0;
       for (const row of missing) {
-        update.run(version, row.id);
+        update.run(version, row.id, this.workspaceId);
         audit.run(new Date().toISOString(), row.id, JSON.stringify({ kernelVersion: version }));
         count += 1;
       }
@@ -239,27 +287,31 @@ export class ProfileRepository {
 
   moveToTrash(id: Uuid, at: string): void {
     this.handle.db.prepare(
-      "UPDATE profiles SET deleted_at = ?, status = 'idle', updated_at = ? WHERE id = ? AND deleted_at IS NULL",
-    ).run(at, at, id);
+      "UPDATE profiles SET deleted_at = ?, status = 'idle', updated_at = ? WHERE id = ? AND workspace_id = ? AND deleted_at IS NULL",
+    ).run(at, at, id, this.workspaceId);
   }
 
   restore(id: Uuid, at: string): void {
-    this.handle.db.prepare('UPDATE profiles SET deleted_at = NULL, updated_at = ? WHERE id = ?').run(at, id);
+    this.handle.db.prepare(
+      'UPDATE profiles SET deleted_at = NULL, updated_at = ? WHERE id = ? AND workspace_id = ?',
+    ).run(at, id, this.workspaceId);
   }
 
   delete(id: Uuid): void {
-    this.handle.db.prepare('DELETE FROM profiles WHERE id = ?').run(id);
+    this.handle.db.prepare('DELETE FROM profiles WHERE id = ? AND workspace_id = ?').run(id, this.workspaceId);
   }
 
   clearGroup(groupId: Uuid): void {
-    this.handle.db.prepare('UPDATE profiles SET group_id = NULL WHERE group_id = ?').run(groupId);
+    this.handle.db.prepare(
+      'UPDATE profiles SET group_id = NULL WHERE group_id = ? AND workspace_id = ?',
+    ).run(groupId, this.workspaceId);
   }
 
   /** 进程重启后没有可恢复的运行上下文，持久化的活跃状态必须统一归零。 */
   resetActiveStatuses(): number {
     const result = this.handle.db
-      .prepare("UPDATE profiles SET status = 'idle' WHERE status IN ('running', 'launching', 'syncing')")
-      .run();
+      .prepare("UPDATE profiles SET status = 'idle' WHERE status IN ('running', 'launching', 'syncing') AND workspace_id = ?")
+      .run(this.workspaceId);
     return Number(result.changes);
   }
 }

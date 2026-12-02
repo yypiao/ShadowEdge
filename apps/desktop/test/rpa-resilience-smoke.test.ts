@@ -108,7 +108,7 @@ describe.skipIf(!SMOKE)('RPA 定位韧性真实 Chromium 链路', () => {
       ]));
       nodes[0]!.params.url = `${origin}/main?mode=replay`;
       const saved = await handlers['rpa:save']({ name: '定位韧性', graph: recorded.graph });
-      const runs = await handlers['rpa:run']({ workflow: saved, profileIds: [profile.id] });
+      const runs = await handlers['rpa:run']({ workflowId: saved.id, profileIds: [profile.id] });
       await expect.poll(async () => (await handlers['rpa:get'](runs[0]!.id)).status, {
         timeout: 60000,
       }).toBe('succeeded');
@@ -123,7 +123,7 @@ describe.skipIf(!SMOKE)('RPA 定位韧性真实 Chromium 链路', () => {
       failureNode.params.timeout = 50;
       failureNode.params.text = 'diagnostic-secret-value';
       const failureWorkflow = await handlers['rpa:save']({ name: '失败诊断', graph: failureGraph });
-      const failedRuns = await handlers['rpa:run']({ workflow: failureWorkflow, profileIds: [profile.id] });
+      const failedRuns = await handlers['rpa:run']({ workflowId: failureWorkflow.id, profileIds: [profile.id] });
       await expect.poll(async () => (await handlers['rpa:get'](failedRuns[0]!.id)).status, {
         timeout: 60000,
       }).toBe('failed');

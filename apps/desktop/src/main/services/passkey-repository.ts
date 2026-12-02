@@ -6,7 +6,7 @@ import type {
   Uuid,
 } from '@shadowedge/core';
 import type { EnvelopeCrypto } from '@shadowedge/crypto';
-import { allRows, getRow, type ShadowEdgeDb } from './db.js';
+import { allRows, getRow, localWorkspaceId, type ShadowEdgeDb } from './db.js';
 
 interface PasskeyRow {
   id: string;
@@ -75,18 +75,24 @@ export function parsePasskeyMaterial(value: unknown): PasskeyCredentialMaterial 
 }
 
 export class PasskeyRepository {
+  private readonly workspaceId: string;
+
   constructor(
     private readonly handle: ShadowEdgeDb,
     private readonly crypto: EnvelopeCrypto,
-  ) {}
+  ) {
+    this.workspaceId = localWorkspaceId(handle);
+  }
 
   list(accountId: Uuid): PasskeyCredentialInfo[] {
     return allRows<PasskeyRow>(
       this.handle.db,
       `SELECT p.* FROM passkey_credentials p
        JOIN account_credentials a ON a.id = p.account_id
-       WHERE p.account_id = ? AND a.deleted_at IS NULL ORDER BY p.created_at DESC`,
+       JOIN profiles owner ON owner.id = p.profile_id
+       WHERE p.account_id = ? AND owner.workspace_id = ? AND a.deleted_at IS NULL ORDER BY p.created_at DESC`,
       accountId,
+      this.workspaceId,
     ).map(rowToInfo);
   }
 
@@ -102,12 +108,26 @@ export class PasskeyRepository {
   }
 
   create(account: AccountCredential, materialInput: PasskeyCredentialMaterial): PasskeyCredentialInfo {
+    if (!getRow<{ id: string }>(
+      this.handle.db,
+      `SELECT a.id FROM account_credentials a
+       JOIN profiles p ON p.id = a.profile_id
+       WHERE a.id = ? AND a.profile_id = ? AND p.workspace_id = ? AND a.deleted_at IS NULL`,
+      account.id,
+      account.profileId,
+      this.workspaceId,
+    )) {
+      throw new ShadowEdgeError('E_ACCOUNT_NOT_FOUND', '账号凭据不存在或不属于当前工作区');
+    }
     const material = parsePasskeyMaterial(materialInput);
     const duplicate = getRow<PasskeyRow>(
       this.handle.db,
-      'SELECT * FROM passkey_credentials WHERE account_id = ? AND credential_id = ?',
+      `SELECT credential.* FROM passkey_credentials credential
+       JOIN profiles p ON p.id = credential.profile_id
+       WHERE credential.account_id = ? AND credential.credential_id = ? AND p.workspace_id = ?`,
       account.id,
       material.credentialId,
+      this.workspaceId,
     );
     if (duplicate) {
       const existing = this.revealRow(duplicate);
@@ -141,6 +161,17 @@ export class PasskeyRepository {
   }
 
   restore(info: PasskeyCredentialInfo, materialInput: PasskeyCredentialMaterial): PasskeyCredentialInfo {
+    if (!getRow<{ id: string }>(
+      this.handle.db,
+      `SELECT a.id FROM account_credentials a
+       JOIN profiles p ON p.id = a.profile_id
+       WHERE a.id = ? AND a.profile_id = ? AND p.workspace_id = ?`,
+      info.accountId,
+      info.profileId,
+      this.workspaceId,
+    )) {
+      throw new ShadowEdgeError('E_ACCOUNT_NOT_FOUND', '账号凭据不存在或不属于当前工作区');
+    }
     const material = parsePasskeyMaterial(materialInput);
     if (!info.id || !info.accountId || !info.profileId ||
       info.rpId !== material.rpId || info.signCount !== material.signCount) {
@@ -165,8 +196,10 @@ export class PasskeyRepository {
       this.handle.db,
       `SELECT p.* FROM passkey_credentials p
        JOIN account_credentials a ON a.id = p.account_id
-       WHERE p.profile_id = ? AND a.deleted_at IS NULL ORDER BY p.created_at`,
+       JOIN profiles owner ON owner.id = p.profile_id
+       WHERE p.profile_id = ? AND owner.workspace_id = ? AND a.deleted_at IS NULL ORDER BY p.created_at`,
       profileId,
+      this.workspaceId,
     ).map((row) => ({ id: row.id, material: this.revealRow(row) }));
   }
 
@@ -175,8 +208,10 @@ export class PasskeyRepository {
       this.handle.db,
       `SELECT COUNT(*) AS count FROM passkey_credentials p
        JOIN account_credentials a ON a.id = p.account_id
-       WHERE p.profile_id = ? AND a.deleted_at IS NULL`,
+       JOIN profiles owner ON owner.id = p.profile_id
+       WHERE p.profile_id = ? AND owner.workspace_id = ? AND a.deleted_at IS NULL`,
       profileId,
+      this.workspaceId,
     )?.count ?? 0) > 0;
   }
 
@@ -186,10 +221,13 @@ export class PasskeyRepository {
       this.handle.db,
       `SELECT p.* FROM passkey_credentials p
        JOIN account_credentials a ON a.id = p.account_id
-       WHERE p.profile_id = ? AND p.credential_id = ? AND p.rp_id = ? AND a.deleted_at IS NULL`,
+       JOIN profiles owner ON owner.id = p.profile_id
+       WHERE p.profile_id = ? AND p.credential_id = ? AND p.rp_id = ?
+         AND owner.workspace_id = ? AND a.deleted_at IS NULL`,
       profileId,
       material.credentialId,
       material.rpId,
+      this.workspaceId,
     );
     if (!row) return undefined;
     const existing = this.revealRow(row);
@@ -202,7 +240,8 @@ export class PasskeyRepository {
     const sealed = this.crypto.sealContext(JSON.stringify(material), 'passkey-credential', row.id);
     this.handle.db.prepare(
       `UPDATE passkey_credentials SET sign_count = ?, secret_ciphertext = ?,
-       secret_wrapped_key = ?, secret_iv = ?, last_used_at = ? WHERE id = ?`,
+       secret_wrapped_key = ?, secret_iv = ?, last_used_at = ? WHERE id = ?
+         AND EXISTS (SELECT 1 FROM profiles p WHERE p.id = profile_id AND p.workspace_id = ?)`,
     ).run(
       material.signCount,
       sealed.ciphertext,
@@ -210,6 +249,7 @@ export class PasskeyRepository {
       sealed.iv,
       new Date().toISOString(),
       row.id,
+      this.workspaceId,
     );
     return this.get(row.id);
   }
@@ -217,7 +257,10 @@ export class PasskeyRepository {
   delete(id: Uuid): PasskeyCredentialInfo {
     const existing = this.get(id);
     if (!existing) throw new ShadowEdgeError('E_PASSKEY_NOT_FOUND', 'Passkey 不存在或已删除');
-    this.handle.db.prepare('DELETE FROM passkey_credentials WHERE id = ?').run(id);
+    this.handle.db.prepare(
+      `DELETE FROM passkey_credentials WHERE id = ?
+       AND EXISTS (SELECT 1 FROM profiles p WHERE p.id = profile_id AND p.workspace_id = ?)`,
+    ).run(id, this.workspaceId);
     return existing;
   }
 
@@ -233,6 +276,13 @@ export class PasskeyRepository {
   }
 
   private getRow(id: Uuid): PasskeyRow | undefined {
-    return getRow<PasskeyRow>(this.handle.db, 'SELECT * FROM passkey_credentials WHERE id = ?', id);
+    return getRow<PasskeyRow>(
+      this.handle.db,
+      `SELECT credential.* FROM passkey_credentials credential
+       JOIN profiles p ON p.id = credential.profile_id
+       WHERE credential.id = ? AND p.workspace_id = ?`,
+      id,
+      this.workspaceId,
+    );
   }
 }

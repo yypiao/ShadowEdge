@@ -131,7 +131,7 @@ describe.skipIf(!SMOKE)('RPA 录制边界真实 Chromium 链路', () => {
         expect(nodes[index]).toMatchObject({ kind: 'closeTab', params: { index: 1 } });
       }
       const saved = await handlers['rpa:save']({ name: '录制边界', graph: recorded.graph });
-      const runs = await handlers['rpa:run']({ workflow: saved, profileIds: [profile.id] });
+      const runs = await handlers['rpa:run']({ workflowId: saved.id, profileIds: [profile.id] });
       await expect.poll(async () => (await handlers['rpa:get'](runs[0]!.id)).status, {
         timeout: 60000,
       }).toBe('succeeded');

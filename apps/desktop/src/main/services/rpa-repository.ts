@@ -1,10 +1,11 @@
 import type { RpaRun, RpaSchedule, RpaWorkflow, Uuid } from '@shadowedge/core';
 import { ShadowEdgeError } from '@shadowedge/core';
 import type { EnvelopeCrypto } from '@shadowedge/crypto';
-import { allRows, getRow, type ShadowEdgeDb } from './db.js';
+import { allRows, getRow, localWorkspaceId, type ShadowEdgeDb } from './db.js';
 
 interface WorkflowRow {
   id: string;
+  workspace_id: string | null;
   org_id: string;
   name: string;
   version: number;
@@ -16,6 +17,7 @@ interface WorkflowRow {
 
 interface RunRow {
   id: string;
+  workspace_id: string | null;
   workflow_id: string;
   profile_id: string;
   status: RpaRun['status'];
@@ -44,6 +46,7 @@ interface ScheduleRow {
 function toWorkflow(row: WorkflowRow): RpaWorkflow {
   return {
     id: row.id,
+    workspaceId: row.workspace_id ?? undefined,
     orgId: row.org_id,
     name: row.name,
     version: row.version,
@@ -83,37 +86,59 @@ function toSchedule(row: ScheduleRow): RpaSchedule {
 }
 
 export class RpaRepository {
+  private readonly workspaceId: string;
+
   constructor(
     private readonly handle: ShadowEdgeDb,
     private readonly crypto?: EnvelopeCrypto,
-  ) {}
+  ) {
+    this.workspaceId = localWorkspaceId(handle);
+  }
 
   listWorkflows(): RpaWorkflow[] {
     return allRows<WorkflowRow>(
       this.handle.db,
-      'SELECT * FROM rpa_workflows ORDER BY updated_at DESC',
+      'SELECT * FROM rpa_workflows WHERE workspace_id = ? ORDER BY updated_at DESC',
+      this.workspaceId,
     ).map(toWorkflow);
   }
 
   getWorkflow(id: Uuid): RpaWorkflow | undefined {
     const row = getRow<WorkflowRow>(
       this.handle.db,
-      'SELECT * FROM rpa_workflows WHERE id = ?',
+      'SELECT * FROM rpa_workflows WHERE id = ? AND workspace_id = ?',
       id,
+      this.workspaceId,
     );
     return row ? toWorkflow(row) : undefined;
   }
 
   saveWorkflow(workflow: RpaWorkflow): void {
+    const raw = getRow<Pick<WorkflowRow, 'workspace_id'>>(
+      this.handle.db,
+      'SELECT workspace_id FROM rpa_workflows WHERE id = ?',
+      workflow.id,
+    );
+    if (raw && raw.workspace_id !== this.workspaceId) {
+      throw new ShadowEdgeError('E_RPA_WORKFLOW_NOT_FOUND', 'RPA 工作流不存在或不属于当前工作区');
+    }
+    const existing = raw ? this.getWorkflow(workflow.id) : undefined;
+    workflow = {
+      ...workflow,
+      workspaceId: this.workspaceId,
+      orgId: existing?.orgId ?? workflow.orgId,
+      createdBy: existing?.createdBy ?? workflow.createdBy,
+    };
     this.handle.db.prepare(
       `INSERT INTO rpa_workflows
-        (id, org_id, name, version, graph, inputs_schema, created_by, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        (id, workspace_id, org_id, name, version, graph, inputs_schema, created_by, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(id) DO UPDATE SET
         name=excluded.name, version=excluded.version, graph=excluded.graph,
         inputs_schema=excluded.inputs_schema, updated_at=excluded.updated_at`,
     ).run(
       workflow.id,
+      this.workspaceId,
       workflow.orgId,
       workflow.name,
       workflow.version,
@@ -125,10 +150,15 @@ export class RpaRepository {
   }
 
   deleteWorkflow(id: Uuid): void {
-    this.handle.db.prepare('DELETE FROM rpa_workflows WHERE id = ?').run(id);
+    this.handle.db.prepare(
+      'DELETE FROM rpa_workflows WHERE id = ? AND workspace_id = ?',
+    ).run(id, this.workspaceId);
   }
 
   saveSchedule(schedule: RpaSchedule, inputs?: Record<string, unknown>): void {
+    if (!this.getWorkflow(schedule.workflowId)) {
+      throw new ShadowEdgeError('E_RPA_WORKFLOW_NOT_FOUND', 'RPA 工作流不存在或不属于当前工作区');
+    }
     if (inputs !== undefined && !this.crypto) {
       throw new ShadowEdgeError('E_INTERNAL', '定时输入参数需要配置本地加密密钥');
     }
@@ -167,8 +197,11 @@ export class RpaRepository {
     const row = getRow<Pick<ScheduleRow, 'inputs_ciphertext' | 'inputs_wrapped_key' | 'inputs_iv'>>(
       this.handle.db,
       `SELECT inputs_ciphertext, inputs_wrapped_key, inputs_iv
-       FROM rpa_schedules WHERE workflow_id = ?`,
+       FROM rpa_schedules s
+       JOIN rpa_workflows w ON w.id = s.workflow_id
+       WHERE s.workflow_id = ? AND w.workspace_id = ?`,
       workflowId,
+      this.workspaceId,
     );
     if (!row?.inputs_ciphertext || !row.inputs_wrapped_key || !row.inputs_iv) return undefined;
     if (!this.crypto) {
@@ -185,8 +218,11 @@ export class RpaRepository {
   getSchedule(workflowId: Uuid): RpaSchedule | undefined {
     const row = getRow<ScheduleRow>(
       this.handle.db,
-      'SELECT * FROM rpa_schedules WHERE workflow_id = ?',
+      `SELECT s.* FROM rpa_schedules s
+       JOIN rpa_workflows w ON w.id = s.workflow_id
+       WHERE s.workflow_id = ? AND w.workspace_id = ?`,
       workflowId,
+      this.workspaceId,
     );
     return row ? toSchedule(row) : undefined;
   }
@@ -194,25 +230,39 @@ export class RpaRepository {
   listSchedules(): RpaSchedule[] {
     return allRows<ScheduleRow>(
       this.handle.db,
-      'SELECT * FROM rpa_schedules ORDER BY updated_at DESC',
+      `SELECT s.* FROM rpa_schedules s
+       JOIN rpa_workflows w ON w.id = s.workflow_id
+       WHERE w.workspace_id = ? ORDER BY s.updated_at DESC`,
+      this.workspaceId,
     ).map(toSchedule);
   }
 
   listDueSchedules(now: string): RpaSchedule[] {
     return allRows<ScheduleRow>(
       this.handle.db,
-      'SELECT * FROM rpa_schedules WHERE enabled = 1 AND next_run_at <= ? ORDER BY next_run_at',
+      `SELECT s.* FROM rpa_schedules s
+       JOIN rpa_workflows w ON w.id = s.workflow_id
+       WHERE s.enabled = 1 AND s.next_run_at <= ? AND w.workspace_id = ? ORDER BY s.next_run_at`,
       now,
+      this.workspaceId,
     ).map(toSchedule);
   }
 
   saveRun(run: RpaRun): void {
     const now = new Date().toISOString();
+    const raw = getRow<Pick<RunRow, 'workspace_id'>>(
+      this.handle.db,
+      'SELECT workspace_id FROM rpa_runs WHERE id = ?',
+      run.id,
+    );
+    if (raw && raw.workspace_id !== this.workspaceId) {
+      throw new ShadowEdgeError('E_RPA_RUN_NOT_FOUND', 'RPA 运行不存在或不属于当前工作区');
+    }
     this.handle.db.prepare(
       `INSERT INTO rpa_runs
-        (id, workflow_id, profile_id, status, started_at, finished_at, error,
+        (id, workspace_id, workflow_id, profile_id, status, started_at, finished_at, error,
          outputs, artifacts, failure, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(id) DO UPDATE SET
         status=excluded.status, started_at=excluded.started_at,
         finished_at=excluded.finished_at, error=excluded.error,
@@ -220,6 +270,7 @@ export class RpaRepository {
         updated_at=excluded.updated_at`,
     ).run(
       run.id,
+      this.workspaceId,
       run.workflowId,
       run.profileId,
       run.status,
@@ -235,14 +286,20 @@ export class RpaRepository {
   }
 
   getRun(id: Uuid): RpaRun | undefined {
-    const row = getRow<RunRow>(this.handle.db, 'SELECT * FROM rpa_runs WHERE id = ?', id);
+    const row = getRow<RunRow>(
+      this.handle.db,
+      'SELECT * FROM rpa_runs WHERE id = ? AND workspace_id = ?',
+      id,
+      this.workspaceId,
+    );
     return row ? toRun(row) : undefined;
   }
 
   listRuns(limit = 100): RpaRun[] {
     return allRows<RunRow>(
       this.handle.db,
-      'SELECT * FROM rpa_runs ORDER BY created_at DESC LIMIT ?',
+      'SELECT * FROM rpa_runs WHERE workspace_id = ? ORDER BY created_at DESC LIMIT ?',
+      this.workspaceId,
       limit,
     ).map(toRun);
   }
@@ -251,8 +308,8 @@ export class RpaRepository {
     const now = new Date().toISOString();
     const result = this.handle.db.prepare(
       `UPDATE rpa_runs SET status = 'failed', error = ?, finished_at = ?, updated_at = ?
-       WHERE status IN ('queued', 'running')`,
-    ).run('应用重启，本次 RPA 运行已中断', now, now);
+       WHERE status IN ('queued', 'running') AND workspace_id = ?`,
+    ).run('应用重启，本次 RPA 运行已中断', now, now, this.workspaceId);
     return Number(result.changes);
   }
 }

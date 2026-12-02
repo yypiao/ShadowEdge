@@ -146,7 +146,7 @@ describe.skipIf(!SMOKE)('多 Chromium 实例 RPA 并行隔离', () => {
         graph: result.graph,
       })));
       const runGroups = await Promise.all(workflows.map((workflow, index) => handlers['rpa:run']({
-        workflow,
+        workflowId: workflow.id,
         profileIds: [profiles[index]!.id],
       })));
       const runs = runGroups.map((group) => group[0]!);

@@ -29,7 +29,6 @@ export function ProxyEditorDialog({ proxy, onClose, onSaved }: Props) {
     try {
       await window.shadowedge.api['proxy:upsert']({
         id: proxy?.id ?? crypto.randomUUID(),
-        orgId: 'local',
         label: label.trim(),
         protocol,
         host: host.trim(),

@@ -326,6 +326,7 @@ describe('主备代理配置与持久化', () => {
     handle.db.exec(`ATTACH DATABASE '${path}' AS disk`);
     handle.db.exec('CREATE TABLE disk.profiles AS SELECT * FROM main.profiles');
     handle.db.exec('CREATE TABLE disk.schema_migrations AS SELECT * FROM main.schema_migrations');
+    handle.db.exec('CREATE TABLE disk.meta AS SELECT * FROM main.meta');
     handle.db.exec('DETACH DATABASE disk');
     handle.close();
 
@@ -354,7 +355,7 @@ describe('主备代理配置与持久化', () => {
     });
     const path = join(dir, 'migration-15.db');
     handle.db.exec(`ATTACH DATABASE '${path}' AS disk`);
-    for (const table of ['profiles', 'schema_migrations']) {
+    for (const table of ['profiles', 'schema_migrations', 'meta']) {
       const sql = getRow<{ sql: string }>(handle.db, "SELECT sql FROM sqlite_master WHERE name = ?", table)?.sql;
       if (!sql) throw new Error(`missing test schema ${table}`);
       handle.db.exec(sql.replace(`CREATE TABLE ${table}`, `CREATE TABLE disk.${table}`));
@@ -396,7 +397,7 @@ describe('主备代理配置与持久化', () => {
     });
     const path = join(dir, 'migration-17.db');
     handle.db.exec(`ATTACH DATABASE '${path}' AS disk`);
-    for (const table of ['profiles', 'proxies', 'schema_migrations']) {
+    for (const table of ['profiles', 'proxies', 'schema_migrations', 'meta']) {
       const sql = getRow<{ sql: string }>(handle.db, "SELECT sql FROM sqlite_master WHERE name = ?", table)?.sql;
       if (!sql) throw new Error(`missing test schema ${table}`);
       handle.db.exec(sql.replace(`CREATE TABLE ${table}`, `CREATE TABLE disk.${table}`));

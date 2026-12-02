@@ -37,8 +37,10 @@ import type {
   ProxyResourceRoute,
   ProxyResourceRouteInput,
   ProxyCredential,
+  ProxyCredentialInput,
   ProxyHealth,
   RpaRun,
+  RpaRunInput,
   RpaSchedule,
   RpaScheduleInput,
   RpaRecordingResult,
@@ -194,7 +196,7 @@ export interface IpcApi {
   'kernelDistribution:activate': (input: { version: string }) => KernelDistributionStatus;
 
   'proxy:list': () => ProxyCredential[];
-  'proxy:upsert': (input: ProxyCredential & { password?: string }) => ProxyCredential;
+  'proxy:upsert': (input: ProxyCredentialInput) => ProxyCredential;
   /** 仅用户编辑单条代理时按需返回明文；列表和事件不包含密码。 */
   'proxy:revealSecret': (id: Uuid) => string | undefined;
   'proxy:delete': (id: Uuid) => void;
@@ -221,7 +223,8 @@ export interface IpcApi {
   'rpa:list': () => RpaWorkflow[];
   'rpa:save': (input: RpaWorkflowInput) => RpaWorkflow;
   'rpa:delete': (id: Uuid) => void;
-  'rpa:run': (input: { workflow: RpaWorkflow; profileIds: Uuid[]; inputs?: unknown }) => RpaRun[];
+  /** 只运行主进程按 ID 重新读取的已保存版本，渲染载荷不能替换工作流内容或归属。 */
+  'rpa:run': (input: RpaRunInput) => RpaRun[];
   'rpa:startRecording': (input: { profileId: Uuid; startUrl: string }) => RpaRecordingState;
   'rpa:stopRecording': (profileId: Uuid) => RpaRecordingResult;
   'rpa:setSchedule': (input: RpaScheduleInput) => RpaSchedule;

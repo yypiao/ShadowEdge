@@ -177,7 +177,8 @@ describe.skipIf(!SMOKE)('T42 RPA 复杂控件真实 Chromium 验收', () => {
         },
         createdBy: 'local', updatedAt: new Date().toISOString(),
       };
-      const [run] = await handlers['rpa:run']({ workflow, profileIds: [profile.id] });
+      await handlers['rpa:save']({ id: workflow.id, name: workflow.name, graph: workflow.graph });
+      const [run] = await handlers['rpa:run']({ workflowId: workflow.id, profileIds: [profile.id] });
       await expect.poll(async () => (await handlers['rpa:get'](run!.id)).status, { timeout: 120000 }).toBe('succeeded');
       Object.assign(run!, await handlers['rpa:get'](run!.id));
       expect(run!.status).toBe('succeeded');

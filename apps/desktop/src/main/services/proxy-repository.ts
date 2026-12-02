@@ -1,6 +1,7 @@
 import type { ProxyCredential, Uuid } from '@shadowedge/core';
+import { ShadowEdgeError } from '@shadowedge/core';
 import type { EnvelopeCrypto } from '@shadowedge/crypto';
-import { allRows, getRow, type ShadowEdgeDb } from './db.js';
+import { allRows, getRow, localWorkspaceId, type ShadowEdgeDb } from './db.js';
 
 interface ProxyRow {
   id: string;
@@ -48,23 +49,49 @@ function rowToCredential(row: ProxyRow): ProxyCredential {
  * 明文只存在于调用方内存中；reveal() 供内核链路与用户主动打开的单条编辑页使用。
  */
 export class ProxyRepository {
+  private readonly workspaceId: string;
+
   constructor(
     private readonly handle: ShadowEdgeDb,
     private readonly crypto: EnvelopeCrypto,
-  ) {}
+  ) {
+    this.workspaceId = localWorkspaceId(handle);
+  }
 
   list(): ProxyCredential[] {
-    const rows = allRows<ProxyRow>(this.handle.db, 'SELECT * FROM proxies ORDER BY label');
+    const rows = allRows<ProxyRow>(
+      this.handle.db,
+      'SELECT * FROM proxies WHERE workspace_id = ? ORDER BY label',
+      this.workspaceId,
+    );
     return rows.map(rowToCredential);
   }
 
   get(id: Uuid): ProxyCredential | undefined {
-    const row = getRow<ProxyRow>(this.handle.db, 'SELECT * FROM proxies WHERE id = ?', id);
+    const row = getRow<ProxyRow>(
+      this.handle.db,
+      'SELECT * FROM proxies WHERE id = ? AND workspace_id = ?',
+      id,
+      this.workspaceId,
+    );
     return row ? rowToCredential(row) : undefined;
   }
 
   upsert(credential: ProxyCredential & { password?: string }): ProxyCredential {
-    const workspaceId = credential.workspaceId ?? this.get(credential.id)?.workspaceId ?? getRow<{ value: string }>(this.handle.db, "SELECT value FROM meta WHERE key='local_workspace_id'")?.value;
+    const raw = getRow<Pick<ProxyRow, 'workspace_id'>>(
+      this.handle.db,
+      'SELECT workspace_id FROM proxies WHERE id = ?',
+      credential.id,
+    );
+    if (raw && raw.workspace_id !== this.workspaceId) {
+      throw new ShadowEdgeError('E_PROXY_NOT_FOUND', '代理不存在或不属于当前工作区');
+    }
+    const existingCredential = raw ? this.get(credential.id) : undefined;
+    credential = {
+      ...credential,
+      workspaceId: this.workspaceId,
+      orgId: existingCredential?.orgId ?? credential.orgId,
+    };
     let sealed: { ciphertext: string; wrappedKey: string; iv: string } | null = null;
     if (credential.password !== undefined) {
       // 编辑器会显式回显密码；此时空字符串代表用户主动清除，而不是“未提供”。
@@ -77,8 +104,9 @@ export class ProxyRepository {
       // 已存量的密文保持不变（仅更新其他字段）。
       const existing = getRow<Pick<ProxyRow, 'secret_ciphertext' | 'secret_wrapped_key' | 'secret_iv'>>(
         this.handle.db,
-        'SELECT secret_ciphertext, secret_wrapped_key, secret_iv FROM proxies WHERE id = ?',
+        'SELECT secret_ciphertext, secret_wrapped_key, secret_iv FROM proxies WHERE id = ? AND workspace_id = ?',
         credential.id,
+        this.workspaceId,
       );
       if (existing?.secret_ciphertext && existing.secret_wrapped_key && existing.secret_iv) {
         sealed = {
@@ -104,7 +132,7 @@ export class ProxyRepository {
       )
       .run(
         credential.id,
-        workspaceId ?? null,
+        this.workspaceId,
         credential.orgId,
         credential.label,
         credential.protocol,
@@ -122,21 +150,22 @@ export class ProxyRepository {
       );
 
     const { password: _omitted, ...rest } = credential;
-    return { ...rest, workspaceId, secretRef: sealed ? VAULT_SECRET_REF : undefined };
+    return { ...rest, workspaceId: this.workspaceId, secretRef: sealed ? VAULT_SECRET_REF : undefined };
   }
 
   /** 解封代理密码；不得进入列表、日志或事件，单条编辑 IPC 可按需读取。 */
   reveal(id: Uuid): string | undefined {
     const row = getRow<Pick<ProxyRow, 'secret_ciphertext' | 'secret_wrapped_key' | 'secret_iv'>>(
       this.handle.db,
-      'SELECT secret_ciphertext, secret_wrapped_key, secret_iv FROM proxies WHERE id = ?',
+      'SELECT secret_ciphertext, secret_wrapped_key, secret_iv FROM proxies WHERE id = ? AND workspace_id = ?',
       id,
+      this.workspaceId,
     );
     if (!row?.secret_ciphertext || !row.secret_wrapped_key || !row.secret_iv) return undefined;
     return this.crypto.unseal(row.secret_ciphertext, row.secret_wrapped_key, row.secret_iv, 'proxy-secret');
   }
 
   delete(id: Uuid): void {
-    this.handle.db.prepare('DELETE FROM proxies WHERE id = ?').run(id);
+    this.handle.db.prepare('DELETE FROM proxies WHERE id = ? AND workspace_id = ?').run(id, this.workspaceId);
   }
 }

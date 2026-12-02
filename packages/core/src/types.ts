@@ -114,6 +114,11 @@ export interface ProxyCredential {
   tags: string[];
 }
 
+/** 渲染层只提交代理连接字段；工作区与组织归属由主进程从当前上下文派生。 */
+export type ProxyCredentialInput = Omit<ProxyCredential, 'workspaceId' | 'orgId'> & {
+  password?: string;
+};
+
 export interface ProxyHealth {
   proxyId: Uuid;
   checkedAt: IsoDateTime;
@@ -709,6 +714,12 @@ export interface RpaWorkflowInput {
   name: string;
   graph: RpaGraph;
   inputsSchema?: unknown;
+}
+
+export interface RpaRunInput {
+  workflowId: Uuid;
+  profileIds: Uuid[];
+  inputs?: unknown;
 }
 
 export interface RpaRecordingState {

@@ -1,6 +1,8 @@
 import { DatabaseSync } from 'node:sqlite';
+import { randomUUID } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
+import { ShadowEdgeError } from '@shadowedge/core';
 
 /**
  * 本地 SQLite 持久层，基于 Node 内置 node:sqlite（Electron 44 / Node 24+）。
@@ -453,6 +455,34 @@ const MIGRATIONS: Migration[] = [
       CREATE INDEX idx_passkey_assertion ON passkey_credentials(profile_id, credential_id);
     `,
   },
+  {
+    id: 25,
+    name: 'workspace_resource_ownership',
+    sql: `
+      ALTER TABLE rpa_workflows ADD COLUMN workspace_id TEXT;
+      ALTER TABLE rpa_runs ADD COLUMN workspace_id TEXT;
+      CREATE INDEX idx_rpa_workflows_workspace ON rpa_workflows(workspace_id, updated_at DESC);
+      CREATE INDEX idx_rpa_runs_workspace ON rpa_runs(workspace_id, created_at DESC);
+    `,
+    after: (db) => {
+      const existing = getRow<{ value: string }>(
+        db,
+        "SELECT value FROM meta WHERE key = 'local_workspace_id'",
+      );
+      const existingResource = getRow<{ workspace_id: string }>(
+        db,
+        'SELECT workspace_id FROM profiles WHERE workspace_id IS NOT NULL LIMIT 1',
+      );
+      const workspaceId = existing?.value ?? existingResource?.workspace_id ?? randomUUID();
+      if (!existing) {
+        db.prepare('INSERT INTO meta (key, value) VALUES (?, ?)').run('local_workspace_id', workspaceId);
+      }
+      // 迁移前的数据全部属于单用户本地工作区；此后新记录必须由当前上下文显式归属。
+      for (const table of ['profiles', 'proxies', 'profile_groups', 'rpa_workflows', 'rpa_runs']) {
+        db.prepare(`UPDATE ${table} SET workspace_id = ? WHERE workspace_id IS NULL`).run(workspaceId);
+      }
+    },
+  },
 ];
 
 function tx(db: DatabaseSync, fn: () => void): void {
@@ -510,4 +540,15 @@ export function openDatabase(path: string): ShadowEdgeDb {
     },
     close: () => db.close(),
   };
+}
+
+export function localWorkspaceId(handle: ShadowEdgeDb): string {
+  const row = getRow<{ value: string }>(
+    handle.db,
+    "SELECT value FROM meta WHERE key = 'local_workspace_id'",
+  );
+  if (!row?.value) {
+    throw new ShadowEdgeError('E_INTERNAL', '本地工作区身份尚未初始化');
+  }
+  return row.value;
 }

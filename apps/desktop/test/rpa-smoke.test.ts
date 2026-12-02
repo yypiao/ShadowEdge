@@ -115,12 +115,9 @@ describe.skipIf(!SMOKE)('RPA 真实 Chromium 端到端', () => {
         createdBy: 'local-user',
         updatedAt: new Date().toISOString(),
       };
+      await handlers['rpa:save']({ id: workflow.id, name: workflow.name, graph: workflow.graph });
       const runs = await handlers['rpa:run']({
-        workflow: await handlers['rpa:save']({
-          id: workflow.id,
-          name: workflow.name,
-          graph: workflow.graph,
-        }),
+        workflowId: workflow.id,
         profileIds: [profile.id],
         inputs: { name: 'Ada' },
       });

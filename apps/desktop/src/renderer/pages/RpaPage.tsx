@@ -26,6 +26,7 @@ export function RpaPage() {
   const [scheduleProfileIds, setScheduleProfileIds] = useState<string[]>([]);
   const [scheduleInterval, setScheduleInterval] = useState(5);
   const [scheduleBusy, setScheduleBusy] = useState(false);
+  const [draftDirty, setDraftDirty] = useState(false);
   const currentSchedule = schedules.find((schedule) => schedule.workflowId === draft.id);
   const persisted = workflows.some((workflow) => workflow.id === draft.id);
 
@@ -87,7 +88,7 @@ export function RpaPage() {
     setSubmitting(true);
     try {
       await window.shadowedge.api['rpa:run']({
-        workflow: draft,
+        workflowId: draft.id,
         profileIds: runnableProfileIds,
         inputs,
       });
@@ -192,6 +193,7 @@ export function RpaPage() {
           ))}</div>}
         </aside>
         <WorkflowEditor workflow={draft} persisted={persisted}
+          onDirtyChange={setDraftDirty}
           onSaved={async (saved) => { setDraft(saved); await refreshWorkflows(); }}
           onDeleted={async () => { setDraft(createWorkflowDraft()); await refreshWorkflows(); await refreshSchedules(); }} />
       </div>
@@ -203,7 +205,7 @@ export function RpaPage() {
             <label key={profile.id} className={selectedProfiles.has(profile.id) ? 'selected' : ''}><input aria-label={`运行环境 ${profile.name}`} type="checkbox" checked={selectedProfiles.has(profile.id)} onChange={() => setSelectedProfiles((current) => { const next = new Set(current); if (next.has(profile.id)) next.delete(profile.id); else next.add(profile.id); return next; })} /><span className="online-dot" />{profile.name}</label>
           ))}</div>}</div>
           <label className="field">输入参数（JSON 对象）<textarea className="textarea code-input" value={inputsText} onChange={(event) => setInputsText(event.target.value)} rows={4} /></label>
-          <div className="form-footer"><span className="form-hint">{draft.name.trim() ? draft.name : '请先命名工作流'}</span><button type="button" className="button primary" disabled={submitting || runnableProfileIds.length === 0 || !draft.name.trim()} onClick={() => void run()}><Icon name="play" size={12} />{submitting ? '提交中…' : '运行工作流'}</button></div>
+          <div className="form-footer"><span className="form-hint">{!persisted ? '保存工作流后即可运行' : draftDirty ? '有未保存修改，请先保存再运行' : draft.name.trim() ? draft.name : '请先命名工作流'}</span><button type="button" className="button primary" disabled={submitting || !persisted || draftDirty || runnableProfileIds.length === 0 || !draft.name.trim()} title={!persisted || draftDirty ? '请先保存当前工作流' : undefined} onClick={() => void run()}><Icon name="play" size={12} />{submitting ? '提交中…' : '运行工作流'}</button></div>
         </section>
 
         {persisted && <section className="surface-card schedule-card">

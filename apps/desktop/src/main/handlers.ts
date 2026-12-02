@@ -4,6 +4,7 @@ import { join, resolve, sep } from 'node:path';
 import type {
   BrowserProfile,
   BrowserStorageState,
+  AccountCredential,
   ErrorPayload,
   FingerprintProfile,
   IpcApi,
@@ -13,8 +14,11 @@ import type {
   Logger,
   Result,
   ProxyCredential,
+  ProxyCredentialInput,
   ProxyHealth,
   ProxyResourceRoute,
+  RpaRun,
+  RpaWorkflow,
   Uuid,
 } from '@shadowedge/core';
 import {
@@ -287,17 +291,28 @@ export function createHandlers(deps: HandlerDeps): Handlers {
   deps.onProxyRecovery?.(proxyRecovery);
   const rpaRecorder = new RpaRecorder(kernel);
   const rpaEngine = new RpaEngine({
-    resolveContext: (profileId) => kernel.getAutomationContext(profileId),
+    resolveContext: (profileId) => {
+      requireProfile(profileId);
+      return kernel.getAutomationContext(profileId);
+    },
     artifactsDir: artifactsRoot,
     emit: (progress) => deps.emit('rpa:progress', progress),
     onRunUpdate: (run) => deps.rpaRepo.saveRun(run),
-    profileUnavailable: (profileId) => rpaRecorder.isRecording(profileId)
-      ? `环境 ${profileId} 正在录制，请先停止录制`
-      : undefined,
+    profileUnavailable: (profileId) => {
+      try {
+        requireProfile(profileId);
+      } catch {
+        return '环境不存在或不属于当前工作区';
+      }
+      return rpaRecorder.isRecording(profileId)
+        ? `环境 ${profileId} 正在录制，请先停止录制`
+        : undefined;
+    },
   });
   const rpaScheduler = new RpaScheduler({
     repository: deps.rpaRepo,
     runAndWait: async (workflow, profileIds, inputs) => {
+      const authorizedWorkflow = requireWorkflow(workflow.id);
       const settled: Awaited<ReturnType<RpaEngine['wait']>>[] = [];
       // 定时任务逐环境串行，避免无人值守时同时推高多个 Chromium 的内存。
       for (const profileId of profileIds) {
@@ -311,7 +326,7 @@ export function createHandlers(deps: HandlerDeps): Handlers {
           // 交给引擎生成该环境的失败运行记录，剩余环境仍按顺序执行。
         }
         try {
-          const run = (await rpaEngine.run(workflow, [profileId], inputs))[0]!;
+          const run = (await rpaEngine.run(authorizedWorkflow, [profileId], inputs))[0]!;
           settled.push(run.status === 'queued' || run.status === 'running'
             ? await rpaEngine.wait(run.id)
             : run);
@@ -333,6 +348,7 @@ export function createHandlers(deps: HandlerDeps): Handlers {
   const healthCache = new ProxyHealthCache(HEALTH_CACHE_TTL_MS);
 
   const getProxyHealth = async (proxyId: Uuid, forceRefresh = false, upstreamId?: Uuid) => {
+    if (proxyId !== LOCAL_BACKUP_PROXY_ID) requireProfileProxy(proxyId);
     if (deps.probeProxyHealth) return deps.probeProxyHealth(proxyId, forceRefresh, upstreamId);
     return healthCache.get(proxyId, async () => {
       const resolved = await resolveDesktopProxy(deps, proxyId, upstreamId);
@@ -403,7 +419,7 @@ export function createHandlers(deps: HandlerDeps): Handlers {
     if (!deps.proxyRepo.get(upstreamId)) throw new ShadowEdgeError('E_PROXY_NOT_FOUND', `前置代理 ${upstreamId} 不存在`);
   };
 
-  const validateProxy = (input: ProxyCredential & { password?: string }): void => {
+  const validateProxy = (input: ProxyCredentialInput): void => {
     const clash = input.provider === 'clash-verge';
     if ((input.provider !== undefined && input.provider !== 'manual' && !clash) ||
       (!clash && input.externalRef !== undefined)) {
@@ -429,6 +445,25 @@ export function createHandlers(deps: HandlerDeps): Handlers {
     if (id && !deps.groupRepo.get(id)) {
       throw new ShadowEdgeError('E_PROFILE_GROUP_NOT_FOUND', `环境分组 ${id} 不存在`);
     }
+  };
+
+  const requireAccount = (id: Uuid): AccountCredential => {
+    const account = deps.accountRepo.get(id);
+    if (!account) throw new ShadowEdgeError('E_ACCOUNT_NOT_FOUND', '账号凭据不存在或已移入回收站');
+    requireProfile(account.profileId);
+    return account;
+  };
+
+  const requireWorkflow = (id: Uuid): RpaWorkflow => {
+    const workflow = deps.rpaRepo.getWorkflow(id);
+    if (!workflow) throw new ShadowEdgeError('E_RPA_WORKFLOW_NOT_FOUND', `RPA 工作流 ${id} 不存在`);
+    return workflow;
+  };
+
+  const requireRun = (id: Uuid): RpaRun => {
+    const run = deps.rpaRepo.getRun(id);
+    if (!run) throw new ShadowEdgeError('E_RPA_RUN_NOT_FOUND', `RPA 运行 ${id} 不存在`);
+    return run;
   };
 
   const requireKernelDistribution = (): KernelDistributionService => {
@@ -1314,7 +1349,15 @@ export function createHandlers(deps: HandlerDeps): Handlers {
     'proxy:list': async () => deps.proxyRepo.list(),
     'proxy:upsert': async (input) => {
       validateProxy(input);
-      const saved = await deps.proxyRepo.upsert({ ...input, label: input.label.trim(), host: input.host.trim() });
+      const existing = input.id ? deps.proxyRepo.get(input.id) : undefined;
+      const saved = await deps.proxyRepo.upsert({
+        ...input,
+        // 即使调用方绕过 TypeScript 附带归属字段，也以主进程当前上下文和已有记录为准。
+        workspaceId: existing?.workspaceId,
+        orgId: existing?.orgId ?? 'local',
+        label: input.label.trim(),
+        host: input.host.trim(),
+      });
       healthCache.invalidate(saved.id);
       deps.audit.record('proxy:upsert', 'proxy', input.id, { label: input.label });
       return saved;
@@ -1324,6 +1367,7 @@ export function createHandlers(deps: HandlerDeps): Handlers {
       return deps.proxyRepo.reveal(id);
     },
     'proxy:delete': async (id) => {
+      requireProfileProxy(id);
       const inUse = deps.profileRepo.list().find((profile) =>
         profile.proxyId === id || profile.backupProxyId === id ||
         profile.proxyUpstreamId === id || profile.backupProxyUpstreamId === id);
@@ -1382,6 +1426,7 @@ export function createHandlers(deps: HandlerDeps): Handlers {
     },
     'account:upsert': async (input) => {
       requireProfile(input.profileId);
+      if (input.id) requireAccount(input.id);
       const saved = deps.accountRepo.upsert(input);
       deps.audit.record('account:upsert', 'account', saved.id, {
         profileId: saved.profileId,
@@ -1390,12 +1435,15 @@ export function createHandlers(deps: HandlerDeps): Handlers {
       return saved;
     },
     'account:delete': async (id) => {
-      const account = deps.accountRepo.get(id);
+      const account = requireAccount(id);
       deps.accountRepo.delete(id);
-      if (account) await passkeys.reloadProfile(account.profileId);
+      await passkeys.reloadProfile(account.profileId);
       deps.audit.record('account:delete', 'account', id);
     },
     'account:restore': async (id) => {
+      const deleted = deps.accountRepo.listAllDeleted().find((account) => account.id === id);
+      if (!deleted) throw new ShadowEdgeError('E_ACCOUNT_NOT_FOUND', '回收站中不存在该账号凭据');
+      requireProfile(deleted.profileId);
       const restored = deps.accountRepo.restore(id);
       await passkeys.reloadProfile(restored.profileId);
       deps.audit.record('account:restore', 'account', id, { profileId: restored.profileId });
@@ -1403,11 +1451,15 @@ export function createHandlers(deps: HandlerDeps): Handlers {
     },
     'account:deletePermanently': async (id) => {
       const account = deps.accountRepo.listAllDeleted().find((item) => item.id === id);
+      if (!account) throw new ShadowEdgeError('E_ACCOUNT_NOT_FOUND', '回收站中不存在该账号凭据');
+      requireProfile(account.profileId);
       deps.accountRepo.deletePermanently(id);
-      if (account) await passkeys.reloadProfile(account.profileId);
+      await passkeys.reloadProfile(account.profileId);
       deps.audit.record('account:deletePermanently', 'account', id);
     },
     'account:autofill': async (input) => {
+      const account = requireAccount(input.id);
+      requireProfile(account.profileId);
       const result = await autofillAccount({ accountRepo: deps.accountRepo, kernel }, input);
       // 只记录填充完成，不把点击提交或填充字段宣称为平台登录成功。
       deps.accountRepo.markAutofilled(result.credentialId);
@@ -1420,14 +1472,11 @@ export function createHandlers(deps: HandlerDeps): Handlers {
       return result;
     },
     'passkey:list': async (accountId) => {
-      const account = deps.accountRepo.get(accountId);
-      if (!account) throw new ShadowEdgeError('E_ACCOUNT_NOT_FOUND', '账号凭据不存在或已移入回收站');
+      const account = requireAccount(accountId);
       return deps.accountRepo.passkeys.list(accountId);
     },
     'passkey:register': async ({ accountId }) => {
-      const account = deps.accountRepo.get(accountId);
-      if (!account) throw new ShadowEdgeError('E_ACCOUNT_NOT_FOUND', '账号凭据不存在或已移入回收站');
-      requireProfile(account.profileId);
+      const account = requireAccount(accountId);
       if (!kernel.isActive(account.profileId) || !kernel.supportsAutomationContext(account.profileId)) {
         throw new ShadowEdgeError('E_PROFILE_NOT_RUNNING', '请先启动所属环境并打开账号对应的网站');
       }
@@ -1435,9 +1484,13 @@ export function createHandlers(deps: HandlerDeps): Handlers {
       return passkeys.register(account);
     },
     'passkey:cancelRegistration': async ({ accountId }) => {
+      requireAccount(accountId);
       passkeys.cancelRegistration(accountId);
     },
     'passkey:delete': async ({ id }) => {
+      const credential = deps.accountRepo.passkeys.get(id);
+      if (!credential) throw new ShadowEdgeError('E_PASSKEY_NOT_FOUND', 'Passkey 不存在或已删除');
+      requireAccount(credential.accountId);
       const deleted = await passkeys.deleteCredential(id);
       deps.audit.record('passkey:delete', 'account', deleted.accountId, {
         profileId: deleted.profileId,
@@ -1457,8 +1510,9 @@ export function createHandlers(deps: HandlerDeps): Handlers {
         });
       }
       const existing = input.id ? deps.rpaRepo.getWorkflow(input.id) : undefined;
-      const workflow = {
+      const workflow: RpaWorkflow = {
         id: input.id ?? randomUUID() as Uuid,
+        workspaceId: existing?.workspaceId,
         orgId: existing?.orgId ?? 'local',
         name: input.name.trim(),
         version: existing ? existing.version + 1 : 1,
@@ -1472,13 +1526,13 @@ export function createHandlers(deps: HandlerDeps): Handlers {
       return workflow;
     },
     'rpa:delete': async (id) => {
-      if (!deps.rpaRepo.getWorkflow(id)) {
-        throw new ShadowEdgeError('E_RPA_WORKFLOW_NOT_FOUND', `RPA 工作流 ${id} 不存在`);
-      }
+      requireWorkflow(id);
       deps.rpaRepo.deleteWorkflow(id);
       deps.audit.record('rpa:delete', 'rpa', id);
     },
-    'rpa:run': async ({ workflow, profileIds, inputs }) => {
+    'rpa:run': async ({ workflowId, profileIds, inputs }) => {
+      const workflow = requireWorkflow(workflowId);
+      for (const profileId of profileIds) requireProfile(profileId);
       const runs = await rpaEngine.run(workflow, profileIds, inputs);
       for (const run of runs) {
         deps.audit.record('rpa:run', 'rpa', run.id, {
@@ -1506,9 +1560,7 @@ export function createHandlers(deps: HandlerDeps): Handlers {
       return result;
     },
     'rpa:setSchedule': async (input) => {
-      if (!deps.rpaRepo.getWorkflow(input.workflowId)) {
-        throw new ShadowEdgeError('E_RPA_WORKFLOW_NOT_FOUND', `RPA 工作流 ${input.workflowId} 不存在`);
-      }
+      requireWorkflow(input.workflowId);
       for (const profileId of input.profileIds) requireProfile(profileId);
       if (input.inputs !== undefined &&
         (typeof input.inputs !== 'object' || input.inputs === null || Array.isArray(input.inputs))) {
@@ -1524,18 +1576,20 @@ export function createHandlers(deps: HandlerDeps): Handlers {
     },
     'rpa:listSchedules': async () => deps.rpaRepo.listSchedules(),
     'rpa:get': async (runId) => {
-      const run = rpaEngine.getRun(runId) ?? deps.rpaRepo.getRun(runId);
-      if (!run) throw new ShadowEdgeError('E_RPA_RUN_NOT_FOUND', `RPA 运行 ${runId} 不存在`);
-      return run;
+      const persisted = requireRun(runId);
+      return rpaEngine.getRun(runId) ?? persisted;
     },
     'rpa:listRuns': async (input) => {
       const limit = Math.max(1, Math.min(input?.limit ?? 100, 200));
       return deps.rpaRepo.listRuns(limit);
     },
-    'rpa:cancel': async (runId) => rpaEngine.cancel(runId),
+    'rpa:cancel': async (runId) => {
+      requireRun(runId);
+      return rpaEngine.cancel(runId);
+    },
     'rpa:openArtifact': async ({ runId, uri }) => {
-      const run = rpaEngine.getRun(runId) ?? deps.rpaRepo.getRun(runId);
-      if (!run) throw new ShadowEdgeError('E_RPA_RUN_NOT_FOUND', `RPA 运行 ${runId} 不存在`);
+      const persisted = requireRun(runId);
+      const run = rpaEngine.getRun(runId) ?? persisted;
       const path = resolve(uri);
       const runRoot = resolve(artifactsRoot, runId);
       const belongsToRun = run.artifacts.some((artifact) => resolve(artifact.uri) === path);
