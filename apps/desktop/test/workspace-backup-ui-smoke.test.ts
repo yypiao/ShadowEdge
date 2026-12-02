@@ -44,6 +44,7 @@ describe.skipIf(!SMOKE)('Electron 全工作区备份与恢复 UI', () => {
       await page.getByText('workspace-ui', { exact: true }).waitFor();
 
       await page.getByRole('button', { name: '账号', exact: true }).click();
+      await page.getByRole('button', { name: '新增账号', exact: true }).first().click();
       await page.getByLabel('凭据名称', { exact: true }).fill('UI 备份账号');
       await page.getByLabel('网站 Origin', { exact: true }).fill('https://example.com');
       await page.getByLabel('用户名', { exact: true }).fill('ui@example.com');
@@ -74,7 +75,7 @@ describe.skipIf(!SMOKE)('Electron 全工作区备份与恢复 UI', () => {
       await page.getByRole('button', { name: '账号', exact: true }).click();
       page.once('dialog', (dialog) => dialog.accept());
       await page.getByRole('button', { name: '删除凭据 UI 备份账号', exact: true }).click();
-      await page.getByText('还没有账号凭据', { exact: true }).waitFor();
+      await page.getByText('还没有平台账号', { exact: true }).waitFor();
 
       await page.getByRole('button', { name: '环境管理', exact: true }).click();
       await page.getByRole('button', { name: '工作区备份', exact: true }).click();

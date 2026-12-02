@@ -470,6 +470,7 @@ export interface WorkspaceBackupSummary {
   proxyCount: number;
   groupCount: number;
   accountCount: number;
+  passkeyCount: number;
   workflowCount: number;
   scheduleCount: number;
   routeCount: number;
@@ -889,6 +890,34 @@ export interface AccountAutofillResult {
   origin: string;
   submitted: boolean;
   secondFactorFilled: boolean;
+}
+
+/** Passkey 列表只暴露管理元数据；私钥和完整凭据不会进入 IPC。 */
+export interface PasskeyCredentialInfo {
+  id: Uuid;
+  accountId: Uuid;
+  profileId: Uuid;
+  rpId: string;
+  userName?: string;
+  userDisplayName?: string;
+  signCount: number;
+  lastUsedAt?: IsoDateTime;
+  createdAt: IsoDateTime;
+}
+
+/** 主进程内部用于 CDP 恢复与信封加密的完整 WebAuthn 凭据。 */
+export interface PasskeyCredentialMaterial {
+  credentialId: string;
+  isResidentCredential: boolean;
+  rpId: string;
+  privateKey: string;
+  userHandle?: string;
+  signCount: number;
+  largeBlob?: string;
+  backupEligibility?: boolean;
+  backupState?: boolean;
+  userName?: string;
+  userDisplayName?: string;
 }
 
 // ---------------------------------------------------------------------------

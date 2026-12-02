@@ -3,6 +3,7 @@ import type { AccountCredential, AccountKind } from '@shadowedge/core';
 import { Icon } from '../components/Icon.js';
 import { PageHeader } from '../components/PageHeader.js';
 import { AccountEditorDialog, ACCOUNT_KIND_LABELS } from '../components/AccountEditorDialog.js';
+import { PasskeyDialog } from '../components/PasskeyDialog.js';
 import { toastError, useStore } from '../store.js';
 
 export function AccountsPage() {
@@ -16,6 +17,7 @@ export function AccountsPage() {
   const [keyword, setKeyword] = useState('');
   const [loading, setLoading] = useState(true);
   const [editor, setEditor] = useState<{ account?: AccountCredential }>();
+  const [passkeyAccount, setPasskeyAccount] = useState<AccountCredential>();
   const refreshRequest = useRef(0);
   const profileIds = profiles.map((profile) => profile.id).join(',');
 
@@ -156,6 +158,7 @@ export function AccountsPage() {
                 <div className="credential-actions">
                   <button type="button" className="button small" disabled={!running} title={running ? '在当前匹配页面填充' : '请先启动所属环境并打开登录页'} onClick={() => void autofill(account.id, false)}>填充</button>
                   <button type="button" className="button small primary" disabled={!running || !account.submitSelector} title={!account.submitSelector ? '请先在编辑中配置提交按钮选择器' : undefined} onClick={() => void autofill(account.id, true)}>填充并登录</button>
+                  <button type="button" className="button small" onClick={() => setPasskeyAccount(account)}><Icon name="key" size={12} />Passkey</button>
                   <button type="button" className="button small" onClick={() => setEditor({ account })}>编辑</button>
                   <button type="button" className="icon-button danger" aria-label={`删除凭据 ${account.label}`} title="移入回收站" onClick={() => void remove(account)}><Icon name="trash" size={14} /></button>
                 </div>
@@ -173,6 +176,7 @@ export function AccountsPage() {
 
       {profiles.length === 0 && <div className="inline-notice warning account-no-profile"><Icon name="alert" size={14} />请先创建浏览器环境，再添加平台账号。</div>}
       {editor && <AccountEditorDialog profiles={profiles} initialProfileId={profileFilter === 'all' ? undefined : profileFilter} account={editor.account} onClose={() => setEditor(undefined)} onSaved={() => { setEditor(undefined); void refresh(); }} />}
+      {passkeyAccount && <PasskeyDialog account={passkeyAccount} profileName={profileName(passkeyAccount.profileId)} running={profileRunning(passkeyAccount.profileId)} onClose={() => setPasskeyAccount(undefined)} />}
     </div>
   );
 }

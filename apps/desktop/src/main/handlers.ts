@@ -57,6 +57,7 @@ import type { RpaRepository } from './services/rpa-repository.js';
 import type { StorageStateRepository } from './services/storage-state-repository.js';
 import { exportProfileBackup, importProfileBackup } from './services/profile-backup.js';
 import { autofillAccount } from './services/account-autofill.js';
+import { PasskeyManager } from './services/passkey-manager.js';
 import { runLaunchGate } from './services/launch-gate.js';
 import type { GroupRepository } from './services/group-repository.js';
 import { deleteProfileWithDirectory, managedProfilePath, removeProfileDirectory } from './services/profile-directory.js';
@@ -223,6 +224,7 @@ export async function resolveDesktopProxy(
 export function createDesktopKernel(
   deps: HandlerDeps,
   resolveProxyExit?: (proxyId: Uuid, forceRefresh?: boolean, upstreamId?: Uuid) => Promise<ProxyHealth>,
+  onBrowserExit?: (profileId: Uuid) => void,
 ): BrowserKernel {
   return new BrowserKernel({
     resolveProxyExit,
@@ -234,6 +236,7 @@ export function createDesktopKernel(
     onProxyStatus: (status) => deps.emit('proxy:routeChanged', status),
     drivers: [new ChromiumCdpDriver(deps.kernelRuntime.driverOptions())],
     onExit: ({ profileId, ...exit }) => {
+      onBrowserExit?.(profileId);
       const profile = deps.profileRepo.get(profileId);
       if (!profile) return;
       deps.profileRepo.save({ ...profile, status: 'idle' });
@@ -246,7 +249,23 @@ export function createDesktopKernel(
 }
 
 export function createHandlers(deps: HandlerDeps): Handlers {
-  const kernel = deps.kernel ?? createDesktopKernel(deps, (proxyId, forceRefresh, upstreamId) => getProxyHealth(proxyId, forceRefresh, upstreamId));
+  const passkeys = new PasskeyManager(deps.accountRepo.passkeys, {
+    onRegistered: (info) => deps.audit.record('passkey:register', 'account', info.accountId, {
+      profileId: info.profileId,
+      rpId: info.rpId,
+    }),
+    onAsserted: (info) => deps.audit.record('passkey:assert', 'account', info.accountId, {
+      profileId: info.profileId,
+      rpId: info.rpId,
+      signCount: info.signCount,
+    }),
+    onError: (error) => deps.logger.warn('Passkey 浏览器事件处理失败', { error: String(error) }),
+  });
+  const kernel = deps.kernel ?? createDesktopKernel(
+    deps,
+    (proxyId, forceRefresh, upstreamId) => getProxyHealth(proxyId, forceRefresh, upstreamId),
+    (profileId) => { void passkeys.detachProfile(profileId); },
+  );
   const tabTrackers = new Map<Uuid, () => void>();
   const launchRequests = new Map<Uuid, Promise<LaunchResult>>();
   const stopTabTracking = (profileId: Uuid): void => {
@@ -981,6 +1000,15 @@ export function createHandlers(deps: HandlerDeps): Handlers {
               }
               stopTabTracking(profile.id);
               const context = kernel.getAutomationContext(profile.id);
+              if (deps.accountRepo.passkeys.hasCredentials(profile.id)) {
+                await passkeys.attachProfile(profile.id, context).catch((error: unknown) => {
+                  deps.logger.warn('Passkey 自动恢复失败', { profileId: profile.id, error: String(error) });
+                  deps.emit('app:toast', {
+                    level: 'warn',
+                    message: 'Passkey 未能自动恢复，账号密码和登录态功能不受影响',
+                  });
+                });
+              }
               const checkpoint = (patch: Partial<BrowserStorageState>): void => {
                 try {
                   const state = { ...(runtimeState ?? { cookies: [], origins: [] }), ...patch };
@@ -1006,6 +1034,7 @@ export function createHandlers(deps: HandlerDeps): Handlers {
                 });
               }
             } catch (error) {
+              await passkeys.detachProfile(profile.id);
               await kernel.close(profile.id).catch(() => undefined);
               throw new ShadowEdgeError('E_KERNEL_LAUNCH_FAILED', '浏览器状态恢复或启动页面初始化失败，请重试', {
                 retryable: true,
@@ -1048,6 +1077,7 @@ export function createHandlers(deps: HandlerDeps): Handlers {
       const profile = requireProfile(id);
       stopTabTracking(id);
       try {
+        await passkeys.detachProfile(id);
         let captured: Awaited<ReturnType<typeof captureStorageState>> | undefined;
         await kernel.close(id, {
           beforeClose: async (context) => {
@@ -1354,16 +1384,21 @@ export function createHandlers(deps: HandlerDeps): Handlers {
       return saved;
     },
     'account:delete': async (id) => {
+      const account = deps.accountRepo.get(id);
       deps.accountRepo.delete(id);
+      if (account) await passkeys.reloadProfile(account.profileId);
       deps.audit.record('account:delete', 'account', id);
     },
     'account:restore': async (id) => {
       const restored = deps.accountRepo.restore(id);
+      await passkeys.reloadProfile(restored.profileId);
       deps.audit.record('account:restore', 'account', id, { profileId: restored.profileId });
       return restored;
     },
     'account:deletePermanently': async (id) => {
+      const account = deps.accountRepo.listAllDeleted().find((item) => item.id === id);
       deps.accountRepo.deletePermanently(id);
+      if (account) await passkeys.reloadProfile(account.profileId);
       deps.audit.record('account:deletePermanently', 'account', id);
     },
     'account:autofill': async (input) => {
@@ -1377,6 +1412,31 @@ export function createHandlers(deps: HandlerDeps): Handlers {
         secondFactorFilled: result.secondFactorFilled,
       });
       return result;
+    },
+    'passkey:list': async (accountId) => {
+      const account = deps.accountRepo.get(accountId);
+      if (!account) throw new ShadowEdgeError('E_ACCOUNT_NOT_FOUND', '账号凭据不存在或已移入回收站');
+      return deps.accountRepo.passkeys.list(accountId);
+    },
+    'passkey:register': async ({ accountId }) => {
+      const account = deps.accountRepo.get(accountId);
+      if (!account) throw new ShadowEdgeError('E_ACCOUNT_NOT_FOUND', '账号凭据不存在或已移入回收站');
+      requireProfile(account.profileId);
+      if (!kernel.isActive(account.profileId) || !kernel.supportsAutomationContext(account.profileId)) {
+        throw new ShadowEdgeError('E_PROFILE_NOT_RUNNING', '请先启动所属环境并打开账号对应的网站');
+      }
+      await passkeys.attachProfile(account.profileId, kernel.getAutomationContext(account.profileId));
+      return passkeys.register(account);
+    },
+    'passkey:cancelRegistration': async ({ accountId }) => {
+      passkeys.cancelRegistration(accountId);
+    },
+    'passkey:delete': async ({ id }) => {
+      const deleted = await passkeys.deleteCredential(id);
+      deps.audit.record('passkey:delete', 'account', deleted.accountId, {
+        profileId: deleted.profileId,
+        rpId: deleted.rpId,
+      });
     },
 
     'rpa:list': async () => deps.rpaRepo.listWorkflows(),

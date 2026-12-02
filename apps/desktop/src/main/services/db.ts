@@ -429,6 +429,30 @@ const MIGRATIONS: Migration[] = [
       CREATE INDEX idx_account_kind ON account_credentials(kind);
     `,
   },
+  {
+    id: 24,
+    name: 'account_passkey_credentials',
+    sql: `
+      CREATE TABLE passkey_credentials (
+        id TEXT PRIMARY KEY,
+        account_id TEXT NOT NULL REFERENCES account_credentials(id) ON DELETE CASCADE,
+        profile_id TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+        rp_id TEXT NOT NULL,
+        credential_id TEXT NOT NULL,
+        user_name TEXT,
+        user_display_name TEXT,
+        sign_count INTEGER NOT NULL DEFAULT 0,
+        secret_ciphertext TEXT NOT NULL,
+        secret_wrapped_key TEXT NOT NULL,
+        secret_iv TEXT NOT NULL,
+        last_used_at TEXT,
+        created_at TEXT NOT NULL,
+        UNIQUE(account_id, credential_id)
+      );
+      CREATE INDEX idx_passkey_profile ON passkey_credentials(profile_id);
+      CREATE INDEX idx_passkey_assertion ON passkey_credentials(profile_id, credential_id);
+    `,
+  },
 ];
 
 function tx(db: DatabaseSync, fn: () => void): void {

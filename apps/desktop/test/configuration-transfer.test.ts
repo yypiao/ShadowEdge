@@ -16,6 +16,7 @@ import { RpaRepository } from '../src/main/services/rpa-repository.js';
 const KEK = '66'.repeat(32);
 const PASSWORD = 'sync-password-secret';
 const TOTP_SECRET = 'GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ';
+const PASSKEY_PRIVATE_KEY = 'local-backup-passkey-private-key';
 
 function makeProfile(): BrowserProfile {
   const now = new Date().toISOString();
@@ -49,18 +50,25 @@ describe('个人配置资源的账号二步验证往返', () => {
     const profiles = new ProfileRepository(source);
     const accounts = new AccountRepository(source, crypto);
     profiles.save(makeProfile());
-    accounts.upsert({
+    const account = accounts.upsert({
       profileId: 'sync-totp-profile', label: 'Shop', origin: 'https://example.com', username: 'alice',
       usernameSelector: '#email', passwordSelector: '#password', password: PASSWORD,
       totp: { selector: '#otp', digits: 8, period: 30 }, totpSecret: TOTP_SECRET,
+    });
+    const passkey = accounts.passkeys.create(account, {
+      credentialId: 'backup-credential-id', isResidentCredential: true, rpId: 'example.com',
+      privateKey: PASSKEY_PRIVATE_KEY, userHandle: 'backup-user-handle', signCount: 7,
+      userName: 'alice', userDisplayName: 'Alice', backupEligibility: false, backupState: false,
     });
     const transfer = new ConfigurationTransfer({
       db: source, profileRepo: profiles, proxyRepo: new ProxyRepository(source, crypto), accountRepo: accounts,
       groupRepo: new GroupRepository(source), rpaRepo: new RpaRepository(source, crypto),
       profilesDir: join(dir, 'source-profiles'), localWorkspaceId: 'source-workspace',
     });
-    const resources = transfer.list();
-    expect(resources).toHaveLength(2);
+    expect(transfer.list()).toHaveLength(2);
+    expect(transfer.list().some((resource) => resource.resourceType === 'passkey-credential')).toBe(false);
+    const resources = transfer.listForBackup();
+    expect(resources).toHaveLength(3);
 
     target = openDatabase(':memory:');
     const targetCrypto = new EnvelopeCrypto(KEK);
@@ -79,5 +87,12 @@ describe('个人配置资源的账号二步验证往返', () => {
     const raw = target.db.prepare('SELECT * FROM account_credentials').get();
     expect(JSON.stringify(raw)).not.toContain(PASSWORD);
     expect(JSON.stringify(raw)).not.toContain(TOTP_SECRET);
+    expect(targetAccounts.passkeys.list(credentials[0]!.id)).toEqual([passkey]);
+    expect(targetAccounts.passkeys.reveal(passkey.id)).toMatchObject({
+      privateKey: PASSKEY_PRIVATE_KEY, userHandle: 'backup-user-handle', signCount: 7,
+    });
+    const rawPasskey = target.db.prepare('SELECT * FROM passkey_credentials').get();
+    expect(JSON.stringify(rawPasskey)).not.toContain(PASSKEY_PRIVATE_KEY);
+    expect(JSON.stringify(rawPasskey)).not.toContain('backup-user-handle');
   });
 });

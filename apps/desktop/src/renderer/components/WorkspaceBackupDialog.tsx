@@ -13,6 +13,7 @@ const SUMMARY_FIELDS: Array<{ key: keyof WorkspaceBackupSummary; label: string }
   { key: 'groupCount', label: '分组' },
   { key: 'proxyCount', label: '代理' },
   { key: 'accountCount', label: '账号凭据' },
+  { key: 'passkeyCount', label: 'Passkey' },
   { key: 'workflowCount', label: '工作流' },
   { key: 'scheduleCount', label: '定时任务' },
   { key: 'routeCount', label: '固定路由' },

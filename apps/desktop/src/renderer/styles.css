@@ -715,3 +715,45 @@ input[type="checkbox"] { width: 14px; height: 14px; margin: 0; border-radius: 4p
   .account-editor-dialog .form-grid, .account-totp-section .form-grid { grid-template-columns: 1fr; }
   .account-editor-dialog .field-full { grid-column: auto; }
 }
+
+/* Passkey：以任务引导为主，避免将系统验证器误解为普通密码填充。 */
+.passkey-backdrop { position: fixed; inset: 0; z-index: 115; display: flex; align-items: center; justify-content: center; }
+.passkey-dialog { width: 650px; max-height: min(88vh, 820px) !important; padding: 23px 24px; overflow-y: auto; }
+.passkey-dialog .dialog-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; margin-bottom: 16px; }
+.passkey-dialog .dialog-heading h3 { margin: 0 !important; }
+.passkey-dialog .dialog-heading p { margin: 5px 0 0; font-size: 10px; }
+.passkey-dialog .dialog-heading > button { flex: 0 0 28px; width: 28px; min-height: 28px !important; padding: 0 !important; font-size: 18px !important; }
+.passkey-security-note { display: flex; align-items: flex-start; gap: 10px; padding: 12px 13px; border: 1px solid #dceae4; border-radius: 9px; color: #3f7d65; background: #f2f8f5; }
+.passkey-security-note svg { flex: 0 0 auto; margin-top: 1px; }
+.passkey-security-note div { display: flex; flex-direction: column; gap: 3px; }
+.passkey-security-note strong { color: #386b58; font-size: 11px; }
+.passkey-security-note span { color: #719083; font-size: 9px; line-height: 1.55; }
+.passkey-create-panel { margin-top: 13px; padding: 14px; border: 1px solid #e6e8ef; border-radius: 10px; background: #fafbfc; }
+.passkey-step { display: flex; align-items: flex-start; gap: 10px; margin-bottom: 12px; }
+.passkey-step > span { display: grid; flex: 0 0 21px; height: 21px; place-items: center; border-radius: 50%; color: #626dbb; background: #eceefa; font-size: 10px; font-weight: 650; }
+.passkey-step div { display: flex; flex-direction: column; gap: 2px; }
+.passkey-step strong { color: #4b5569; font-size: 10px; font-weight: 600; overflow-wrap: anywhere; }
+.passkey-step small { color: #8a93a4; font-size: 9px; line-height: 1.5; }
+.passkey-register { display: flex; align-items: center; justify-content: center; gap: 6px; width: 100%; margin-top: 2px; }
+.passkey-disabled-hint { margin: 8px 0 0 !important; color: #9b7a55 !important; font-size: 9px !important; text-align: center; }
+.passkey-waiting { display: flex; align-items: center; gap: 10px; padding: 10px; border: 1px solid #dfe3f6; border-radius: 8px; background: #f3f4fc; }
+.passkey-waiting > div { display: flex; flex: 1; flex-direction: column; gap: 2px; }
+.passkey-waiting strong { color: #56609e; font-size: 10px; }
+.passkey-waiting small { color: #8991b1; font-size: 9px; }
+.passkey-pulse { width: 9px; height: 9px; border-radius: 50%; background: #737ed1; box-shadow: 0 0 0 5px #737ed119; animation: passkey-pulse 1.6s ease-in-out infinite; }
+@keyframes passkey-pulse { 50% { box-shadow: 0 0 0 8px #737ed108; } }
+.passkey-list-heading { display: flex; align-items: center; justify-content: space-between; margin: 19px 0 9px; }
+.passkey-list-heading h4 { margin: 0; color: #465065; font-size: 11px; }
+.passkey-list-heading span { color: #99a1b0; font-size: 9px; }
+.passkey-empty { display: flex; align-items: center; flex-direction: column; gap: 6px; padding: 23px 15px; border: 1px dashed #dfe3eb; border-radius: 9px; color: #a1a9b8; text-align: center; }
+.passkey-empty strong { color: #727d90; font-size: 11px; }
+.passkey-empty span { max-width: 330px; font-size: 9px; line-height: 1.55; }
+.passkey-list { display: grid; gap: 8px; }
+.passkey-item { display: flex; align-items: center; gap: 10px; padding: 11px 12px; border: 1px solid #e7eaf0; border-radius: 9px; background: #fff; }
+.passkey-item-icon { display: grid; flex: 0 0 31px; height: 31px; place-items: center; border-radius: 8px; color: #6570bc; background: #f0f1fa; }
+.passkey-item > div:nth-child(2) { display: flex; flex: 1; min-width: 0; flex-direction: column; gap: 2px; }
+.passkey-item strong { color: #465065; font-size: 10px; }
+.passkey-item span { color: #737e91; font-size: 9px; overflow-wrap: anywhere; }
+.passkey-item small { color: #9aa2b1; font-size: 8px; }
+.passkey-login-hint { display: flex; align-items: flex-start; gap: 7px; margin-top: 14px; color: #8791a2; font-size: 9px; line-height: 1.55; }
+.passkey-login-hint svg { flex: 0 0 auto; color: #569176; }

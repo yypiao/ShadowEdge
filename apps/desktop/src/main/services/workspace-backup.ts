@@ -48,7 +48,7 @@ export async function createWorkspaceBackup(
   input: { passphrase: string; includeLoginState: boolean },
 ): Promise<{ contents: string; summary: WorkspaceBackupSummary }> {
   requirePassphrase(input.passphrase);
-  const resources = deps.transfer.list();
+  const resources = deps.transfer.listForBackup();
   const loginStates: OpenedWorkspaceBackup['loginStates'] = [];
   if (input.includeLoginState) {
     const active = new Set(await deps.kernel.listActive());

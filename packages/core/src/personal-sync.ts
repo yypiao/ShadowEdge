@@ -1,6 +1,6 @@
 import type { ConfigurationBinding, LocalConfigurationBindingView } from './identity.js';
 import type {
-  AccountCredential, BrowserProfile, IsoDateTime, ProfileGroup, ProxyCredential,
+  AccountCredential, BrowserProfile, IsoDateTime, PasskeyCredentialInfo, PasskeyCredentialMaterial, ProfileGroup, ProxyCredential,
   ProxyResourceRoute, RpaSchedule, RpaWorkflow, Uuid,
 } from './types.js';
 
@@ -87,3 +87,10 @@ export type ConfigurationResourcePayload =
   | { resourceType: 'rpa-workflow'; resourceId: Uuid; value: RpaWorkflow }
   | { resourceType: 'rpa-schedule'; resourceId: Uuid; value: { schedule: RpaSchedule; inputs?: Record<string, unknown> } }
   | { resourceType: 'proxy-resource-route'; resourceId: Uuid; value: ProxyResourceRoute };
+
+/** 本地加密备份额外包含 Passkey；个人云同步仍只使用上面的资源类型。 */
+export type WorkspaceBackupResourcePayload = ConfigurationResourcePayload |
+  { resourceType: 'passkey-credential'; resourceId: Uuid; value: {
+    credential: PasskeyCredentialInfo;
+    material: PasskeyCredentialMaterial;
+  } };

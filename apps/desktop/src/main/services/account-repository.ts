@@ -3,6 +3,7 @@ import type { AccountCredential, AccountCredentialInput, AccountKind, AccountWor
 import type { EnvelopeCrypto } from '@shadowedge/crypto';
 import { allRows, getRow, type ShadowEdgeDb } from './db.js';
 import { normalizeTotpSecret } from './totp.js';
+import { PasskeyRepository } from './passkey-repository.js';
 
 interface AccountRow {
   id: string;
@@ -118,10 +119,14 @@ function normalizeAccountTags(tags: string[]): string[] {
 
 /** 密码只在 reveal 中短暂返回给主进程自动填充服务，不得经 IPC 暴露。 */
 export class AccountRepository {
+  readonly passkeys: PasskeyRepository;
+
   constructor(
     private readonly handle: ShadowEdgeDb,
     private readonly crypto: EnvelopeCrypto,
-  ) {}
+  ) {
+    this.passkeys = new PasskeyRepository(handle, crypto);
+  }
 
   list(profileId: Uuid): AccountCredential[] {
     return allRows<AccountRow>(

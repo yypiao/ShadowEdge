@@ -13,6 +13,7 @@ import type {
   KernelRuntimeStatus,
   LocalAuditEvent,
   LocalAuditQuery,
+  PasskeyCredentialInfo,
   LaunchOptions,
   LaunchResult,
   ProfileBatchUpdateInput,
@@ -211,6 +212,11 @@ export interface IpcApi {
   'account:deletePermanently': (id: Uuid) => void;
   /** 仅主进程短暂解密并填充；返回值不包含用户名或密码。 */
   'account:autofill': (input: { id: Uuid; submit?: boolean }) => AccountAutofillResult;
+  'passkey:list': (accountId: Uuid) => PasskeyCredentialInfo[];
+  /** 在所属环境的匹配网站完成一次真实 WebAuthn 创建；私钥仅保留在主进程。 */
+  'passkey:register': (input: { accountId: Uuid }) => PasskeyCredentialInfo;
+  'passkey:cancelRegistration': (input: { accountId: Uuid }) => void;
+  'passkey:delete': (input: { id: Uuid }) => void;
 
   'rpa:list': () => RpaWorkflow[];
   'rpa:save': (input: RpaWorkflowInput) => RpaWorkflow;
@@ -328,6 +334,10 @@ export const IPC_CHANNELS: IpcChannel[] = [
   'account:restore',
   'account:deletePermanently',
   'account:autofill',
+  'passkey:list',
+  'passkey:register',
+  'passkey:cancelRegistration',
+  'passkey:delete',
   'rpa:list',
   'rpa:save',
   'rpa:delete',

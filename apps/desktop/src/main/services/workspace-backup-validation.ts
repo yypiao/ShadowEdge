@@ -1,9 +1,11 @@
 import type {
   BrowserStorageState,
   ConfigurationResourcePayload,
+  PasskeyCredentialInfo,
   ProfileGroup,
   ProxyCredential,
   Uuid,
+  WorkspaceBackupResourcePayload,
   WorkspaceBackupSummary,
 } from '@shadowedge/core';
 import { LOCAL_BACKUP_PROXY_ID, ShadowEdgeError } from '@shadowedge/core';
@@ -17,6 +19,7 @@ import {
   isStorageState,
 } from './profile-backup.js';
 import { routeResourceId } from './configuration-transfer.js';
+import { parsePasskeyMaterial } from './passkey-repository.js';
 
 export interface WorkspaceLoginState {
   profileId: Uuid;
@@ -24,7 +27,7 @@ export interface WorkspaceLoginState {
 }
 
 export interface WorkspaceBackupPayload {
-  resources: ConfigurationResourcePayload[];
+  resources: WorkspaceBackupResourcePayload[];
   loginStates: WorkspaceLoginState[];
 }
 
@@ -34,6 +37,7 @@ export function summarizeWorkspaceBackup(payload: WorkspaceBackupPayload): Works
     proxyCount: 0,
     groupCount: 0,
     accountCount: 0,
+    passkeyCount: 0,
     workflowCount: 0,
     scheduleCount: 0,
     routeCount: 0,
@@ -45,6 +49,7 @@ export function summarizeWorkspaceBackup(payload: WorkspaceBackupPayload): Works
     if (resource.resourceType === 'proxy') summary.proxyCount += 1;
     if (resource.resourceType === 'profile-group') summary.groupCount += 1;
     if (resource.resourceType === 'account-credential') summary.accountCount += 1;
+    if (resource.resourceType === 'passkey-credential') summary.passkeyCount += 1;
     if (resource.resourceType === 'rpa-workflow') summary.workflowCount += 1;
     if (resource.resourceType === 'rpa-schedule') summary.scheduleCount += 1;
     if (resource.resourceType === 'proxy-resource-route') summary.routeCount += 1;
@@ -61,7 +66,7 @@ export function parseWorkspaceBackupPayload(value: unknown): WorkspaceBackupPayl
   return { resources, loginStates };
 }
 
-function parseResource(value: unknown, index: number): ConfigurationResourcePayload {
+function parseResource(value: unknown, index: number): WorkspaceBackupResourcePayload {
   if (!isRecord(value) || typeof value.resourceType !== 'string' ||
     typeof value.resourceId !== 'string' || !value.resourceId) invalid(`第 ${index + 1} 项资源标识无效`);
   const { resourceId } = value;
@@ -78,6 +83,21 @@ function parseResource(value: unknown, index: number): ConfigurationResourcePayl
     case 'account-credential':
       if (!isAccountEnvelope(value.value) || value.value.credential.id !== resourceId) invalid('账号资源无效');
       return { resourceType: 'account-credential', resourceId, value: value.value };
+    case 'passkey-credential': {
+      if (!isRecord(value.value) || !isPasskeyInfo(value.value.credential) || value.value.credential.id !== resourceId) {
+        invalid('Passkey 管理元数据无效');
+      }
+      try {
+        const material = parsePasskeyMaterial(value.value.material);
+        if (material.rpId !== value.value.credential.rpId || material.signCount !== value.value.credential.signCount) {
+          invalid('Passkey 密文与管理元数据不一致');
+        }
+        return { resourceType: 'passkey-credential', resourceId, value: { credential: value.value.credential, material } };
+      } catch (error) {
+        if (error instanceof ShadowEdgeError && error.code === 'E_BACKUP_INVALID') throw error;
+        invalid('Passkey 完整凭据无效');
+      }
+    }
     case 'rpa-workflow':
       if (!isBackupWorkflow(value.value) || value.value.id !== resourceId) invalid('自动化工作流资源无效');
       return { resourceType: 'rpa-workflow', resourceId, value: value.value };
@@ -98,17 +118,19 @@ function parseLoginState(value: unknown, index: number): WorkspaceLoginState {
   return { profileId: value.profileId, state: value.state };
 }
 
-function validateRelations(resources: ConfigurationResourcePayload[], states: WorkspaceLoginState[]): void {
+function validateRelations(resources: WorkspaceBackupResourcePayload[], states: WorkspaceLoginState[]): void {
   const keys = new Set<string>();
   const profiles = new Set<Uuid>();
   const proxies = new Set<Uuid>();
   const groups = new Set<Uuid>();
+  const accounts = new Map<Uuid, Uuid>();
   const workflows = new Set<Uuid>();
   for (const resource of resources) {
     const key = `${resource.resourceType}:${resource.resourceId}`;
     if (keys.has(key)) invalid('备份包含重复资源');
     keys.add(key);
     if (resource.resourceType === 'profile') profiles.add(resource.resourceId);
+    if (resource.resourceType === 'account-credential') accounts.set(resource.resourceId, resource.value.credential.profileId);
     if (resource.resourceType === 'proxy') proxies.add(resource.resourceId);
     if (resource.resourceType === 'profile-group') groups.add(resource.resourceId);
     if (resource.resourceType === 'rpa-workflow') workflows.add(resource.resourceId);
@@ -123,6 +145,15 @@ function validateRelations(resources: ConfigurationResourcePayload[], states: Wo
     }
     if (resource.resourceType === 'account-credential' && !profiles.has(resource.value.credential.profileId)) {
       invalid('账号凭据引用了不存在的环境');
+    }
+    if (resource.resourceType === 'passkey-credential') {
+      const { credential, material } = resource.value;
+      if (accounts.get(credential.accountId) !== credential.profileId || !profiles.has(credential.profileId)) {
+        invalid('Passkey 与账号或环境的归属不一致');
+      }
+      if (material.userName !== credential.userName || material.userDisplayName !== credential.userDisplayName) {
+        invalid('Passkey 用户元数据不一致');
+      }
     }
     if (resource.resourceType === 'rpa-schedule') {
       if (!workflows.has(resource.value.schedule.workflowId) ||
@@ -152,6 +183,18 @@ function isAccountEnvelope(value: unknown): value is Extract<ConfigurationResour
     password: value.password,
     totpSecret: value.totpSecret,
   });
+}
+
+function isPasskeyInfo(value: unknown): value is PasskeyCredentialInfo {
+  return isRecord(value) && typeof value.id === 'string' && value.id.length > 0 &&
+    typeof value.accountId === 'string' && value.accountId.length > 0 &&
+    typeof value.profileId === 'string' && value.profileId.length > 0 &&
+    typeof value.rpId === 'string' && value.rpId.length > 0 && value.rpId.length <= 253 &&
+    (value.userName === undefined || typeof value.userName === 'string') &&
+    (value.userDisplayName === undefined || typeof value.userDisplayName === 'string') &&
+    typeof value.signCount === 'number' && Number.isSafeInteger(value.signCount) && value.signCount >= 0 &&
+    (value.lastUsedAt === undefined || (typeof value.lastUsedAt === 'string' && Number.isFinite(Date.parse(value.lastUsedAt)))) &&
+    typeof value.createdAt === 'string' && Number.isFinite(Date.parse(value.createdAt));
 }
 
 function isProfileGroup(value: unknown): value is ProfileGroup {

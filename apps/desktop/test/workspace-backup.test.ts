@@ -137,13 +137,14 @@ describe('全工作区本地加密备份与灾难恢复', () => {
       proxyCount: 2,
       groupCount: 1,
       accountCount: 1,
+      passkeyCount: 1,
       workflowCount: 1,
       scheduleCount: 1,
       routeCount: 1,
       loginStateCount: 1,
       cookieCount: 1,
     });
-    for (const secret of ['proxy-password', 'account-password', TOTP_SECRET, 'schedule-secret', 'cookie-secret', 'local-secret']) {
+    for (const secret of ['proxy-password', 'account-password', TOTP_SECRET, 'workspace-passkey-private-key', 'workspace-passkey-user-handle', 'schedule-secret', 'cookie-secret', 'local-secret']) {
       expect(savedContents).not.toContain(secret);
     }
 
@@ -178,6 +179,10 @@ describe('全工作区本地加密备份与灾难恢复', () => {
     expect(accounts.reveal(source.account.id)).toMatchObject({
       password: 'account-password',
       totpSecret: TOTP_SECRET,
+    });
+    expect(accounts.passkeys.list(source.account.id)).toEqual([source.passkey]);
+    expect(accounts.passkeys.reveal(source.passkey.id)).toMatchObject({
+      privateKey: 'workspace-passkey-private-key', userHandle: 'workspace-passkey-user-handle', signCount: 4,
     });
     expect(rpa.getWorkflow(source.workflow.id)?.name).toBe('备份工作流');
     expect(rpa.getScheduleInputs(source.workflow.id)).toEqual({ token: 'schedule-secret' });
@@ -275,6 +280,11 @@ describe('全工作区本地加密备份与灾难恢复', () => {
       usernameSelector: '#email', passwordSelector: '#password', password: 'account-password',
       totp: { selector: '#otp', digits: 6, period: 30 }, totpSecret: TOTP_SECRET,
     });
+    const passkey = accounts.passkeys.create(account, {
+      credentialId: 'workspace-passkey-credential', isResidentCredential: true, rpId: 'example.com',
+      privateKey: 'workspace-passkey-private-key', userHandle: 'workspace-passkey-user-handle', signCount: 4,
+      userName: 'workspace-user', userDisplayName: 'Workspace User', backupEligibility: false, backupState: false,
+    });
     const workflow = await handlers['rpa:save']({
       name: '备份工作流',
       graph: { entry: 'extract', nodes: { extract: { id: 'extract', kind: 'extract', params: { selector: '#result', key: 'result' } } } },
@@ -290,6 +300,6 @@ describe('全工作区本地加密备份与灾难恢复', () => {
       openTabs: ['https://example.com/dashboard'],
     };
     states.save(profile.id, state);
-    return { group, primaryProxy, backupProxy, profile, account, workflow, state };
+    return { group, primaryProxy, backupProxy, profile, account, passkey, workflow, state };
   }
 });

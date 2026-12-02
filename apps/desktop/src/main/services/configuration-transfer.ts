@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import type {
-  ConfigurationResourceCounts, ConfigurationResourcePayload, ProfileGroup, ProxyResourceRoute, Uuid,
+  ConfigurationResourceCounts, ConfigurationResourcePayload, ProfileGroup, ProxyResourceRoute, Uuid, WorkspaceBackupResourcePayload,
 } from '@shadowedge/core';
 import type { ProfileRepository } from './profile-repository.js';
 import type { ProxyRepository } from './proxy-repository.js';
@@ -66,6 +66,20 @@ export class ConfigurationTransfer {
     return resources.sort((a, b) => `${a.resourceType}:${a.resourceId}`.localeCompare(`${b.resourceType}:${b.resourceId}`));
   }
 
+  listForBackup(): WorkspaceBackupResourcePayload[] {
+    const resources: WorkspaceBackupResourcePayload[] = this.list();
+    for (const account of this.deps.accountRepo.listAll()) {
+      for (const credential of this.deps.accountRepo.passkeys.list(account.id)) {
+        resources.push({
+          resourceType: 'passkey-credential',
+          resourceId: credential.id,
+          value: { credential, material: this.deps.accountRepo.passkeys.reveal(credential.id) },
+        });
+      }
+    }
+    return resources.sort((a, b) => `${a.resourceType}:${a.resourceId}`.localeCompare(`${b.resourceType}:${b.resourceId}`));
+  }
+
   counts(): ConfigurationResourceCounts {
     return {
       profiles: this.deps.profileRepo.list().length,
@@ -75,7 +89,7 @@ export class ConfigurationTransfer {
     };
   }
 
-  apply(resources: ConfigurationResourcePayload[], deletions: Array<Pick<ConfigurationResourcePayload, 'resourceType' | 'resourceId'> & { locator?: string }>): void {
+  apply(resources: WorkspaceBackupResourcePayload[], deletions: Array<Pick<WorkspaceBackupResourcePayload, 'resourceType' | 'resourceId'> & { locator?: string }>): void {
     this.deps.db.transaction(() => {
       // 删除放在正文应用后，便于同一批次的引用更新先落到新资源。
       for (const resource of resources) this.applyOne(resource);
@@ -83,7 +97,7 @@ export class ConfigurationTransfer {
     });
   }
 
-  replaceAll(resources: ConfigurationResourcePayload[]): void {
+  replaceAll(resources: WorkspaceBackupResourcePayload[]): void {
     this.deps.db.transaction(() => {
       for (const profile of this.deps.profileRepo.list()) this.deps.profileRepo.delete(profile.id);
       for (const proxy of this.deps.proxyRepo.list()) this.deps.proxyRepo.delete(proxy.id);
@@ -94,7 +108,7 @@ export class ConfigurationTransfer {
     });
   }
 
-  private applyOne(resource: ConfigurationResourcePayload): void {
+  private applyOne(resource: WorkspaceBackupResourcePayload): void {
     switch (resource.resourceType) {
       case 'proxy':
         this.deps.proxyRepo.upsert({ ...resource.value.credential, upstreamId: undefined,
@@ -123,6 +137,9 @@ export class ConfigurationTransfer {
         this.deps.db.db.prepare('UPDATE account_credentials SET created_at=?,updated_at=? WHERE id=?')
           .run(resource.value.credential.createdAt, resource.value.credential.updatedAt, resource.resourceId);
         break;
+      case 'passkey-credential':
+        this.deps.accountRepo.passkeys.restore(resource.value.credential, resource.value.material);
+        break;
       case 'rpa-workflow':
         this.deps.rpaRepo.saveWorkflow(resource.value);
         break;
@@ -136,7 +153,7 @@ export class ConfigurationTransfer {
     }
   }
 
-  private deleteOne(resource: Pick<ConfigurationResourcePayload, 'resourceType' | 'resourceId'> & { locator?: string }): void {
+  private deleteOne(resource: Pick<WorkspaceBackupResourcePayload, 'resourceType' | 'resourceId'> & { locator?: string }): void {
     switch (resource.resourceType) {
       case 'profile': this.deps.profileRepo.delete(resource.resourceId); break;
       case 'proxy': this.deps.proxyRepo.delete(resource.resourceId); break;
@@ -145,6 +162,7 @@ export class ConfigurationTransfer {
         this.deps.groupRepo.delete(resource.resourceId);
         break;
       case 'account-credential': this.deps.accountRepo.delete(resource.resourceId); break;
+      case 'passkey-credential': this.deps.accountRepo.passkeys.delete(resource.resourceId); break;
       case 'rpa-workflow': this.deps.rpaRepo.deleteWorkflow(resource.resourceId); break;
       case 'rpa-schedule': this.deps.db.db.prepare('DELETE FROM rpa_schedules WHERE workflow_id=?').run(resource.resourceId); break;
       case 'proxy-resource-route': {
@@ -156,6 +174,6 @@ export class ConfigurationTransfer {
   }
 }
 
-function order(type: ConfigurationResourcePayload['resourceType']): number {
-  return ['proxy', 'profile-group', 'profile', 'account-credential', 'rpa-workflow', 'rpa-schedule', 'proxy-resource-route'].indexOf(type);
+function order(type: WorkspaceBackupResourcePayload['resourceType']): number {
+  return ['proxy', 'profile-group', 'profile', 'account-credential', 'passkey-credential', 'rpa-workflow', 'rpa-schedule', 'proxy-resource-route'].indexOf(type);
 }
