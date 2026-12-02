@@ -23,6 +23,7 @@
     "update-ua-catalog": "pnpm --filter @shadowedge/fingerprint build && pnpm --filter @shadowedge/fingerprint update-catalog",
     "probe:compare": "node scripts/probe/compare.mjs",
     "chromium:upstream": "node scripts/chromium/check-upstream.mjs",
+    "chromium:rebase": "node scripts/chromium/rebase.mjs",
     "open:latest": "node scripts/open-latest-browser.mjs",
     "build:server": "pnpm --filter @shadowedge/server build",
     "test:server": "pnpm --filter @shadowedge/server test",

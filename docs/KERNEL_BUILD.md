@@ -40,6 +40,19 @@ pnpm chromium:upstream --require-current
 明确记录 `runner.available=false`，不会伪装成 rebase 或构建已完成。补丁冲突必须人工三方合并并
 重新导出，不允许脚本强行套用。
 
+上游需要升级时，执行独立 worktree rebase：
+
+```bash
+# --target 可省略，省略时使用官方当前 Stable
+pnpm chromium:rebase --target 158.0.8127.91
+```
+
+工具默认从 `$CHROMIUM_ROOT/src` 获取目标 tag，在 `chromium-build/rebases/<version>/src` 创建
+独立工作树。它先对全部补丁执行 `git apply --check`，任一冲突都会生成人工任务并保留现场，
+不会部分套用补丁。全部通过后按原顺序写入 worktree，并生成 `patches/chromium/<new-major>`
+候选目录；`chromium.version` 仍保持旧版本，必须等真实构建与探针全部通过后人工更新。
+报告位于 `chromium-build/reports/rebase-<version>.json`。
+
 ```bash
 # 代理必须对 git/cipd/gsutil 同时生效
 export http_proxy=http://127.0.0.1:7897 https_proxy=http://127.0.0.1:7897
