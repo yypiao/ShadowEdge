@@ -2,6 +2,8 @@ import { createHash } from 'node:crypto';
 import type { SyncCipherEnvelope, SyncObject, SyncResourceType, Uuid } from '@shadowedge/core';
 import type { EnvelopeCrypto } from '@shadowedge/crypto';
 
+export * from './profile-state.js';
+
 export function syncContext(workspaceId: Uuid, type: SyncResourceType, id: Uuid, revision: number, schemaVersion: number): string {
   return `${workspaceId}:${type}:${id}:${revision}:schema-${schemaVersion}`;
 }

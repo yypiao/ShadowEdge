@@ -6,7 +6,8 @@ import {
 /** 密钥用途标签，防止同一密钥被用于不同目的。 */
 export type KeyPurpose =
   'profile-cookie' | 'profile-backup' | 'proxy-secret' | 'account-secret' | 'account-totp-secret' | 'sync-payload' | 'auth-token' |
-  'rpa-schedule-input' | 'sync-workspace-key' | 'workspace-backup' | 'profile-state-version' | 'passkey-credential';
+  'rpa-schedule-input' | 'sync-workspace-key' | 'workspace-backup' | 'profile-state-version' | 'passkey-credential' |
+  'sync-profile-state';
 
 /** 信封加密：用一个 KEK（密钥加密密钥）加密若干 DEK（数据加密密钥）。 */
 export class EnvelopeCrypto {
@@ -196,6 +197,19 @@ export function unwrapWorkspaceKeyForDevice(wrappedJson: string, recipient: Devi
 }
 
 export function generateWorkspaceKey(): string { return randomBytes(32).toString('hex'); }
+
+/** StateKey 与配置 WorkspaceKey 做 HKDF 用途隔离；按需派生，不另存第二份长期密钥。 */
+export function deriveProfileStateKey(workspaceKeyHex: string): string {
+  const workspaceKey = Buffer.from(workspaceKeyHex, 'hex');
+  if (workspaceKey.length !== 32) throw new Error('WorkspaceKey 必须为 256 位');
+  return Buffer.from(hkdfSync(
+    'sha256',
+    workspaceKey,
+    Buffer.from('shadowedge-profile-state-salt-v1', 'utf8'),
+    Buffer.from('shadowedge-profile-state-key-v1', 'utf8'),
+    32,
+  )).toString('hex');
+}
 
 /** 43 位 Base64 密钥分组显示；字符集不含连字符，分隔符可安全去除。 */
 export function generateRecoveryKey(): string {

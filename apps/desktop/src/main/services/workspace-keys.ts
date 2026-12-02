@@ -1,6 +1,6 @@
 import { EnvelopeCrypto } from '@shadowedge/crypto';
 import {
-  generateDeviceKeyPair, generateRecoveryKey, generateWorkspaceKey, recoveryKeyHint,
+  deriveProfileStateKey, generateDeviceKeyPair, generateRecoveryKey, generateWorkspaceKey, recoveryKeyHint,
   unwrapWorkspaceKeyForDevice, unwrapWorkspaceKeyFromRecovery, wrapWorkspaceKeyForDevice,
   wrapWorkspaceKeyForRecovery, type DeviceKeyPair,
 } from '@shadowedge/crypto';
@@ -80,6 +80,11 @@ export class WorkspaceKeys {
     const key = this.read(workspaceId)?.workspaceKey;
     if (!key) throw new ShadowEdgeError('E_SYNC_KEY_REQUIRED', '当前设备尚未恢复工作区密钥');
     return new EnvelopeCrypto(key);
+  }
+  profileStateCrypto(workspaceId: Uuid): EnvelopeCrypto {
+    const key = this.read(workspaceId)?.workspaceKey;
+    if (!key) throw new ShadowEdgeError('E_SYNC_KEY_REQUIRED', '当前设备尚未恢复工作区密钥');
+    return new EnvelopeCrypto(deriveProfileStateKey(key));
   }
   hasWorkspaceKey(workspaceId: Uuid): boolean { return Boolean(this.read(workspaceId)?.workspaceKey) }
   recoveryKey(workspaceId: Uuid): string {
