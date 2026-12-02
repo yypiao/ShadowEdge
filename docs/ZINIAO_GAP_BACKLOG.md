@@ -96,7 +96,8 @@ React 页面（无 Node、无网络、无明文密钥）
 - **Core 契约与可执行矩阵已完成（2026-12-02）**：组织、部门、团队、成员、设备、资源授权、环境租约、审批、安全策略、通知、API 凭据和智能体任务均有统一模型；个人 `DeviceInfo` 与组织 `Device` 保持分离，未伪造单成员组织。
 - `PERMISSIONS` 与 `PERMISSION_RESOURCE_TYPES` 固定 23 个权限点及资源归属；`ROLE_PERMISSIONS`、`resolveMembershipPermissions()` 和 `hasOrganizationPermission()` 落实角色能力、成员显式授予/撤销、成员/团队 ACL 和限时审批。leader/operator 对共享资源必须另有匹配 ACL，ACL 不能突破角色能力；显式撤销优先，跨组织、停用成员、错误资源类型和过期审批均拒绝。
 - `packages/core/test/authorization.test.ts` 的 8 项真值表测试已通过；稳定错误码已加入 `ErrorCode`。
-- **尚未完成**：现有及后续 IPC/OpenAPI 的逐能力权限映射、handlers/服务端鉴权接入和跨组织集成攻击测试；因此本项不能整体标为完成，继续与 G0.3、S4.1–S4.3 同步验收。
+- **现有 IPC 访问映射已完成（2026-12-02）**：`ipc-access.ts` 对 97 条请求通道和 8 条主进程事件逐条分类为 public、authenticated、local 或 resource；`Record<IpcChannel, IpcAccessRule>` 与契约测试阻止新增通道漏配。组织资源使用对应 Permission，个人/本地资源仍保留原有所有权策略。
+- **尚未完成**：OpenAPI 的逐能力权限映射、handlers/服务端鉴权执行和跨组织集成攻击测试；当前映射只是强制契约，不代表已经启用组织鉴权。本项继续与 G0.3、S4.1–S4.3 同步验收。
 
 **验收**：每一个 IPC/OpenAPI 能力都能映射到权限点；无权限调用在 handler 层失败，跨组织 ID 永远返回不泄露资源存在的错误。
 
@@ -504,7 +505,7 @@ React 页面（无 Node、无网络、无明文密钥）
 
 ### 阶段 A：真实性与团队底座（P0）
 
-1. G0.1 Core 契约和权限矩阵已完成，继续逐能力权限映射与鉴权接入；随后完成 G0.2–G0.3 的假闭环清理和所有权负向测试。
+1. G0.1 Core 契约、权限矩阵和现有 IPC 映射已完成，继续 OpenAPI 映射与鉴权执行；随后完成 G0.2–G0.3 的假闭环清理和所有权负向测试。
 2. S4.1–S4.3：组织、成员、资源授权、团队密钥、设备与登录控制。
 3. N3.2：环境在线租约、并发占用、接管与强制下线。
 4. U8.5：组织管理页面；handlers 与 OpenAPI 同步实施鉴权。
