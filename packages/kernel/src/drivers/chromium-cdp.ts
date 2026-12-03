@@ -82,6 +82,29 @@ export interface NativeTabNetworkRouter {
   close(): Promise<void>;
 }
 
+export function nativeTabRoutingError(error: unknown): ShadowEdgeError {
+  if (error instanceof ShadowEdgeError) return error;
+  const message = error instanceof Error ? error.message : String(error);
+  if (/direct network access is disabled|direct route is forbidden|proxy is required/i.test(message)) {
+    return new ShadowEdgeError(
+      'E_KERNEL_NETWORK_DIRECT_FORBIDDEN',
+      '该环境已配置代理，所有公网网站必须使用代理，不能切换到本地直连',
+      { cause: error },
+    );
+  }
+  if (/wasn't found|method not found|unknown method|not supported/i.test(message)) {
+    return new ShadowEdgeError(
+      'E_KERNEL_CAPABILITY_UNSUPPORTED',
+      '当前内核不支持逐 Tab 网络路由；请升级自研内核，原全环境代理策略保持不变',
+      { cause: error },
+    );
+  }
+  return new ShadowEdgeError(
+    'E_KERNEL_NETWORK_ROUTING_FAILED', '逐 Tab 网络路由控制失败，请重试',
+    { cause: error, retryable: true },
+  );
+}
+
 /** 页面 CDP 会话只由主进程持有；启动令牌不会进入页面或渲染进程。 */
 export async function createNativeTabNetworkRouter(
   page: Page,
@@ -104,12 +127,20 @@ export async function createNativeTabNetworkRouter(
   };
   return {
     set: (mode) => run(async () => {
-      await nativeSession.send('Page.setShadowEdgeTabProxyMode', { authorization, mode });
-      return nativeSession.send('Page.getShadowEdgeNetworkRouting', { authorization });
+      try {
+        await nativeSession.send('Page.setShadowEdgeTabProxyMode', { authorization, mode });
+        return await nativeSession.send('Page.getShadowEdgeNetworkRouting', { authorization });
+      } catch (error) {
+        throw nativeTabRoutingError(error);
+      }
     }),
-    inspect: () => run(() => nativeSession.send(
-      'Page.getShadowEdgeNetworkRouting', { authorization },
-    )),
+    inspect: () => run(async () => {
+      try {
+        return await nativeSession.send('Page.getShadowEdgeNetworkRouting', { authorization });
+      } catch (error) {
+        throw nativeTabRoutingError(error);
+      }
+    }),
     close: async () => {
       if (closed) return;
       closed = true;
@@ -309,29 +340,6 @@ export class ChromiumCdpDriver implements KernelDriver {
     };
     context.on('page', onPage);
     await Promise.all(context.pages().map((page) => showNativeRouting(page).catch(() => undefined)));
-    const routingError = (error: unknown): ShadowEdgeError => {
-      if (error instanceof ShadowEdgeError) return error;
-      const message = error instanceof Error ? error.message : String(error);
-      if (/direct network access is disabled|direct route is forbidden|proxy is required/i.test(message)) {
-        return new ShadowEdgeError(
-          'E_KERNEL_NETWORK_DIRECT_FORBIDDEN',
-          '该环境已配置代理，所有公网网站必须使用代理，不能切换到本地直连',
-          { cause: error },
-        );
-      }
-      if (/wasn't found|method not found|unknown method|not supported/i.test(message)) {
-        return new ShadowEdgeError(
-          'E_KERNEL_CAPABILITY_UNSUPPORTED',
-          '当前内核不支持逐 Tab 网络路由；请升级自研内核，原全环境代理策略保持不变',
-          { cause: error },
-        );
-      }
-      return new ShadowEdgeError(
-        'E_KERNEL_NETWORK_ROUTING_FAILED', '逐 Tab 网络路由控制失败，请重试',
-        { cause: error, retryable: true },
-      );
-    };
-
     return {
       profileId: spec.profile.id,
       pid: await readBrowserProcessId(context),
@@ -352,14 +360,14 @@ export class ChromiumCdpDriver implements KernelDriver {
         try {
           return await (await routerFor(page)).set(mode);
         } catch (error) {
-          throw routingError(error);
+          throw nativeTabRoutingError(error);
         }
       },
       inspectTabNetworkRouting: async (page) => {
         try {
           return await (await routerFor(page)).inspect();
         } catch (error) {
-          throw routingError(error);
+          throw nativeTabRoutingError(error);
         }
       },
       close: async () => {

@@ -5,6 +5,7 @@ import {
   ChromiumCdpDriver,
   browserChildEnvironment,
   encodeFingerprintPortrait,
+  nativeTabRoutingError,
   replaceWindowNameWithProxyLabel,
   resolveKernelExecutable,
   nativeProxyStatusUpdate,
@@ -115,6 +116,24 @@ describe('chromium-cdp 驱动', () => {
       '--disable-quic',
       '--shadowedge-window-label=英国 EN3',
     ]);
+  });
+
+  it('内核拒绝直连的 CDP 错误转换为统一禁止直连错误码', () => {
+    const error = nativeTabRoutingError(new Error(
+      'Protocol error (Page.setShadowEdgeTabProxyMode): Direct network access is disabled by the proxy policy',
+    ));
+    expect(error).toMatchObject({
+      name: 'ShadowEdgeError',
+      code: 'E_KERNEL_NETWORK_DIRECT_FORBIDDEN',
+      retryable: false,
+    });
+  });
+
+  it('未知 CDP 路由错误保留可重试语义', () => {
+    expect(nativeTabRoutingError(new Error('socket closed'))).toMatchObject({
+      code: 'E_KERNEL_NETWORK_ROUTING_FAILED',
+      retryable: true,
+    });
   });
 
   it('内核缺失时回退并显式标记 kernelUsed', async () => {
