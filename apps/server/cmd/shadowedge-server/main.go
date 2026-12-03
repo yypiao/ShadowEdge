@@ -15,6 +15,7 @@ import (
 	"github.com/yypiao/ShadowEdge/apps/server/internal/config"
 	"github.com/yypiao/ShadowEdge/apps/server/internal/httpapi"
 	"github.com/yypiao/ShadowEdge/apps/server/internal/mail"
+	"github.com/yypiao/ShadowEdge/apps/server/internal/organization"
 	"github.com/yypiao/ShadowEdge/apps/server/internal/store"
 	syncservice "github.com/yypiao/ShadowEdge/apps/server/internal/sync"
 )
@@ -46,9 +47,10 @@ func run() error {
 	}
 	authService := auth.NewService(db, mail.NewSMTP(cfg.SMTPURL, cfg.MailFrom), cfg)
 	syncService := syncservice.NewService(db, keyVault)
+	organizationService := organization.NewService(db)
 	server := &http.Server{
 		Addr:              fmt.Sprintf("0.0.0.0:%d", cfg.Port),
-		Handler:           httpapi.NewServer(cfg, authService, syncService).Handler(),
+		Handler:           httpapi.NewServer(cfg, authService, syncService, organizationService).Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       60 * time.Second,
 		WriteTimeout:      60 * time.Second,

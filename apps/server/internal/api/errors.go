@@ -26,8 +26,13 @@ func RetryableError(code, message string) *Error {
 
 func errorStatus(code string) int {
 	switch code {
-	case "E_PERMISSION_DENIED":
+	case "E_PERMISSION_DENIED", "E_ORG_MEMBERSHIP_REQUIRED", "E_ORG_MEMBER_SUSPENDED":
 		return http.StatusForbidden
+	case "E_ORG_NOT_FOUND", "E_ORG_MEMBER_NOT_FOUND", "E_ORG_INVITATION_NOT_FOUND":
+		return http.StatusNotFound
+	case "E_ORG_MEMBER_EXISTS", "E_ORG_INVITATION_EXISTS", "E_ORG_CONCURRENT_UPDATE",
+		"E_ORG_INVITATION_INVALID_STATE", "E_ORG_LAST_OWNER":
+		return http.StatusConflict
 	case "E_AUTH_REQUIRED", "E_AUTH_SESSION_EXPIRED":
 		return http.StatusUnauthorized
 	case "E_SYNC_CONFLICT", "E_SYNC_STATE_CONFLICT", "E_CONFIGURATION_BIND_CONFLICT":

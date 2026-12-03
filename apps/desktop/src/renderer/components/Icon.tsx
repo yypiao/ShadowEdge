@@ -4,7 +4,7 @@ export type IconName =
   | 'activity' | 'alert' | 'check' | 'chevron' | 'cpu' | 'download'
   | 'folder' | 'globe' | 'grip' | 'key' | 'layers' | 'more' | 'pencil' | 'play'
   | 'plus' | 'search' | 'settings' | 'shield' | 'square' | 'trash'
-  | 'upload' | 'workflow' | 'scroll';
+  | 'upload' | 'workflow' | 'scroll' | 'users';
 
 const paths: Record<IconName, ReactNode> = {
   activity: <><path d="M3 12h4l3-8 4 16 3-8h4" /></>,
@@ -30,6 +30,7 @@ const paths: Record<IconName, ReactNode> = {
   upload: <><path d="M12 16V4m-4 4 4-4 4 4" /><path d="M5 15v5h14v-5" /></>,
   workflow: <><rect x="3" y="3" width="6" height="6" rx="1.5" /><rect x="15" y="15" width="6" height="6" rx="1.5" /><path d="M9 6h5a4 4 0 0 1 4 4v5m-9-6v3a3 3 0 0 0 3 3h3" /></>,
   scroll: <><path d="M6 3h12v18H6a3 3 0 0 1 0-6h12" /><path d="M6 15V3M10 7h4m-4 4h4" /></>,
+  users: <><circle cx="9" cy="8" r="3" /><path d="M3 20v-2a5 5 0 0 1 10 0v2M16 5.5a3 3 0 0 1 0 5.8M17 14a4 4 0 0 1 4 4v2" /></>,
 };
 
 export function Icon({ name, size = 18, className }: { name: IconName; size?: number; className?: string }) {

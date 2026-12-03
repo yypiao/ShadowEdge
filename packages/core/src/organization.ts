@@ -30,9 +30,21 @@ export const PERMISSIONS = [
 
 export type Permission = typeof PERMISSIONS[number];
 export type Role = 'owner' | 'admin' | 'leader' | 'operator' | 'auditor';
-export type MembershipStatus = 'invited' | 'active' | 'suspended';
+export type MembershipStatus = 'invited' | 'active' | 'suspended' | 'removed';
 export type OrganizationResourceType = 'organization' | SharedResourceType;
 export type SharedResourceType = 'profile' | 'proxy' | 'rpa-workflow';
+
+/**
+ * 环境分组是团队的数据授权范围，不是新的资源所有权类型。
+ * all 包含全部环境（含未分组）；groups 必须显式决定是否包含未分组。
+ */
+export type OrganizationProfileScope =
+  | { mode: 'all' }
+  | { mode: 'none' }
+  | { mode: 'groups'; groupIds: Uuid[]; includeUngrouped: boolean };
+
+export type AssignableRole = Exclude<Role, 'owner'>;
+export type OrganizationInvitationStatus = 'pending' | 'accepted' | 'revoked' | 'expired';
 
 /** 权限只能作用于对应资源；账号凭据通过所属 profile 继承授权。 */
 export const PERMISSION_RESOURCE_TYPES: Readonly<Record<Permission, OrganizationResourceType>> = {
@@ -96,6 +108,8 @@ export interface OrganizationMembership {
   permissionOverrides?: Partial<Record<Permission, boolean>>;
   departmentId?: Uuid;
   teamIds: Uuid[];
+  /** 成员可访问的环境范围；与角色能力共同决定最终权限。 */
+  profileScope: OrganizationProfileScope;
   status: MembershipStatus;
   joinedAt?: IsoDateTime;
   createdAt: IsoDateTime;
@@ -104,6 +118,76 @@ export interface OrganizationMembership {
 
 /** @deprecated 新代码使用 OrganizationMembership，避免与店铺账号或全局 User 混淆。 */
 export type Member = OrganizationMembership;
+
+/** 成员列表所需的最小账号摘要，不包含密码、令牌或设备密钥。 */
+export interface OrganizationMemberView {
+  membership: OrganizationMembership;
+  email: string;
+  displayName: string;
+  lastSeenAt?: IsoDateTime;
+}
+
+/** 邀请列表不返回邀请 token；接受邀请所需的秘密只通过邮件链接传递。 */
+export interface OrganizationInvitation {
+  id: Uuid;
+  orgId: Uuid;
+  email: string;
+  displayName?: string;
+  role: AssignableRole;
+  profileScope: OrganizationProfileScope;
+  status: OrganizationInvitationStatus;
+  invitedBy: Uuid;
+  createdAt: IsoDateTime;
+  expiresAt: IsoDateTime;
+  acceptedAt?: IsoDateTime;
+  revokedAt?: IsoDateTime;
+}
+
+export interface PendingOrganizationInvitation extends OrganizationInvitation {
+  organizationName: string;
+}
+
+export interface OrganizationCurrentContext {
+  organization: Organization;
+  membership: OrganizationMembership;
+  memberCount: number;
+}
+
+export type OrganizationCurrentResult =
+  | { status: 'ready'; context: OrganizationCurrentContext }
+  | { status: 'none' }
+  | { status: 'suspended' };
+
+export interface OrganizationInviteInput {
+  email: string;
+  displayName?: string;
+  role: AssignableRole;
+  profileScope: OrganizationProfileScope;
+}
+
+export interface OrganizationMemberUpdateInput {
+  membershipId: Uuid;
+  role?: AssignableRole;
+  profileScope?: OrganizationProfileScope;
+  /** 对应 membership.updatedAt，防止两个管理员互相覆盖。 */
+  expectedUpdatedAt: IsoDateTime;
+}
+
+export interface OrganizationMemberStatusInput {
+  membershipId: Uuid;
+  status: 'active' | 'suspended';
+  expectedUpdatedAt: IsoDateTime;
+}
+
+export interface OrganizationMemberRemoveInput {
+  membershipId: Uuid;
+  expectedUpdatedAt: IsoDateTime;
+}
+
+export interface OrganizationDirectory {
+  members: OrganizationMemberView[];
+  invitations: OrganizationInvitation[];
+}
 
 export interface Device {
   id: Uuid;

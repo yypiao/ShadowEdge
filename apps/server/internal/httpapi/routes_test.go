@@ -9,7 +9,7 @@ import (
 )
 
 func TestDemoResourceRoutesAreNotRegistered(t *testing.T) {
-	handler := NewServer(config.Config{}, nil, nil).Handler()
+	handler := NewServer(config.Config{}, nil, nil, nil).Handler()
 	tests := []struct {
 		method string
 		path   string

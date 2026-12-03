@@ -1,6 +1,7 @@
 export * from './types.js';
 export * from './fingerprint-version.js';
 export * from './authorization.js';
+export * from './organization.js';
 export * from './profile-appearance.js';
 export * from './identity.js';
 export * from './personal-sync.js';

@@ -4,6 +4,7 @@ import {
   type ApprovalRequest,
   type OrganizationMembership,
   type OrganizationResourceType,
+  type OrganizationProfileScope,
   type Permission,
   type ResourceGrant,
   type Role,
@@ -14,7 +15,7 @@ export const ROLE_PERMISSIONS: Readonly<Record<Role, readonly Permission[]>> = {
   owner: PERMISSIONS,
   admin: [
     'profile:read', 'profile:write', 'profile:launch', 'profile:stop', 'profile:delete',
-    'profile:export', 'profile:export-cookie', 'credential:use', 'credential:write', 'credential:export',
+    'profile:export', 'credential:use', 'credential:write',
     'proxy:read', 'proxy:use', 'proxy:write', 'rpa:read', 'rpa:run', 'rpa:publish',
     'member:manage', 'audit:read', 'approval:read', 'approval:create', 'approval:decide',
   ],
@@ -35,6 +36,20 @@ export interface AuthorizationResource {
   orgId: Uuid;
   type: OrganizationResourceType;
   id: Uuid;
+  /** profile 所属分组；未分组时省略 groupId，并由 ungrouped 显式标记。 */
+  profileGroupId?: Uuid;
+  profileUngrouped?: boolean;
+}
+
+export function hasProfileScopeAccess(
+  scope: OrganizationProfileScope,
+  resource: Pick<AuthorizationResource, 'profileGroupId' | 'profileUngrouped'>,
+): boolean {
+  if (scope.mode === 'all') return true;
+  if (scope.mode === 'none') return false;
+  if (resource.profileUngrouped === true) return scope.includeUngrouped;
+  // 分组信息缺失时不能按“未分组”放行；调用方必须显式提供资源坐标。
+  return resource.profileGroupId ? scope.groupIds.includes(resource.profileGroupId) : false;
 }
 
 export interface OrganizationAuthorizationInput {
@@ -67,7 +82,7 @@ export function hasOrganizationPermission(input: OrganizationAuthorizationInput)
   if (override === false) return false;
   if (override === true) return true;
   const roleAllows = ROLE_PERMISSIONS[membership.role].includes(permission);
-  if (roleAllows && hasDirectResourceAccess(membership.role, resource.type, permission)) return true;
+  if (roleAllows && hasDirectResourceAccess(membership, resource, permission)) return true;
 
   const grant = roleAllows && (input.grants?.some((candidate) =>
     candidate.orgId === resource.orgId
@@ -94,12 +109,16 @@ export function hasOrganizationPermission(input: OrganizationAuthorizationInput)
 }
 
 function hasDirectResourceAccess(
-  role: Role,
-  resourceType: OrganizationResourceType,
+  membership: OrganizationMembership,
+  resource: AuthorizationResource,
   permission: Permission,
 ): boolean {
+  const { role } = membership;
+  const { type: resourceType } = resource;
   if (resourceType === 'organization' || role === 'owner' || role === 'admin') return true;
-  return role === 'auditor' && permission.endsWith(':read');
+  if (resourceType === 'profile') return hasProfileScopeAccess(membership.profileScope, resource);
+  if (role === 'auditor' && permission.endsWith(':read')) return true;
+  return false;
 }
 
 function isUnexpired(approval: ApprovalRequest, now: string): boolean {

@@ -285,4 +285,77 @@ var migrations = []Migration{
 			CONSTRAINT fk_profile_state_workspace FOREIGN KEY (workspace_id) REFERENCES personal_workspaces(id)
 		) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci`,
 	}},
+	{ID: 6, Name: "organization_control_plane", Statements: []string{
+		`CREATE TABLE IF NOT EXISTS organizations (
+			id CHAR(36) PRIMARY KEY,
+			name VARCHAR(80) NOT NULL,
+			created_at DATETIME(3) NOT NULL,
+			updated_at DATETIME(3) NOT NULL
+		) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci`,
+		`CREATE TABLE IF NOT EXISTS organization_memberships (
+			id CHAR(36) PRIMARY KEY,
+			org_id CHAR(36) NOT NULL,
+			user_id CHAR(36) NOT NULL,
+			role ENUM('owner','admin','leader','operator','auditor') NOT NULL,
+			profile_scope_mode ENUM('all','groups','none') NOT NULL DEFAULT 'none',
+			include_ungrouped BOOLEAN NOT NULL DEFAULT FALSE,
+			status ENUM('invited','active','suspended','removed') NOT NULL DEFAULT 'active',
+			permission_version BIGINT NOT NULL DEFAULT 1,
+			joined_at DATETIME(3) NULL,
+			created_at DATETIME(3) NOT NULL,
+			updated_at DATETIME(3) NOT NULL,
+			UNIQUE KEY uq_org_membership_user (org_id,user_id),
+			INDEX idx_org_membership_user_status (user_id,status),
+			CONSTRAINT fk_org_membership_org FOREIGN KEY (org_id) REFERENCES organizations(id),
+			CONSTRAINT fk_org_membership_user FOREIGN KEY (user_id) REFERENCES users(id)
+		) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci`,
+		`CREATE TABLE IF NOT EXISTS organization_profile_group_grants (
+			org_id CHAR(36) NOT NULL,
+			membership_id CHAR(36) NOT NULL,
+			group_id CHAR(36) NOT NULL,
+			created_at DATETIME(3) NOT NULL,
+			PRIMARY KEY (membership_id,group_id),
+			INDEX idx_org_group_grant (org_id,group_id),
+			CONSTRAINT fk_group_grant_membership FOREIGN KEY (membership_id) REFERENCES organization_memberships(id),
+			CONSTRAINT fk_group_grant_org FOREIGN KEY (org_id) REFERENCES organizations(id)
+		) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci`,
+		`CREATE TABLE IF NOT EXISTS organization_invitations (
+			id CHAR(36) PRIMARY KEY,
+			org_id CHAR(36) NOT NULL,
+			email VARCHAR(320) NOT NULL,
+			display_name VARCHAR(120) NULL,
+			role ENUM('admin','leader','operator','auditor') NOT NULL,
+			profile_scope_mode ENUM('all','groups','none') NOT NULL,
+			include_ungrouped BOOLEAN NOT NULL DEFAULT FALSE,
+			invited_by CHAR(36) NOT NULL,
+			created_at DATETIME(3) NOT NULL,
+			expires_at DATETIME(3) NOT NULL,
+			accepted_at DATETIME(3) NULL,
+			revoked_at DATETIME(3) NULL,
+			INDEX idx_org_invitation_email (email,accepted_at,revoked_at,expires_at),
+			INDEX idx_org_invitation_org (org_id,created_at),
+			CONSTRAINT fk_org_invitation_org FOREIGN KEY (org_id) REFERENCES organizations(id),
+			CONSTRAINT fk_org_invitation_actor FOREIGN KEY (invited_by) REFERENCES organization_memberships(id)
+		) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci`,
+		`CREATE TABLE IF NOT EXISTS organization_invitation_group_grants (
+			invitation_id CHAR(36) NOT NULL,
+			group_id CHAR(36) NOT NULL,
+			created_at DATETIME(3) NOT NULL,
+			PRIMARY KEY (invitation_id,group_id),
+			CONSTRAINT fk_invitation_group_invitation FOREIGN KEY (invitation_id) REFERENCES organization_invitations(id)
+		) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci`,
+		`CREATE TABLE IF NOT EXISTS organization_audit_events (
+			id CHAR(36) PRIMARY KEY,
+			org_id CHAR(36) NOT NULL,
+			actor_membership_id CHAR(36) NULL,
+			action VARCHAR(80) NOT NULL,
+			target_type VARCHAR(30) NOT NULL,
+			target_id CHAR(36) NULL,
+			metadata_json JSON NULL,
+			created_at DATETIME(3) NOT NULL,
+			INDEX idx_org_audit_created (org_id,created_at),
+			CONSTRAINT fk_org_audit_org FOREIGN KEY (org_id) REFERENCES organizations(id),
+			CONSTRAINT fk_org_audit_actor FOREIGN KEY (actor_membership_id) REFERENCES organization_memberships(id)
+		) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci`,
+	}},
 }

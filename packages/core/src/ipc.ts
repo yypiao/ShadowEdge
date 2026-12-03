@@ -69,6 +69,18 @@ import type {
   LocalConfigurationBindingView,
 } from './identity.js';
 import type {
+  OrganizationCurrentContext,
+  OrganizationCurrentResult,
+  OrganizationDirectory,
+  OrganizationInvitation,
+  OrganizationInviteInput,
+  OrganizationMemberRemoveInput,
+  OrganizationMemberStatusInput,
+  OrganizationMemberUpdateInput,
+  OrganizationMemberView,
+  PendingOrganizationInvitation,
+} from './organization.js';
+import type {
   PersonalSyncStatus, SyncNowResult, SyncRecoveryKeyResult, SyncRestoreInput, SyncRestoreResult,
 } from './personal-sync.js';
 import type { ErrorPayload } from './errors.js';
@@ -95,6 +107,17 @@ export interface IpcApi {
   'auth:getServerConfig': () => AuthServerConfig;
   'auth:setServerConfig': (input: { url: string }) => AuthServerConfig;
   'auth:checkServer': () => AuthServerHealth;
+
+  'organization:getContext': () => OrganizationCurrentResult;
+  'organization:listPendingInvitations': () => PendingOrganizationInvitation[];
+  'organization:create': (input: { name: string }) => OrganizationCurrentContext;
+  'organization:acceptInvitation': (invitationId: Uuid) => OrganizationCurrentContext;
+  'organization:listMembers': () => OrganizationDirectory;
+  'organization:inviteMember': (input: OrganizationInviteInput) => OrganizationInvitation;
+  'organization:updateMember': (input: OrganizationMemberUpdateInput) => OrganizationMemberView;
+  'organization:setMemberStatus': (input: OrganizationMemberStatusInput) => OrganizationMemberView;
+  'organization:removeMember': (input: OrganizationMemberRemoveInput) => void;
+  'organization:revokeInvitation': (invitationId: Uuid) => void;
 
   /** 绑定输入由主进程从当前工作区生成，渲染层不能伪造清单或归属。 */
   'configurationBinding:getStatus': () => LocalConfigurationBindingView;
@@ -282,6 +305,16 @@ export const IPC_CHANNELS: IpcChannel[] = [
   'auth:getServerConfig',
   'auth:setServerConfig',
   'auth:checkServer',
+  'organization:getContext',
+  'organization:listPendingInvitations',
+  'organization:create',
+  'organization:acceptInvitation',
+  'organization:listMembers',
+  'organization:inviteMember',
+  'organization:updateMember',
+  'organization:setMemberStatus',
+  'organization:removeMember',
+  'organization:revokeInvitation',
   'configurationBinding:getStatus',
   'configurationBinding:bindCurrentWorkspace',
   'configurationBinding:unbindCurrentWorkspace',

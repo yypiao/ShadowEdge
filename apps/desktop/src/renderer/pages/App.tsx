@@ -9,6 +9,7 @@ import { ProxiesPage } from './ProxiesPage.js';
 import { SettingsPage } from './SettingsPage.js';
 import { RpaPage } from './RpaPage.js';
 import { AuditPage } from './AuditPage.js';
+import { TeamPage } from './TeamPage.js';
 
 type InitialLoad =
   | { status: 'loading' }
@@ -17,7 +18,7 @@ type InitialLoad =
 
 const NAV_SECTIONS: ReadonlyArray<{
   label: string;
-  items: ReadonlyArray<{ key: 'profiles' | 'proxies' | 'accounts' | 'rpa' | 'audit' | 'settings'; label: string; icon: IconName }>;
+  items: ReadonlyArray<{ key: 'profiles' | 'proxies' | 'accounts' | 'rpa' | 'team' | 'audit' | 'settings'; label: string; icon: IconName }>;
 }> = [
   { label: '工作空间', items: [
     { key: 'profiles', label: '环境管理', icon: 'layers' },
@@ -27,7 +28,8 @@ const NAV_SECTIONS: ReadonlyArray<{
   { label: '效率工具', items: [
     { key: 'rpa', label: '自动化', icon: 'workflow' },
   ] },
-  { label: '系统', items: [
+  { label: '团队与安全', items: [
+    { key: 'team', label: '团队与权限', icon: 'users' },
     { key: 'audit', label: '操作日志', icon: 'scroll' },
     { key: 'settings', label: '设置', icon: 'settings' },
   ] },
@@ -116,6 +118,7 @@ export function App() {
           <div className="local-badge"><Icon name="shield" size={13} />本地加密 · 云端同步可选</div>
         </header>
         <div className="app-content">
+          {sidebar === 'team' ? <TeamPage onOpenAccountSettings={() => setSidebar('settings')} /> : <>
           {initialLoad.status === 'loading' && (
             <section role="status" className="loading-card"><span className="loading-spinner" /><h2>正在准备工作空间</h2><p>安全读取本地环境、分组和代理配置…</p></section>
           )}
@@ -137,6 +140,7 @@ export function App() {
               {sidebar === 'settings' && <SettingsPage />}
             </>
           )}
+          </>}
         </div>
       </main>
       <Toasts />

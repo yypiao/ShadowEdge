@@ -9,17 +9,20 @@ import (
 	"github.com/yypiao/ShadowEdge/apps/server/internal/api"
 	"github.com/yypiao/ShadowEdge/apps/server/internal/auth"
 	"github.com/yypiao/ShadowEdge/apps/server/internal/config"
+	"github.com/yypiao/ShadowEdge/apps/server/internal/organization"
 	syncservice "github.com/yypiao/ShadowEdge/apps/server/internal/sync"
 )
 
 type Server struct {
-	config config.Config
-	auth   *auth.Service
-	sync   *syncservice.Service
+	config        config.Config
+	auth          *auth.Service
+	sync          *syncservice.Service
+	organizations *organization.Service
 }
 
-func NewServer(cfg config.Config, authService *auth.Service, syncService *syncservice.Service) *Server {
-	return &Server{config: cfg, auth: authService, sync: syncService}
+func NewServer(cfg config.Config, authService *auth.Service, syncService *syncservice.Service,
+	organizationService *organization.Service) *Server {
+	return &Server{config: cfg, auth: authService, sync: syncService, organizations: organizationService}
 }
 
 func (s *Server) Handler() http.Handler {
@@ -40,6 +43,18 @@ func (s *Server) Handler() http.Handler {
 		r.With(limiter.middleware("forgot", 5)).Post("/password/forgot", s.forgotPassword)
 		r.With(limiter.middleware("reset", 10)).Post("/password/reset", s.resetPassword)
 		r.Get("/me", s.me)
+	})
+	router.Route("/v1/organizations", func(r chi.Router) {
+		r.Post("/", s.createOrganization)
+		r.Get("/current", s.currentOrganization)
+		r.Get("/invitations", s.pendingOrganizationInvitations)
+		r.Post("/invitations/{invitationID}/accept", s.acceptOrganizationInvitation)
+		r.Get("/current/members", s.organizationDirectory)
+		r.Post("/current/invitations", s.inviteOrganizationMember)
+		r.Patch("/current/members/{membershipID}", s.updateOrganizationMember)
+		r.Post("/current/members/{membershipID}/status", s.setOrganizationMemberStatus)
+		r.Delete("/current/members/{membershipID}", s.removeOrganizationMember)
+		r.Delete("/current/invitations/{invitationID}", s.revokeOrganizationInvitation)
 	})
 	router.Route("/v1/personal-sync", func(r chi.Router) {
 		r.Post("/bindings", s.createBinding)

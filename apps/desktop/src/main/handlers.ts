@@ -12,6 +12,12 @@ import type {
   IpcEvents,
   LaunchResult,
   Logger,
+  OrganizationCurrentContext,
+  OrganizationCurrentResult,
+  OrganizationDirectory,
+  OrganizationInvitation,
+  OrganizationMemberView,
+  PendingOrganizationInvitation,
   Result,
   ProxyCredential,
   ProxyCredentialInput,
@@ -528,6 +534,7 @@ export function createHandlers(deps: HandlerDeps): Handlers {
       retryable: true,
     });
   };
+  const authClient = (): AuthClient => deps.authClient ?? identityServiceUnavailable();
 
   const handlers: Handlers = {
     'auth:register': async (input) => deps.authClient?.register(input) ?? identityServiceUnavailable(),
@@ -558,6 +565,33 @@ export function createHandlers(deps: HandlerDeps): Handlers {
       return config;
     },
     'auth:checkServer': async () => deps.authClient?.checkServer() ?? identityServiceUnavailable(),
+    'organization:getContext': async () => authClient().authorized<OrganizationCurrentResult>('/v1/organizations/current'),
+    'organization:listPendingInvitations': async () =>
+      authClient().authorized<PendingOrganizationInvitation[]>('/v1/organizations/invitations'),
+    'organization:create': async (input) => authClient().authorized<OrganizationCurrentContext>('/v1/organizations', {
+      method: 'POST', body: input,
+    }),
+    'organization:acceptInvitation': async (invitationId) =>
+      authClient().authorized<OrganizationCurrentContext>(
+        `/v1/organizations/invitations/${encodeURIComponent(invitationId)}/accept`, { method: 'POST' },
+      ),
+    'organization:listMembers': async () => authClient().authorized<OrganizationDirectory>('/v1/organizations/current/members'),
+    'organization:inviteMember': async (input) => authClient().authorized<OrganizationInvitation>(
+      '/v1/organizations/current/invitations', { method: 'POST', body: input },
+    ),
+    'organization:updateMember': async (input) => authClient().authorized<OrganizationMemberView>(
+      `/v1/organizations/current/members/${encodeURIComponent(input.membershipId)}`, { method: 'PATCH', body: input },
+    ),
+    'organization:setMemberStatus': async (input) => authClient().authorized<OrganizationMemberView>(
+      `/v1/organizations/current/members/${encodeURIComponent(input.membershipId)}/status`, { method: 'POST', body: input },
+    ),
+    'organization:removeMember': async (input) => authClient().authorized<{ removed: true }>(
+      `/v1/organizations/current/members/${encodeURIComponent(input.membershipId)}`,
+      { method: 'DELETE', body: { expectedUpdatedAt: input.expectedUpdatedAt } },
+    ).then(() => undefined),
+    'organization:revokeInvitation': async (invitationId) => authClient().authorized<{ revoked: true }>(
+      `/v1/organizations/current/invitations/${encodeURIComponent(invitationId)}`, { method: 'DELETE' },
+    ).then(() => undefined),
     'configurationBinding:getStatus': async () => deps.personalSync?.getBindingView() ?? identityServiceUnavailable(),
     'configurationBinding:bindCurrentWorkspace': async () => deps.personalSync?.bindCurrentWorkspace() ?? identityServiceUnavailable(),
     'configurationBinding:unbindCurrentWorkspace': async (input) => deps.personalSync?.unbindCurrentWorkspace(input.bindingId) ?? identityServiceUnavailable(),

@@ -17,7 +17,7 @@ const RESOURCE = { orgId: 'org-a', type: 'profile', id: 'profile-a' } as const;
 function membership(role: Role, overrides?: Partial<Record<Permission, boolean>>): OrganizationMembership {
   return {
     id: 'membership-a', orgId: 'org-a', userId: 'user-a', role, permissionOverrides: overrides,
-    teamIds: ['team-a'], status: 'active', createdAt: NOW, updatedAt: NOW,
+    teamIds: ['team-a'], profileScope: { mode: 'none' }, status: 'active', createdAt: NOW, updatedAt: NOW,
   };
 }
 
@@ -43,6 +43,8 @@ describe('组织权限真值表', () => {
     expect(ROLE_PERMISSIONS.owner).toEqual(PERMISSIONS);
     expect(ROLE_PERMISSIONS.admin).not.toContain('profile:transfer');
     expect(ROLE_PERMISSIONS.admin).not.toContain('billing:manage');
+    expect(ROLE_PERMISSIONS.admin).not.toContain('profile:export-cookie');
+    expect(ROLE_PERMISSIONS.admin).not.toContain('credential:export');
     expect(ROLE_PERMISSIONS.operator).toContain('profile:launch');
     expect(ROLE_PERMISSIONS.operator).toContain('credential:use');
     expect(ROLE_PERMISSIONS.operator).not.toContain('profile:export-cookie');
@@ -129,6 +131,35 @@ describe('组织权限真值表', () => {
     })).toBe(true);
     expect(hasOrganizationPermission({
       membership: membership('auditor'), resource: RESOURCE, permission: 'profile:read', now: NOW,
+    })).toBe(false);
+  });
+
+  it('按成员分组范围限制 leader/operator，owner/admin 保持全量管理范围', () => {
+    const scoped = membership('operator');
+    scoped.profileScope = { mode: 'groups', groupIds: ['group-a'], includeUngrouped: false };
+    const inGroup = { ...RESOURCE, profileGroupId: 'group-a' };
+    const otherGroup = { ...RESOURCE, profileGroupId: 'group-b' };
+    const ungrouped = { ...RESOURCE, profileUngrouped: true };
+    const base = { membership: scoped, permission: 'profile:launch', now: NOW } as const;
+
+    expect(hasOrganizationPermission({ ...base, resource: inGroup })).toBe(true);
+    expect(hasOrganizationPermission({ ...base, resource: otherGroup })).toBe(false);
+    expect(hasOrganizationPermission({ ...base, resource: ungrouped })).toBe(false);
+    expect(hasOrganizationPermission({ ...base, resource: { ...RESOURCE } })).toBe(false);
+    expect(hasOrganizationPermission({
+      ...base,
+      resource: ungrouped,
+      membership: { ...scoped, profileScope: { mode: 'groups', groupIds: ['group-a'], includeUngrouped: true } },
     })).toBe(true);
+    expect(hasOrganizationPermission({
+      ...base,
+      resource: otherGroup,
+      membership: { ...scoped, profileScope: { mode: 'none' } },
+    })).toBe(false);
+    expect(hasOrganizationPermission({ ...base, resource: otherGroup, membership: membership('admin') })).toBe(true);
+
+    const auditor = { ...membership('auditor'), profileScope: scoped.profileScope };
+    expect(hasOrganizationPermission({ ...base, membership: auditor, resource: inGroup, permission: 'profile:read' })).toBe(true);
+    expect(hasOrganizationPermission({ ...base, membership: auditor, resource: otherGroup, permission: 'profile:read' })).toBe(false);
   });
 });
