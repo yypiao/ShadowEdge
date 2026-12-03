@@ -142,7 +142,7 @@ node scripts/package-kernel.mjs \
   --output /path/to/shadowedge-kernel_156.0.8078.73_macos_arm64.zip
 ```
 
-桌面的“设置 → 浏览器内核 → 离线签名内核包”负责选择 ZIP、安装和回滚。开发启动时必须配置
+桌面的“设置 → 浏览器内核 → 离线安装与版本回滚”负责选择 ZIP、安装和回滚；该入口默认收起，仅供技术支持使用。开发启动时必须配置
 受信公钥，否则安装和缓存启动会明确拒绝：
 
 ```bash

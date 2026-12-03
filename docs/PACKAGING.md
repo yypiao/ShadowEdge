@@ -66,7 +66,7 @@ SHADOWEDGE_KERNEL_EXECUTABLE=/absolute/path/to/Chromium.app/Contents/MacOS/Chrom
    `xattr -dr com.apple.quarantine /Applications/JUNJIE.app`，验证签名并打开 APP。
 3. 也可以手动把 `JUNJIE` 拖入“应用程序”。当前包使用 ad-hoc 资源签名，但未使用 Apple Developer ID
    签名和公证。首次打开如被 Gatekeeper 拦截，在“应用程序”中右键 `JUNJIE` →“打开”，确认后再启动。
-4. 在“设置”中应显示“自研内核可用”，实际路径位于应用自己的 `Contents/Resources/kernel/Chromium.app`，且严格模式默认开启。
+4. 在“设置 → 浏览器内核”中应显示“可正常使用”和“可用于启动环境”。普通设置页不展示可执行文件绝对路径或严格模式；打包验收仍需确认实际使用应用自己的 `Contents/Resources/kernel/Chromium.app`，且默认不回退 Patchright。
 
 如果 macOS 仍提示“已损坏”，确认安装包来源可信后，在目标电脑“终端”执行：
 
@@ -92,7 +92,7 @@ Electron 组件和内置 Chromium，修复因打包改变资源而导致的签�
 
 普通 HTTP/SOCKS5 代理开箱可用。使用 Clash Verge 节点时，目标电脑需要安装 Clash Verge、准备同名节点；钧界只保存节点引用，节点缺失会明确报错而不会直连。Windows 和 Intel Mac 需要对应平台的 Electron/Chromium 构建，不能使用本 arm64 DMG。
 
-账号云同步服务不内嵌在桌面 APP 中。安装包默认连接 `https://br.lankun.xyz`，目标电脑在“设置 → 账号与个人配置云同步”中测试连接后即可登录。自建服务时可修改地址；局域网部署可使用 `http://<主机IP>:8787`，HTTP 仅限可信局域网，公网部署应使用 HTTPS。
+账号云同步服务不内嵌在桌面 APP 中。安装包默认连接 `https://br.lankun.xyz`，目标电脑在“设置 → 账号与云同步”直接登录即可。自建服务由部署方通过 `SHADOWEDGE_SERVER_URL` 预置，局域网地址形如 `http://<主机IP>:8787`；HTTP 仅限可信局域网，公网部署应使用 HTTPS。服务主机地址不再向普通用户展示；已保存自定义主机的设备继续沿用原配置，修改或清理受控配置由部署/技术支持处理。
 
 ## 本次验收
 
