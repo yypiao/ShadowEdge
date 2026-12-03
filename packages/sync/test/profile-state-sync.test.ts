@@ -46,6 +46,27 @@ function state(): BrowserStorageState {
 }
 
 describe('独立登录态同步代际与 StateKey', () => {
+  it('Node 固定哈希向量与服务端 canonical JSON 保持一致', () => {
+    const descriptor = {
+      workspaceId: '11111111-1111-4111-8111-111111111112',
+      profileId: '22222222-2222-4222-8222-222222222222',
+      deviceId: '33333333-3333-4333-8333-333333333333',
+      stateGeneration: 7,
+      capturedAt: '2026-12-03T01:02:07.000Z',
+      reason: 'close',
+      schemaVersion: 1,
+      summary: { cookieCount: 1, originCount: 0, indexedDbCount: 0, opfsFileCount: 0, openTabCount: 0 },
+      plaintextBytes: 100,
+    } as const;
+    expect(hashProfileStateSyncEnvelope(descriptor, {
+      ciphertext: 'Y2lwaGVydGV4dA==',
+      wrappedKey: 'd3JhcHBlZC1rZXk=',
+      iv: 'aXYtdmFsdWU=',
+      keyVersion: 1,
+      schemaVersion: 1,
+    })).toBe('5f768ef778a7d8824033d86306ff2e4f8c5dbf1030d957f23e524e518bb1a367');
+  });
+
   it('完整逻辑状态密文往返，云端元数据只含数量与非敏感坐标', () => {
     const object = sealProfileStateSyncObject(crypto, input, state());
     const serialized = JSON.stringify(object);

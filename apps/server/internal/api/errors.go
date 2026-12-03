@@ -30,7 +30,7 @@ func errorStatus(code string) int {
 		return http.StatusForbidden
 	case "E_AUTH_REQUIRED", "E_AUTH_SESSION_EXPIRED":
 		return http.StatusUnauthorized
-	case "E_SYNC_CONFLICT", "E_CONFIGURATION_BIND_CONFLICT":
+	case "E_SYNC_CONFLICT", "E_SYNC_STATE_CONFLICT", "E_CONFIGURATION_BIND_CONFLICT":
 		return http.StatusConflict
 	case "E_AUTH_RATE_LIMITED":
 		return http.StatusTooManyRequests

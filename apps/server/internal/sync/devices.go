@@ -165,8 +165,10 @@ func upsertSyncDevice(ctx context.Context, tx *sql.Tx, auth api.AuthContext, wra
 
 func (s *Service) requireDevice(ctx context.Context, auth api.AuthContext) error {
 	var wrapped string
-	err := s.db.QueryRowContext(ctx, `SELECT wrapped_workspace_key FROM sync_devices
-		WHERE workspace_id=? AND device_id=? AND wrapped_workspace_key IS NOT NULL LIMIT 1`, auth.WorkspaceID, auth.DeviceID).Scan(&wrapped)
+	err := s.db.QueryRowContext(ctx, `SELECT sd.wrapped_workspace_key FROM sync_devices sd
+		JOIN devices d ON d.id=sd.device_id AND d.user_id=? AND d.revoked_at IS NULL
+		WHERE sd.workspace_id=? AND sd.device_id=? AND sd.wrapped_workspace_key IS NOT NULL LIMIT 1`,
+		auth.UserID, auth.WorkspaceID, auth.DeviceID).Scan(&wrapped)
 	if errors.Is(err, sql.ErrNoRows) {
 		return api.NewError("E_SYNC_KEY_REQUIRED", "当前设备尚未获得工作区密钥")
 	}

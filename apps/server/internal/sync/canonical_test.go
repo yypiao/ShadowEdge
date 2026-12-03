@@ -48,3 +48,22 @@ func TestValidateEnvelope(t *testing.T) {
 		t.Fatal("修改后的密文不应通过校验")
 	}
 }
+
+func TestProfileStateNodeCanonicalHashCompatibility(t *testing.T) {
+	descriptor := api.ProfileStateSyncDescriptor{
+		WorkspaceID: "11111111-1111-4111-8111-111111111112", ProfileID: "22222222-2222-4222-8222-222222222222",
+		DeviceID: "33333333-3333-4333-8333-333333333333", StateGeneration: 7,
+		CapturedAt: "2026-12-03T01:02:07.000Z", Reason: "close", SchemaVersion: 1,
+		Summary: api.ProfileStateSummary{CookieCount: 1}, PlaintextBytes: 100,
+	}
+	envelope := api.SyncCipherEnvelope{Ciphertext: "Y2lwaGVydGV4dA==", WrappedKey: "d3JhcHBlZC1rZXk=",
+		IV: "aXYtdmFsdWU=", KeyVersion: 1, SchemaVersion: 1}
+	hash, err := ProfileStatePayloadHash(descriptor, envelope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const expected = "5f768ef778a7d8824033d86306ff2e4f8c5dbf1030d957f23e524e518bb1a367"
+	if hash != expected {
+		t.Fatalf("登录态 payloadHash = %s, want %s", hash, expected)
+	}
+}

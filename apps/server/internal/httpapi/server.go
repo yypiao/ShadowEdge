@@ -52,6 +52,8 @@ func (s *Server) Handler() http.Handler {
 		r.Post("/snapshots/{snapshotID}/commit", s.commitSnapshot)
 		r.Post("/changes", s.pushChanges)
 		r.Get("/changes", s.pullChanges)
+		r.Put("/profile-states", s.putProfileState)
+		r.Get("/profile-states", s.listProfileStates)
 	})
 	return router
 }

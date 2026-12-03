@@ -41,3 +41,14 @@ export interface ProfileStateSyncPayload {
   descriptor: ProfileStateSyncDescriptor;
   state: BrowserStorageState;
 }
+
+export interface ProfileStateSyncPutResult {
+  /** false 表示同一设备、同一代际、同一密文的重复上传，并非新写入。 */
+  created: boolean;
+}
+
+export interface ProfileStateSyncListResult {
+  objects: ProfileStateSyncObject[];
+  /** 键集分页游标；不包含正文、URL 或任何秘密。 */
+  nextCursor?: string;
+}

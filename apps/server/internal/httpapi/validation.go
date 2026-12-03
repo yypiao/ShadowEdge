@@ -4,6 +4,7 @@ import (
 	"net/mail"
 	"regexp"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/yypiao/ShadowEdge/apps/server/internal/api"
@@ -48,4 +49,18 @@ func validEnvelope(envelope api.SyncCipherEnvelope) bool {
 func validObject(object api.SyncObject) bool {
 	return validUUID(object.WorkspaceID) && resourceTypes[object.ResourceType] && validText(object.ResourceID, 1, 128) &&
 		object.Revision > 0 && (object.ChangeSeq == nil || *object.ChangeSeq >= 0) && validEnvelope(object.Envelope)
+}
+
+func validProfileStateObject(object api.ProfileStateSyncObject) bool {
+	descriptor := object.Descriptor
+	summary := descriptor.Summary
+	capturedAt, err := time.Parse(time.RFC3339Nano, descriptor.CapturedAt)
+	return validUUID(descriptor.WorkspaceID) && validUUID(descriptor.ProfileID) && validUUID(descriptor.DeviceID) &&
+		descriptor.StateGeneration > 0 && err == nil && !capturedAt.IsZero() &&
+		capturedAt.UTC().Format("2006-01-02T15:04:05.000Z") == descriptor.CapturedAt &&
+		(descriptor.Reason == "manual" || descriptor.Reason == "close" || descriptor.Reason == "before-restore") &&
+		descriptor.SchemaVersion == 1 && descriptor.PlaintextBytes > 0 && descriptor.PlaintextBytes <= 8_000_000 &&
+		summary.CookieCount >= 0 && summary.OriginCount >= 0 && summary.IndexedDBCount >= 0 &&
+		summary.OpfsFileCount >= 0 && summary.OpenTabCount >= 0 &&
+		object.Envelope.KeyVersion == 1 && object.Envelope.SchemaVersion == 1 && validEnvelope(object.Envelope)
 }

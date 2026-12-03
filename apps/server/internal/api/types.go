@@ -91,6 +91,40 @@ type SyncObjectInput struct {
 	BaseChangeSeq int64 `json:"baseChangeSeq"`
 }
 
+type ProfileStateSummary struct {
+	CookieCount    int `json:"cookieCount"`
+	OriginCount    int `json:"originCount"`
+	IndexedDBCount int `json:"indexedDbCount"`
+	OpfsFileCount  int `json:"opfsFileCount"`
+	OpenTabCount   int `json:"openTabCount"`
+}
+
+type ProfileStateSyncDescriptor struct {
+	WorkspaceID     string              `json:"workspaceId"`
+	ProfileID       string              `json:"profileId"`
+	DeviceID        string              `json:"deviceId"`
+	StateGeneration int64               `json:"stateGeneration"`
+	CapturedAt      string              `json:"capturedAt"`
+	Reason          string              `json:"reason"`
+	SchemaVersion   int                 `json:"schemaVersion"`
+	Summary         ProfileStateSummary `json:"summary"`
+	PlaintextBytes  int                 `json:"plaintextBytes"`
+}
+
+type ProfileStateSyncObject struct {
+	Descriptor ProfileStateSyncDescriptor `json:"descriptor"`
+	Envelope   SyncCipherEnvelope         `json:"envelope"`
+}
+
+type ProfileStateSyncPutResult struct {
+	Created bool `json:"created"`
+}
+
+type ProfileStateSyncListResult struct {
+	Objects    []ProfileStateSyncObject `json:"objects"`
+	NextCursor *string                  `json:"nextCursor,omitempty"`
+}
+
 type DeviceState struct {
 	KeyStatus           string  `json:"keyStatus"`
 	KeyMode             string  `json:"keyMode"`
