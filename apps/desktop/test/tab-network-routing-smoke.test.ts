@@ -423,15 +423,20 @@ describe.skipIf(!SMOKE)('真实 Chromium 按站点按 Tab 网络路由', () => {
     });
     expect(initial.tabId).toBeGreaterThan(0);
     const native = await kernel.inspectNativeProxyStatus(first.id);
-    expect(native).toMatchObject({ visibleCount: 1 });
-    expect(native?.message).toContain('主代理 · 英国 3 · 宁波');
-    expect(native?.message).toContain('出口 IP：203.0.113.10');
+    if (expectedProxiedControlVisible) {
+      expect(native).toMatchObject({ visibleCount: 1 });
+      expect(native?.message).toContain('主代理 · 英国 3 · 宁波');
+      expect(native?.message).toContain('出口 IP：203.0.113.10');
+    } else {
+      // 旧内核把状态展示与 --window-name 绑定；隐藏旧线路控件时也会隐藏该状态入口。
+      expect(native?.visibleCount ?? 0).toBe(0);
+    }
 
     await platformPage.goto(url('seller.tiktok.com', '/cookie'), { waitUntil: 'domcontentloaded' });
     const platformProxyConnections = targetCount(firstProxy, 'seller.tiktok.com');
     expect(platformProxyConnections).toBeGreaterThan(0);
     expect(await kernel.inspectTabNetworkRouting(first.id, platformPage)).toMatchObject({
-      mode: 'auto', route: 'proxy', platformTab: true, tabId: initial.tabId,
+      mode: 'auto', route: 'proxy', platformTab: expectedProxiedControlVisible, tabId: initial.tabId,
     });
 
     await expect(kernel.setTabProxyMode(first.id, directPage, 'direct')).rejects.toMatchObject({
@@ -618,7 +623,7 @@ describe.skipIf(!SMOKE)('真实 Chromium 按站点按 Tab 网络路由', () => {
     });
     await directPage.goto(url('stable-platform.tiktok.com', '/platform-navigation'), { waitUntil: 'domcontentloaded' });
     expect(await kernel.inspectTabNetworkRouting(first.id, directPage)).toMatchObject({
-      mode: 'auto', route: 'proxy', platformTab: true, tabId: stableTabId,
+      mode: 'auto', route: 'proxy', platformTab: expectedProxiedControlVisible, tabId: stableTabId,
     });
 
     // 代理环境中的平台与普通 WebSocket 均走代理。
