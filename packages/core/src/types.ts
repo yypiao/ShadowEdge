@@ -160,6 +160,8 @@ export interface ProxyHealth {
 
 export interface BrowserProfile {
   id: Uuid;
+  /** 工作区内由用户维护的排列顺序；与环境更新时间和运行状态无关。 */
+  displayOrder?: number;
   /** 本地工作区归属；可选仅用于兼容 U1.4 之前的持久化记录。 */
   workspaceId?: Uuid;
   orgId: Uuid;
@@ -207,6 +209,11 @@ export interface BrowserProfile {
   lastUsedAt?: IsoDateTime;
   createdAt: IsoDateTime;
   updatedAt: IsoDateTime;
+}
+
+export interface ProfileReorderInput {
+  /** 当前工作区全部正常环境按目标顺序排列的 ID，必须无遗漏、无重复。 */
+  profileIds: Uuid[];
 }
 
 export interface ProxyFailoverPolicy {

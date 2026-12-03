@@ -120,6 +120,13 @@ input[type="checkbox"] { width: 14px; height: 14px; margin: 0; border-radius: 4p
 .profile-card { position: relative; min-width: 0; padding: 17px; border: 1px solid #e4e7ee; border-radius: 10px; background: #fff; transition: border .16s, box-shadow .16s, transform .16s; }
 .profile-card:hover { border-color: #d4d8e5; box-shadow: 0 5px 18px rgba(31,41,72,.055); transform: translateY(-1px); }
 .profile-card.selected { border-color: #98a3ee; box-shadow: 0 0 0 2px rgba(101,116,232,.07); }
+.profile-card.dragging { opacity: .55; }
+.profile-card.drop-before { box-shadow: -4px 0 0 var(--accent); }
+.profile-card.drop-after { box-shadow: 4px 0 0 var(--accent); }
+.profile-drag-handle { display: grid; place-items: center; flex: 0 0 20px; width: 20px; height: 30px; margin: 4px -4px 0 -7px; padding: 0; border: 0; border-radius: 5px; color: #a1a8b8; background: transparent; cursor: grab; touch-action: none; }
+.profile-drag-handle:hover:not(:disabled), .profile-drag-handle:focus-visible { color: var(--accent); background: #f0f2ff; }
+.profile-drag-handle:active:not(:disabled) { cursor: grabbing; }
+.profile-drag-handle:disabled { cursor: default; opacity: .4; }
 .profile-card-header { display: flex; align-items: flex-start; gap: 10px; }
 .profile-select { padding-top: 12px; }
 .profile-avatar { display: grid; place-items: center; flex: 0 0 37px; height: 37px; border-radius: 10px; color: #616fc9; background: #eff1fc; font-size: 13px; font-weight: 650; }

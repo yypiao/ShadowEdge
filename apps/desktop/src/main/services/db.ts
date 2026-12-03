@@ -491,6 +491,23 @@ const MIGRATIONS: Migration[] = [
       UPDATE profiles SET injection_version = 'v1' WHERE injection_version IS NULL;
     `,
   },
+  {
+    id: 27,
+    name: 'profile_display_order',
+    sql: `
+      ALTER TABLE profiles ADD COLUMN display_order INTEGER;
+      WITH ranked AS (
+        SELECT id, ROW_NUMBER() OVER (
+          PARTITION BY workspace_id ORDER BY updated_at DESC, created_at DESC, id
+        ) AS position
+        FROM profiles
+      )
+      UPDATE profiles SET display_order = (
+        SELECT position FROM ranked WHERE ranked.id = profiles.id
+      );
+      CREATE INDEX idx_profiles_display_order ON profiles(workspace_id, display_order);
+    `,
+  },
 ];
 
 function tx(db: DatabaseSync, fn: () => void): void {

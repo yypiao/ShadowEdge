@@ -577,6 +577,12 @@ export function createHandlers(deps: HandlerDeps): Handlers {
 
     'profile:get': async (id) => requireProfile(id),
 
+    'profile:reorder': async (input) => {
+      const reordered = deps.profileRepo.reorder(input.profileIds);
+      deps.audit.record('profile:reorder', 'profile', undefined, { profileIds: input.profileIds });
+      return reordered;
+    },
+
     'profileGroup:list': async () => deps.groupRepo.list(),
 
     'profileGroup:save': async (input) => {

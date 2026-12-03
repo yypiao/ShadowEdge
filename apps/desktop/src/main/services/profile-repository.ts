@@ -4,6 +4,7 @@ import { allRows, getRow, localWorkspaceId, type ShadowEdgeDb } from './db.js';
 
 interface ProfileRow {
   id: string;
+  display_order: number | null;
   workspace_id: string | null;
   org_id: string;
   name: string;
@@ -67,6 +68,7 @@ function rowToProxyResourceRoute(row: ProxyResourceRouteRow): ProxyResourceRoute
 function rowToProfile(row: ProfileRow): BrowserProfile {
   return {
     id: row.id,
+    displayOrder: row.display_order ?? undefined,
     workspaceId: row.workspace_id ?? undefined,
     orgId: row.org_id,
     name: row.name,
@@ -122,7 +124,8 @@ export class ProfileRepository {
     const deleted = query?.view === 'trash' ? 'deleted_at IS NOT NULL' : 'deleted_at IS NULL';
     const rows = allRows<ProfileRow>(
       this.handle.db,
-      `SELECT * FROM profiles WHERE ${deleted} AND workspace_id = ? ORDER BY updated_at DESC`,
+      `SELECT * FROM profiles WHERE ${deleted} AND workspace_id = ?
+       ORDER BY display_order ASC, created_at ASC, id ASC`,
       this.workspaceId,
     );
     const keyword = query?.keyword?.trim().toLowerCase();
@@ -131,6 +134,25 @@ export class ProfileRepository {
       (!query?.tag || profile.tags.includes(query.tag)) &&
       (!keyword || profile.name.toLowerCase().includes(keyword) || profile.tags.some((tag) => tag.toLowerCase().includes(keyword))),
     );
+  }
+
+  reorder(profileIds: Uuid[]): BrowserProfile[] {
+    const current = this.list();
+    const expected = new Set(current.map((profile) => profile.id));
+    const requested = new Set(profileIds);
+    if (
+      profileIds.length !== current.length || requested.size !== profileIds.length ||
+      profileIds.some((id) => !expected.has(id))
+    ) {
+      throw new ShadowEdgeError('E_PROFILE_INVALID', '排序列表已变化，请刷新后重试');
+    }
+    this.transaction(() => {
+      const update = this.handle.db.prepare(
+        'UPDATE profiles SET display_order = ? WHERE id = ? AND workspace_id = ? AND deleted_at IS NULL',
+      );
+      profileIds.forEach((id, index) => update.run(index + 1, id, this.workspaceId));
+    });
+    return this.list();
   }
 
   get(id: Uuid): BrowserProfile | undefined {
@@ -201,9 +223,15 @@ export class ProfileRepository {
     }
     const existing = raw ? this.getIncludingDeleted(profile.id) : undefined;
     const injectionVersion = resolveFingerprintInjectionVersion(profile.injectionVersion);
+    const nextOrder = getRow<{ next_order: number }>(
+      this.handle.db,
+      'SELECT COALESCE(MAX(display_order), 0) + 1 AS next_order FROM profiles WHERE workspace_id = ?',
+      this.workspaceId,
+    )?.next_order ?? 1;
     profile = {
       ...profile,
       injectionVersion,
+      displayOrder: existing?.displayOrder ?? nextOrder,
       workspaceId: this.workspaceId,
       orgId: existing?.orgId ?? profile.orgId,
       ownerId: existing?.ownerId ?? profile.ownerId,
@@ -211,10 +239,11 @@ export class ProfileRepository {
     };
     this.handle.db
       .prepare(
-        `INSERT INTO profiles (id, workspace_id, org_id, name, appearance, platform_tag, platform_site_id, platform_policy_version, kernel_version, kernel_upgrade_source_id, injection_version, group_id, tags, deleted_at, kernel, fingerprint, catalog_version, proxy_id, proxy_upstream_id, backup_proxy_id, backup_proxy_upstream_id, proxy_failover_enabled,
+        `INSERT INTO profiles (id, display_order, workspace_id, org_id, name, appearance, platform_tag, platform_site_id, platform_policy_version, kernel_version, kernel_upgrade_source_id, injection_version, group_id, tags, deleted_at, kernel, fingerprint, catalog_version, proxy_id, proxy_upstream_id, backup_proxy_id, backup_proxy_upstream_id, proxy_failover_enabled,
            owner_id, shared_with, storage, startup_urls, notes, status, last_used_at, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(id) DO UPDATE SET
+           display_order=excluded.display_order,
            workspace_id=excluded.workspace_id, org_id=excluded.org_id, name=excluded.name, appearance=excluded.appearance,
            platform_tag=excluded.platform_tag,
            platform_site_id=excluded.platform_site_id, platform_policy_version=excluded.platform_policy_version,
@@ -232,6 +261,7 @@ export class ProfileRepository {
       )
       .run(
         profile.id,
+        profile.displayOrder ?? nextOrder,
         this.workspaceId,
         profile.orgId,
         profile.name,

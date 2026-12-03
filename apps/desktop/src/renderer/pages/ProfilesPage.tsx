@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import type { DragEvent, KeyboardEvent } from 'react';
 import type { BrowserProfile, ErrorPayload, PlatformPolicy, Result } from '@shadowedge/core';
 import { LOCAL_BACKUP_PROXY_ID } from '@shadowedge/core/proxy';
 import { Icon } from '../components/Icon.js';
@@ -13,6 +14,7 @@ import { LoginStateVersionsDialog } from '../components/LoginStateVersionsDialog
 import { ProxyChainPanel } from '../components/ProxyChainPanel.js';
 import { presentProxyRoute } from '../components/proxy-route-presentation.js';
 import { toastError, useStore } from '../store.js';
+import { moveProfile, type ProfileDropPosition } from './profile-order.js';
 
 const STATUS_LABEL: Record<string, string> = {
   idle: '空闲', launching: '启动中', running: '运行中', error: '异常',
@@ -58,6 +60,10 @@ export function ProfilesPage() {
   const [stateVersions, setStateVersions] = useState<BrowserProfile | null>(null);
   const profileRefreshRequest = useRef(0);
   const trashRefreshRequest = useRef(0);
+  const [draggedId, setDraggedId] = useState<string | null>(null);
+  const [dropTarget, setDropTarget] = useState<{ profileId: string; position: ProfileDropPosition } | null>(null);
+  const [orderSaving, setOrderSaving] = useState(false);
+  const orderSavingRef = useRef(false);
 
   useEffect(() => {
     setSelectedIds((current) => {
@@ -231,6 +237,83 @@ export function ProfilesPage() {
   const closeTargets = selectedProfiles.filter(
     (profile) => profile.status === 'running' || profile.status === 'launching',
   );
+
+  const saveOrder = async (next: BrowserProfile[]) => {
+    if (orderSavingRef.current) return;
+    orderSavingRef.current = true;
+    setOrderSaving(true);
+    setProfiles(next);
+    try {
+      const saved = await window.shadowedge.api['profile:reorder']({
+        profileIds: next.map((profile) => profile.id),
+      });
+      setProfiles(saved);
+      useStore.getState().toast('info', '环境顺序已保存');
+    } catch (error) {
+      toastError(error);
+      try {
+        await refresh();
+      } catch (refreshError) {
+        toastError(refreshError);
+      }
+    } finally {
+      orderSavingRef.current = false;
+      setOrderSaving(false);
+    }
+  };
+
+  const moveByKeyboard = (event: KeyboardEvent<HTMLButtonElement>, profileId: string) => {
+    const supportedKeys = ['ArrowLeft', 'ArrowUp', 'ArrowRight', 'ArrowDown', 'Home', 'End'];
+    if (!supportedKeys.includes(event.key)) return;
+    event.preventDefault();
+    if (orderSavingRef.current || batchBusy !== null) return;
+    const all = useStore.getState().profiles;
+    const visible = all.filter(matchesFilters);
+    const index = visible.findIndex((profile) => profile.id === profileId);
+    if (index < 0 || visible.length < 2) return;
+    let targetId: string | undefined;
+    let position: ProfileDropPosition = 'before';
+    if (event.key === 'Home' && index > 0) {
+      targetId = visible[0]?.id;
+    } else if (event.key === 'End' && index < visible.length - 1) {
+      targetId = visible[visible.length - 1]?.id;
+      position = 'after';
+    } else if ((event.key === 'ArrowLeft' || event.key === 'ArrowUp') && index > 0) {
+      targetId = visible[index - 1]?.id;
+    } else if ((event.key === 'ArrowRight' || event.key === 'ArrowDown') && index < visible.length - 1) {
+      targetId = visible[index + 1]?.id;
+      position = 'after';
+    }
+    if (!targetId) return;
+    const next = moveProfile(all, profileId, targetId, position);
+    if (next !== all) void saveOrder(next);
+  };
+
+  const dragOver = (event: DragEvent<HTMLElement>, targetId: string) => {
+    if (!draggedId || draggedId === targetId || orderSavingRef.current) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = 'move';
+    const bounds = event.currentTarget.getBoundingClientRect();
+    const sameRow = event.clientY >= bounds.top && event.clientY <= bounds.bottom;
+    const position: ProfileDropPosition = sameRow
+      ? (event.clientX < bounds.left + bounds.width / 2 ? 'before' : 'after')
+      : (event.clientY < bounds.top + bounds.height / 2 ? 'before' : 'after');
+    if (dropTarget?.profileId !== targetId || dropTarget.position !== position) {
+      setDropTarget({ profileId: targetId, position });
+    }
+  };
+
+  const dropProfile = (event: DragEvent<HTMLElement>, targetId: string) => {
+    event.preventDefault();
+    const sourceId = draggedId ?? event.dataTransfer.getData('application/x-shadowedge-profile');
+    const position = dropTarget?.profileId === targetId ? dropTarget.position : 'before';
+    setDraggedId(null);
+    setDropTarget(null);
+    if (!sourceId || sourceId === targetId || orderSavingRef.current) return;
+    const all = useStore.getState().profiles;
+    const next = moveProfile(all, sourceId, targetId, position);
+    if (next !== all) void saveOrder(next);
+  };
 
   const launchSelected = async () => {
     if (launchTargets.length === 0 || batchBusy) return;
@@ -422,7 +505,7 @@ export function ProfilesPage() {
                   <Icon name="square" size={11} />{batchBusy === 'close' ? '批量停止中…' : `批量停止${closeTargets.length > 0 ? ` (${closeTargets.length})` : ''}`}
                 </button>
               </div>
-              {selectedProfiles.length === 0 && <span className="results-count">{visibleProfiles.length} 个环境</span>}
+              {selectedProfiles.length === 0 && <span className="results-count">{orderSaving ? '正在保存顺序…' : `${visibleProfiles.length} 个环境 · 可拖动排序`}</span>}
             </div>
 
             {visibleProfiles.length === 0 ? (
@@ -436,8 +519,32 @@ export function ProfilesPage() {
                   const groupName = groups.find((group) => group.id === profile.groupId)?.name ?? '未分组';
                   const userTags = profile.tags.filter((tag) => tag.toLocaleLowerCase() !== profile.platformTag?.toLocaleLowerCase());
                   return (
-                    <article key={profile.id} className={`profile-card${selected ? ' selected' : ''}`}>
+                    <article
+                      key={profile.id}
+                      data-profile-id={profile.id}
+                      className={`profile-card${selected ? ' selected' : ''}${draggedId === profile.id ? ' dragging' : ''}${dropTarget?.profileId === profile.id ? ` drop-${dropTarget.position}` : ''}`}
+                      onDragOver={(event) => dragOver(event, profile.id)}
+                      onDrop={(event) => dropProfile(event, profile.id)}
+                    >
                       <div className="profile-card-header">
+                        <button
+                          type="button"
+                          className="profile-drag-handle"
+                          aria-label={`调整顺序 ${profile.name}`}
+                          title="拖动排序；也可用方向键、Home、End 调整"
+                          draggable={!orderSaving && batchBusy === null && visibleProfiles.length > 1}
+                          aria-disabled={orderSaving || batchBusy !== null || visibleProfiles.length < 2}
+                          disabled={batchBusy !== null || visibleProfiles.length < 2}
+                          onKeyDown={(event) => moveByKeyboard(event, profile.id)}
+                          onDragStart={(event) => {
+                            setDraggedId(profile.id);
+                            setDropTarget(null);
+                            event.dataTransfer.effectAllowed = 'move';
+                            event.dataTransfer.setData('application/x-shadowedge-profile', profile.id);
+                            event.dataTransfer.setData('text/plain', profile.id);
+                          }}
+                          onDragEnd={() => { setDraggedId(null); setDropTarget(null); }}
+                        ><Icon name="grip" size={15} /></button>
                         <label className="profile-select"><input aria-label={`选择环境 ${profile.name}`} type="checkbox" checked={selected} onChange={() => toggleSelected(profile.id)} /></label>
                         <ProfileInstanceIcon name={profile.name} appearance={profile.appearance} compact />
                         <div className="profile-identity">

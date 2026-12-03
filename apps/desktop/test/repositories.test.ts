@@ -73,6 +73,41 @@ describe('本地持久层', () => {
     expect(profiles.list({ keyword: 'shopee' }).map((p) => p.id)).toEqual(['g2']);
   });
 
+  it('环境使用独立的持久顺序，更新、回收站恢复和新增不会打乱已有排列', () => {
+    profiles.save({ ...makeProfile('order-a'), createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z' });
+    profiles.save({ ...makeProfile('order-b'), createdAt: '2026-01-02T00:00:00.000Z', updatedAt: '2026-01-02T00:00:00.000Z' });
+    profiles.save({ ...makeProfile('order-c'), createdAt: '2026-01-03T00:00:00.000Z', updatedAt: '2026-01-03T00:00:00.000Z' });
+    expect(profiles.list().map((profile) => profile.id)).toEqual(['order-a', 'order-b', 'order-c']);
+
+    expect(profiles.reorder(['order-c', 'order-a', 'order-b']).map((profile) => profile.id))
+      .toEqual(['order-c', 'order-a', 'order-b']);
+    const originalUpdatedAt = profiles.get('order-b')?.updatedAt;
+    profiles.save({ ...profiles.get('order-b')!, name: 'renamed', updatedAt: '2026-02-01T00:00:00.000Z' });
+    expect(profiles.list().map((profile) => profile.id)).toEqual(['order-c', 'order-a', 'order-b']);
+    expect(profiles.get('order-b')?.updatedAt).not.toBe(originalUpdatedAt);
+
+    profiles.moveToTrash('order-a', '2026-02-02T00:00:00.000Z');
+    expect(profiles.list().map((profile) => profile.id)).toEqual(['order-c', 'order-b']);
+    profiles.restore('order-a', '2026-02-03T00:00:00.000Z');
+    expect(profiles.list().map((profile) => profile.id)).toEqual(['order-c', 'order-a', 'order-b']);
+
+    profiles.save(makeProfile('order-d'));
+    expect(profiles.list().map((profile) => profile.id)).toEqual(['order-c', 'order-a', 'order-b', 'order-d']);
+    expect(profiles.get('order-d')?.displayOrder).toBe(4);
+  });
+
+  it('环境排序拒绝遗漏、重复和未知 ID，失败时不写入部分结果', () => {
+    for (const id of ['order-a', 'order-b', 'order-c']) profiles.save(makeProfile(id));
+    for (const ids of [
+      ['order-a', 'order-b'],
+      ['order-a', 'order-a', 'order-b'],
+      ['order-a', 'order-b', 'missing'],
+    ]) {
+      expect(() => profiles.reorder(ids)).toThrowError(expect.objectContaining({ code: 'E_PROFILE_INVALID' }));
+      expect(profiles.list().map((profile) => profile.id)).toEqual(['order-a', 'order-b', 'order-c']);
+    }
+  });
+
   it('代理密码以密文落库，reveal 可还原，列表不暴露明文', () => {
     const cred: ProxyCredential & { password?: string } = {
       id: 'x1', orgId: 'local', label: 'us-resi', protocol: 'socks5',

@@ -85,8 +85,8 @@ describe('批量环境生命周期', () => {
     const second = created[2]!;
     if (!first.ok || !second.ok) throw new Error('有效环境应创建成功');
     expect(profiles.list().map((profile) => profile.id)).toEqual([
-      second.value.id,
       first.value.id,
+      second.value.id,
     ]);
 
     const launched = await handlers['profile:launchMany']({
@@ -106,6 +106,10 @@ describe('批量环境生命周期', () => {
     );
     expect(profiles.get(first.value.id)?.status).toBe('running');
     expect(profiles.get(second.value.id)?.status).toBe('running');
+    expect(profiles.list().map((profile) => profile.id)).toEqual([
+      first.value.id,
+      second.value.id,
+    ]);
 
     const closeResults = await handlers['profile:closeMany']({
       profileIds: [first.value.id, 'missing-profile', second.value.id],

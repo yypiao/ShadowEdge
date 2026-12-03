@@ -2,7 +2,7 @@ import type { ReactNode } from 'react';
 
 export type IconName =
   | 'activity' | 'alert' | 'check' | 'chevron' | 'cpu' | 'download'
-  | 'folder' | 'globe' | 'key' | 'layers' | 'more' | 'pencil' | 'play'
+  | 'folder' | 'globe' | 'grip' | 'key' | 'layers' | 'more' | 'pencil' | 'play'
   | 'plus' | 'search' | 'settings' | 'shield' | 'square' | 'trash'
   | 'upload' | 'workflow' | 'scroll';
 
@@ -14,6 +14,7 @@ const paths: Record<IconName, ReactNode> = {
   cpu: <><rect x="6" y="6" width="12" height="12" rx="2" /><path d="M9 1v3m6-3v3M9 20v3m6-3v3M20 9h3m-3 6h3M1 9h3m-3 6h3" /><rect x="10" y="10" width="4" height="4" /></>,
   download: <><path d="M12 3v12m-4-4 4 4 4-4" /><path d="M5 15v5h14v-5" /></>,
   folder: <path d="M3 7a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z" />,
+  grip: <><circle cx="8" cy="5" r="1" fill="currentColor" stroke="none" /><circle cx="16" cy="5" r="1" fill="currentColor" stroke="none" /><circle cx="8" cy="12" r="1" fill="currentColor" stroke="none" /><circle cx="16" cy="12" r="1" fill="currentColor" stroke="none" /><circle cx="8" cy="19" r="1" fill="currentColor" stroke="none" /><circle cx="16" cy="19" r="1" fill="currentColor" stroke="none" /></>,
   globe: <><circle cx="12" cy="12" r="9" /><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18" /></>,
   key: <><circle cx="8" cy="15" r="4" /><path d="m11 12 8-8m-3 3 3 3m-6 0 3 3" /></>,
   layers: <><path d="m12 3 9 5-9 5-9-5Z" /><path d="m3 12 9 5 9-5M3 16l9 5 9-5" /></>,

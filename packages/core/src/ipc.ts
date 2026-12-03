@@ -23,6 +23,7 @@ import type {
   ProfileGroup,
   ProfileBackupExportResult,
   ProfileBackupImportResult,
+  ProfileReorderInput,
   ProfileStateVersion,
   ProfileStateVersionList,
   ProfileStateRestoreResult,
@@ -112,6 +113,7 @@ export interface IpcApi {
 
   'profile:list': (query?: { groupId?: Uuid; keyword?: string; tag?: string; view?: 'active' | 'trash' }) => BrowserProfile[];
   'profile:get': (id: Uuid) => BrowserProfile;
+  'profile:reorder': (input: ProfileReorderInput) => BrowserProfile[];
   'profile:create': (input: ProfileCreateInput) => BrowserProfile;
   'profileGroup:list': () => ProfileGroup[];
   'profileGroup:save': (input: ProfileGroupInput) => ProfileGroup;
@@ -290,6 +292,7 @@ export const IPC_CHANNELS: IpcChannel[] = [
   'sync:restore',
   'profile:list',
   'profile:get',
+  'profile:reorder',
   'profile:create',
   'profileGroup:list',
   'profileGroup:save',

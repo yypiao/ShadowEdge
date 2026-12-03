@@ -39,6 +39,7 @@ export const IPC_ACCESS_RULES: Readonly<Record<IpcChannel, IpcAccessRule>> = {
   'sync:restore': AUTHENTICATED,
   'profile:list': resource('profile:read'),
   'profile:get': resource('profile:read'),
+  'profile:reorder': resource('profile:write'),
   'profile:create': resource('profile:write'),
   'profileGroup:list': resource('profile:read'),
   'profileGroup:save': resource('profile:write'),
