@@ -40,6 +40,7 @@ function makeDriver(profileId = 'lifecycle') {
   const driver: KernelDriver = { name: 'test-driver', launch: async () => instance };
   return {
     driver,
+    instance,
     get closeCalls() {
       return closeCalls;
     },
@@ -346,6 +347,25 @@ describe('BrowserKernel 生命周期', () => {
     await expect(kernel.inspectTabNetworkRouting(profile.id, page)).rejects.toMatchObject({
       code: 'E_KERNEL_CAPABILITY_UNSUPPORTED',
     });
+    await kernel.close(profile.id);
+  });
+
+  it('配置代理的环境拒绝显式直连，且不把请求送达内核', async () => {
+    const profile = { ...makeProfile('proxy-no-direct'), proxyId: 'primary' };
+    const state = makeDriver(profile.id);
+    const setTabProxyMode = vi.fn();
+    state.instance.setTabProxyMode = setTabProxyMode;
+    const kernel = new BrowserKernel({
+      drivers: [state.driver],
+      resolveProxy: async () => ({ protocol: 'http', host: '127.0.0.1', port: 1 }),
+    });
+    await kernel.launch(profile, { profileId: profile.id });
+    // SAFETY: 主进程在读取 Page 前就会拒绝 direct，不会访问这个测试替身。
+    const page = {} as Page;
+    await expect(kernel.setTabProxyMode(profile.id, page, 'direct')).rejects.toMatchObject({
+      code: 'E_KERNEL_NETWORK_DIRECT_FORBIDDEN',
+    });
+    expect(setTabProxyMode).not.toHaveBeenCalled();
     await kernel.close(profile.id);
   });
 

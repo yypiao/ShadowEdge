@@ -1,6 +1,6 @@
 import type { BrowserProcessExit, BrowserProfile, LaunchOptions, LaunchResult, ProfileProxyStatus, ProxyHealth, ProxyResourceRoute, ProxyTunnelTarget, TabNetworkRouting, TabProxyMode, Uuid } from '@shadowedge/core';
 import type { BrowserContext, Page } from 'patchright';
-import { LOCAL_BACKUP_PROXY_ID, ShadowEdgeError } from '@shadowedge/core';
+import { isTabProxyModeAllowed, LOCAL_BACKUP_PROXY_ID, ShadowEdgeError } from '@shadowedge/core';
 import { resolveLocalUpstream, startFailoverRelay, startRelay, type FailoverRelayHandle, type RelayHandle } from '@shadowedge/proxy';
 import type {
   KernelDriver,
@@ -27,6 +27,7 @@ export { applyMacDockProfileAppearance, applyMacDockProfileName } from './mac-do
 export {
   ChromiumCdpDriver,
   encodeFingerprintPortrait,
+  replaceWindowNameWithProxyLabel,
   createNativeTabNetworkRouter,
   resolveKernelExecutable,
 } from './drivers/chromium-cdp.js';
@@ -65,6 +66,8 @@ export class BrowserKernel {
   private readonly onExit?: (exit: BrowserProcessExit) => void;
   private running = new Map<Uuid, RunningInstance>();
   private launching = new Map<Uuid, Promise<LaunchResult>>();
+  /** 与 running 同生命周期；代理环境的 direct 请求必须在主进程先拒绝。 */
+  private readonly proxyRequired = new Set<Uuid>();
 
   constructor(deps: BrowserKernelDeps = {}) {
     this.drivers = deps.drivers ?? [new ChromiumCdpDriver()];
@@ -224,12 +227,14 @@ export class BrowserKernel {
 
     const driver = this.drivers[0]!;
     let instance: RunningInstance;
+    this.proxyRequired.delete(profile.id);
     try {
       instance = await driver.launch({ profile, options, proxy, routeDisplay });
     } catch (error) {
       await closeResources().catch(() => undefined);
       throw error;
     }
+    if (profile.proxyId) this.proxyRequired.add(profile.id);
 
     const failoverStatus = failoverRelay?.getStatus();
     if (failoverStatus) {
@@ -276,6 +281,7 @@ export class BrowserKernel {
           routes: [],
         });
       } catch (error) {
+        this.proxyRequired.delete(profile.id);
         await instance.close().catch(() => undefined);
         await closeResources().catch(() => undefined);
         throw error;
@@ -299,6 +305,7 @@ export class BrowserKernel {
       // close() 会先删除运行记录，因此显式关闭不会重复上报 profile:exit。
       if (this.running.get(profile.id) !== instance) return;
       this.running.delete(profile.id);
+      this.proxyRequired.delete(profile.id);
       this.proxyStatuses.delete(profile.id);
       this.failoverRelays.delete(profile.id);
       void closeNetworkFailover?.().catch(() => undefined);
@@ -345,6 +352,7 @@ export class BrowserKernel {
       }
     }
     this.running.delete(profileId);
+    this.proxyRequired.delete(profileId);
     this.proxyStatuses.delete(profileId);
     this.failoverRelays.delete(profileId);
     await instance.close();
@@ -415,6 +423,13 @@ export class BrowserKernel {
     const instance = this.running.get(profileId);
     if (!instance) {
       throw new ShadowEdgeError('E_PROFILE_NOT_RUNNING', `环境 ${profileId} 未在运行`);
+    }
+    if (!isTabProxyModeAllowed(mode, this.proxyRequired.has(profileId))) {
+      throw new ShadowEdgeError(
+        'E_KERNEL_NETWORK_DIRECT_FORBIDDEN',
+        '该环境已配置代理，所有公网网站必须使用代理，不能切换到本地直连',
+        { details: { profileId } },
+      );
     }
     if (!instance.setTabProxyMode) {
       throw new ShadowEdgeError(

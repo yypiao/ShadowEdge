@@ -1072,7 +1072,7 @@ export function createHandlers(deps: HandlerDeps): Handlers {
                   beforeNavigate: async (page, url, index) => {
                     if (index !== 0 || url !== ipCheckUrl || !profile.proxyId) return;
                     try {
-                      // IP 首页检查的是环境出口，不适用普通站默认直连。
+                      // 代理锁定后仍显式设置 proxy，保持启动出口检查的语义明确。
                       await kernel.setTabProxyMode(profile.id, page, 'proxy');
                     } catch (error) {
                       // 旧内核/Patchright 已是全环境代理，无需伪装支持逐 Tab。

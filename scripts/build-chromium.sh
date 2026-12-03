@@ -101,7 +101,8 @@ if [[ "$MODE" == dev ]]; then
   DEFAULT_JOBS=6
 else
   OUT=out/ShadowEdge
-  GN_ARGS='is_debug=false is_component_build=false symbol_level=0 blink_symbol_level=0 enable_nacl=false proprietary_codecs=true ffmpeg_branding="Chrome" target_cpu="arm64"'
+  # 正式内核必须关闭 DCHECK；第三方网站可触发 Blink 内部断言，不能让渲染进程因调试断言崩溃。
+  GN_ARGS='is_debug=false is_component_build=false dcheck_always_on=false symbol_level=0 blink_symbol_level=0 enable_nacl=false proprietary_codecs=true ffmpeg_branding="Chrome" target_cpu="arm64"'
   DEFAULT_JOBS=4
 fi
 gn gen "$OUT" --args="$GN_ARGS"

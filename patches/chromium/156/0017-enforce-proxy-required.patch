@@ -1,0 +1,237 @@
+diff --git a/chrome/browser/devtools/protocol/page_handler.cc b/chrome/browser/devtools/protocol/page_handler.cc
+index 4f83e5c..4b2f611 100644
+--- a/chrome/browser/devtools/protocol/page_handler.cc
++++ b/chrome/browser/devtools/protocol/page_handler.cc
+@@ -115,6 +115,14 @@ void PageHandler::SetShadowEdgeTabProxyMode(
+     callback->sendFailure(protocol::Response::InvalidParams("Invalid mode"));
+     return;
+   }
++  if (mode == protocol::Page::SetShadowEdgeTabProxyMode::ModeEnum::Direct) {
++    const auto& policy = network::GetShadowEdgeNetworkPolicy();
++    if (!policy.valid() || policy.proxy_required()) {
++      callback->sendFailure(protocol::Response::InvalidRequest(
++          "Direct network access is disabled by the proxy policy"));
++      return;
++    }
++  }
+   const int tab_id = ShadowEdgeTabId(web_contents_.get());
+   auto* network_context = web_contents_->GetBrowserContext()
+                               ->GetDefaultStoragePartition()
+diff --git a/chrome/browser/ui/views/toolbar/shadowedge_network_route_controller.cc b/chrome/browser/ui/views/toolbar/shadowedge_network_route_controller.cc
+index 3d5d96d..9f6b7c5 100644
+--- a/chrome/browser/ui/views/toolbar/shadowedge_network_route_controller.cc
++++ b/chrome/browser/ui/views/toolbar/shadowedge_network_route_controller.cc
+@@ -28,6 +28,10 @@ void NotifyChanged() {
+ }
+ 
+ bool IsDirect(content::WebContents* contents) {
++  const auto& policy = network::GetShadowEdgeNetworkPolicy();
++  if (!policy.valid() || policy.proxy_required()) {
++    return false;
++  }
+   if (!contents) {
+     return !g_proxy_status->has_proxy;
+   }
+@@ -41,10 +45,17 @@ bool IsDirect(content::WebContents* contents) {
+ }
+ 
+ std::u16string ModeText(content::WebContents* contents) {
++  const auto& policy = network::GetShadowEdgeNetworkPolicy();
++  if (!policy.valid()) {
++    return u"联网方式：策略异常，公网请求已禁止直连";
++  }
++  if (policy.proxy_required()) {
++    return u"联网方式：代理已锁定（所有公网网站）";
++  }
+   const std::string mode =
+       contents ? contents->GetShadowEdgeTabProxyMode() : "auto";
+   if (mode == "proxy") {
+-    return u"联网方式：使用平台代理";
++    return u"联网方式：使用环境代理";
+   }
+   if (mode == "direct") {
+     return u"联网方式：使用本地网络";
+@@ -54,9 +65,16 @@ std::u16string ModeText(content::WebContents* contents) {
+ 
+ }  // namespace
+ 
++bool IsNetworkDirectAllowed() {
++  const auto& policy = network::GetShadowEdgeNetworkPolicy();
++  return policy.valid() && !policy.proxy_required();
++}
++
+ bool IsNetworkRouteControlEnabled() {
+   return base::CommandLine::ForCurrentProcess()->HasSwitch(
+-      switches::kWindowName);
++             switches::kWindowName) ||
++         base::CommandLine::ForCurrentProcess()->HasSwitch(
++             switches::kShadowEdgeWindowLabel);
+ }
+ 
+ bool IsNetworkRouteControlVisible(content::WebContents* contents) {
+@@ -68,6 +86,9 @@ void ApplyNetworkRouteMode(content::WebContents* contents,
+   if (!contents || (mode != "auto" && mode != "proxy" && mode != "direct")) {
+     return;
+   }
++  if (mode == "direct" && !IsNetworkDirectAllowed()) {
++    return;
++  }
+   const std::string mode_string(mode);
+   contents->SetShadowEdgeTabProxyMode(mode_string);
+   auto* main_frame = contents->GetPrimaryMainFrame();
+@@ -148,6 +169,11 @@ NetworkRoutePresentation GetNetworkRoutePresentation(
+   } else if (partial) {
+     result.notice_text = u"部分资源正在使用备用代理";
+   }
++  if (!network::GetShadowEdgeNetworkPolicy().valid()) {
++    result.notice_text = u"网络策略无效，已按安全设置禁止公网直连";
++  } else if (network::GetShadowEdgeNetworkPolicy().proxy_required()) {
++    result.notice_text = u"该环境已配置代理，所有公网请求均走代理，不能切换到本地网络";
++  }
+   return result;
+ }
+ 
+diff --git a/chrome/browser/ui/views/toolbar/shadowedge_network_route_controller.h b/chrome/browser/ui/views/toolbar/shadowedge_network_route_controller.h
+index 091c38c..7182d59 100644
+--- a/chrome/browser/ui/views/toolbar/shadowedge_network_route_controller.h
++++ b/chrome/browser/ui/views/toolbar/shadowedge_network_route_controller.h
+@@ -41,6 +41,7 @@ struct NetworkRoutePresentation {
+ 
+ bool IsNetworkRouteControlEnabled();
+ bool IsNetworkRouteControlVisible(content::WebContents* contents);
++bool IsNetworkDirectAllowed();
+ void ApplyNetworkRouteMode(content::WebContents* contents,
+                            std::string_view mode);
+ void UpdateProxyStatus(ProxyStatus status);
+diff --git a/chrome/browser/ui/views/toolbar/toolbar_view.cc b/chrome/browser/ui/views/toolbar/toolbar_view.cc
+index f497aec..1a3814c 100644
+--- a/chrome/browser/ui/views/toolbar/toolbar_view.cc
++++ b/chrome/browser/ui/views/toolbar/toolbar_view.cc
+@@ -302,9 +302,13 @@ class ShadowEdgeNetworkRouteBubble : public views::BubbleDialogDelegateView {
+     auto* choices = AddChildView(std::make_unique<views::View>());
+     choices->SetLayoutManager(std::make_unique<views::BoxLayout>(
+         views::BoxLayout::Orientation::kHorizontal, gfx::Insets(), 6));
+-    AddModeButton(choices, "auto", u"跟随网站配置");
+-    AddModeButton(choices, "proxy", u"使用平台代理");
+-    AddModeButton(choices, "direct", u"使用本地网络");
++    if (shadowedge::IsNetworkDirectAllowed()) {
++      AddModeButton(choices, "auto", u"跟随网站配置");
++      AddModeButton(choices, "proxy", u"使用环境代理");
++      AddModeButton(choices, "direct", u"使用本地网络");
++    } else {
++      AddModeButton(choices, "proxy", u"使用环境代理");
++    }
+   }
+ 
+  private:
+diff --git a/services/network/public/cpp/shadowedge_network_policy.cc b/services/network/public/cpp/shadowedge_network_policy.cc
+index c7d665f..69c6347 100644
+--- a/services/network/public/cpp/shadowedge_network_policy.cc
++++ b/services/network/public/cpp/shadowedge_network_policy.cc
+@@ -2,6 +2,7 @@
+ 
+ #include "services/network/public/cpp/shadowedge_network_policy.h"
+ 
++#include <optional>
+ #include <utility>
+ 
+ #include "base/base64.h"
+@@ -27,7 +28,8 @@ ShadowEdgeNetworkPolicy::ShadowEdgeNetworkPolicy() {
+     return;
+   }
+   auto root = base::JSONReader::ReadDict(decoded, base::JSON_PARSE_RFC);
+-  if (!root || root->FindInt("version") != 1) {
++  const auto version = root ? root->FindInt("version") : std::nullopt;
++  if (!version || (*version != 1 && *version != 2)) {
+     return;
+   }
+   const auto* domains = root->FindList("platformDomains");
+@@ -53,6 +55,14 @@ ShadowEdgeNetworkPolicy::ShadowEdgeNetworkPolicy() {
+     }
+     domains_.push_back(std::move(normalized));
+   }
++  if (*version == 2) {
++    const auto proxy_required = root->FindBool("proxyRequired");
++    if (!proxy_required) {
++      domains_.clear();
++      return;
++    }
++    proxy_required_ = *proxy_required;
++  }
+   valid_ = true;
+ }
+ 
+@@ -103,14 +113,18 @@ bool IsShadowEdgeLocalOrPrivateUrl(const GURL& url) {
+ bool ShouldShadowEdgeBypassProxy(std::string_view mode,
+                                  bool platform_tab,
+                                  const GURL& url) {
+-  if (IsShadowEdgeLocalOrPrivateUrl(url) || mode == "direct") {
++  if (IsShadowEdgeLocalOrPrivateUrl(url)) {
+     return true;
+   }
+-  if (mode == "proxy") {
++  const auto& policy = GetShadowEdgeNetworkPolicy();
++  // 策略缺失或损坏时公网流量失败闭合到代理；代理环境下 direct 也不能绕过。
++  if (!policy.valid() || policy.proxy_required()) {
+     return false;
+   }
+-  const auto& policy = GetShadowEdgeNetworkPolicy();
+-  if (!policy.valid()) {
++  if (mode == "direct") {
++    return true;
++  }
++  if (mode == "proxy") {
+     return false;
+   }
+   return !platform_tab && !policy.IsPlatformUrl(url);
+diff --git a/services/network/public/cpp/shadowedge_network_policy.h b/services/network/public/cpp/shadowedge_network_policy.h
+index 093ee70..a0cca9d 100644
+--- a/services/network/public/cpp/shadowedge_network_policy.h
++++ b/services/network/public/cpp/shadowedge_network_policy.h
+@@ -21,10 +21,12 @@ class COMPONENT_EXPORT(NETWORK_CPP_BASE) ShadowEdgeNetworkPolicy {
+   ShadowEdgeNetworkPolicy& operator=(const ShadowEdgeNetworkPolicy&) = delete;
+ 
+   bool valid() const { return valid_; }
++  bool proxy_required() const { return proxy_required_; }
+   bool IsPlatformUrl(const GURL& url) const;
+ 
+  private:
+   bool valid_ = false;
++  bool proxy_required_ = false;
+   std::vector<std::string> domains_;
+ };
+ 
+diff --git a/chrome/browser/ui/views/frame/horizontal_tab_strip_region_view.cc b/chrome/browser/ui/views/frame/horizontal_tab_strip_region_view.cc
+index 8b6999c..01c96b5 100644
+--- a/chrome/browser/ui/views/frame/horizontal_tab_strip_region_view.cc
++++ b/chrome/browser/ui/views/frame/horizontal_tab_strip_region_view.cc
+@@ -186,9 +186,12 @@ HorizontalTabStripRegionViewOld::HorizontalTabStripRegionViewOld(
+ 
+   if (browser &&
+       browser->GetType() == BrowserWindowInterface::Type::TYPE_NORMAL) {
+-    const std::string window_name =
+-        base::CommandLine::ForCurrentProcess()->GetSwitchValueUTF8(
+-            switches::kWindowName);
++    const auto* command_line = base::CommandLine::ForCurrentProcess();
++    std::string window_name =
++        command_line->GetSwitchValueUTF8(switches::kShadowEdgeWindowLabel);
++    if (window_name.empty()) {
++      window_name = command_line->GetSwitchValueUTF8(switches::kWindowName);
++    }
+     if (!window_name.empty()) {
+       auto label =
+           std::make_unique<views::Label>(base::UTF8ToUTF16(window_name));
+diff --git a/chrome/common/chrome_switches.h b/chrome/common/chrome_switches.h
+index d8ed7db..db52ba9 100644
+--- a/chrome/common/chrome_switches.h
++++ b/chrome/common/chrome_switches.h
+@@ -809,6 +809,9 @@ inline constexpr char kWhatsNewUseStaging[] = "whats-new-use-staging";
+ 
+ // Specify the initial window user title: --window-name="My custom title"
+ inline constexpr char kWindowName[] = "window-name";
++// ShadowEdge proxied profiles omit kWindowName on older kernels, hiding the
++// legacy direct-route button; patched kernels read the profile name here.
++inline constexpr char kShadowEdgeWindowLabel[] = "shadowedge-window-label";
+ 
+ // Specify the initial window position: --window-position=x,y
+ inline constexpr char kWindowPosition[] = "window-position";

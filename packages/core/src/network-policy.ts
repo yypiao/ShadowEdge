@@ -3,11 +3,21 @@ export const TAB_PROXY_MODES = ['auto', 'proxy', 'direct'] as const;
 export type TabProxyMode = (typeof TAB_PROXY_MODES)[number];
 export type TabNetworkRoute = 'proxy' | 'direct';
 
-export interface ShadowEdgeNetworkPolicy {
-  version: 1;
+interface ShadowEdgeNetworkPolicyBase {
   /** 可匹配自身及其子域名的 ASCII 域名，不包含 scheme、端口或路径。 */
   platformDomains: string[];
 }
+
+/** v1 仅包含平台域名，供无代理环境和旧内核继续使用。 */
+export type ShadowEdgeNetworkPolicy = ShadowEdgeNetworkPolicyBase & ({
+  version: 1;
+  proxyRequired?: false;
+} | {
+  /** v2 的 true 让旧内核识别失败并在 auto 模式闭合到代理。 */
+  version: 2;
+  /** 环境已配置代理时禁止公网直连，包括用户显式选择 direct。 */
+  proxyRequired: boolean;
+});
 
 export interface TabNetworkRouting {
   mode: TabProxyMode;
@@ -55,8 +65,19 @@ export const DEFAULT_NETWORK_POLICY: ShadowEdgeNetworkPolicy = {
   platformDomains: [...DEFAULT_PLATFORM_DOMAINS],
 };
 
+export function networkPolicyForProxyRequired(proxyRequired: boolean): ShadowEdgeNetworkPolicy {
+  return proxyRequired
+    ? { ...DEFAULT_NETWORK_POLICY, version: 2, proxyRequired: true }
+    : DEFAULT_NETWORK_POLICY;
+}
+
 export function isTabProxyMode(value: string): value is TabProxyMode {
   return (TAB_PROXY_MODES as readonly string[]).includes(value);
+}
+
+/** direct 是唯一可能绕过环境代理的用户模式；代理配置存在时必须拒绝。 */
+export function isTabProxyModeAllowed(mode: TabProxyMode, proxyRequired: boolean): boolean {
+  return mode !== 'direct' || !proxyRequired;
 }
 
 export function normalizeNetworkHostname(value: string): string | undefined {
@@ -131,11 +152,14 @@ export interface ResolveTabNetworkRouteInput {
   platformTab: boolean;
   requestUrl: string;
   policy?: ShadowEdgeNetworkPolicy;
+  /** 环境配置了代理时，公网目标不得因 auto/direct 或策略缺省而直连。 */
+  proxyRequired?: boolean;
 }
 
 export function resolveTabNetworkRoute(input: ResolveTabNetworkRouteInput): TabNetworkRoute {
   const hostname = hostnameFromUrl(input.requestUrl);
   if (hostname && isLocalOrPrivateHostname(hostname)) return 'direct';
+  if (input.proxyRequired) return 'proxy';
   if (input.mode === 'direct') return 'direct';
   if (input.mode === 'proxy' || input.platformTab) return 'proxy';
   return hostname && isPlatformHostname(hostname, input.policy) ? 'proxy' : 'direct';
@@ -145,7 +169,9 @@ export function resolveTabNetworkRoute(input: ResolveTabNetworkRouteInput): TabN
 export function encodeShadowEdgeNetworkPolicy(
   policy: ShadowEdgeNetworkPolicy = DEFAULT_NETWORK_POLICY,
 ): string {
-  if (policy.version !== 1 || policy.platformDomains.length === 0) {
+  if ((policy.version !== 1 && policy.version !== 2)
+      || (policy.version === 2 && typeof policy.proxyRequired !== 'boolean')
+      || policy.platformDomains.length === 0) {
     throw new Error('Invalid ShadowEdge network policy');
   }
   for (const domain of policy.platformDomains) {
@@ -155,7 +181,8 @@ export function encodeShadowEdgeNetworkPolicy(
     }
   }
   return btoa(JSON.stringify({
-    version: 1,
+    version: policy.version,
+    ...(policy.version === 2 ? { proxyRequired: policy.proxyRequired } : {}),
     platformDomains: [...new Set(policy.platformDomains)],
   }));
 }

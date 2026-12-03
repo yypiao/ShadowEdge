@@ -17,6 +17,8 @@ import { openStartupPages } from '../src/main/services/profile-state.js';
 
 const executablePath = process.env.SHADOWEDGE_KERNEL_EXECUTABLE;
 const SMOKE = process.env.SHADOWEDGE_SMOKE === '1' && executablePath !== undefined;
+// 旧内核没有新窗口标签开关，代理环境会隐藏整个线路控件；含 0017 的新内核保留锁定控件。
+const expectedProxiedControlVisible = process.env.SHADOWEDGE_LEGACY_PROXY_CONTROLS !== '1';
 const sockets = new Set<Socket>();
 const netServers: NetServer[] = [];
 
@@ -90,14 +92,15 @@ function controlledProxy(targetPort: () => number): ControlledProxy {
   }
 }
 
-function makeProfile(dir: string, id: string): BrowserProfile {
+function makeProfile(dir: string, id: string, proxied = true): BrowserProfile {
   const now = new Date().toISOString();
   return {
     id, orgId: 'local', name: id, kernel: 'chromium-patched',
     fingerprint: generateFingerprint({
       seed: `t68-${id}`, platform: 'host', catalogVersion: CURRENT_CATALOG_VERSION,
     }),
-    proxyId: `${id}-primary`, ownerId: 'local-user', sharedWith: [],
+    proxyId: proxied ? `${id}-primary` : undefined,
+    ownerId: 'local-user', sharedWith: [],
     storage: { userDataDir: join(dir, id) },
     startupUrls: [], status: 'idle', createdAt: now, updatedAt: now,
   };
@@ -188,6 +191,7 @@ describe.skipIf(!SMOKE)('真实 Chromium 按站点按 Tab 网络路由', () => {
   let secondProxy: ControlledProxy;
   let first: BrowserProfile;
   let second: BrowserProfile;
+  let unproxied: BrowserProfile;
   const requests: WebRequest[] = [];
   const webSocketUpgrades: string[] = [];
   const slowRequests: Array<() => void> = [];
@@ -342,6 +346,7 @@ describe.skipIf(!SMOKE)('真实 Chromium 按站点按 Tab 网络路由', () => {
     });
     first = makeProfile(dir, 'first');
     second = makeProfile(dir, 'second');
+    unproxied = makeProfile(dir, 'unproxied', false);
     const extraArgs = [
       '--host-resolver-rules='
       + 'MAP seller.tiktok.com 127.0.0.1,'
@@ -378,7 +383,8 @@ describe.skipIf(!SMOKE)('真实 Chromium 按站点按 Tab 网络路由', () => {
       + 'MAP service-ordinary.example 127.0.0.1,'
       + 'MAP service-platform-ordinary.example 127.0.0.1,'
       + 'MAP shared-ordinary.example 127.0.0.1,'
-      + 'MAP shared-platform-ordinary.example 127.0.0.1',
+      + 'MAP shared-platform-ordinary.example 127.0.0.1,'
+      + 'MAP unproxied.example 127.0.0.1',
       '--proxy-bypass-list=<-loopback>',
       // 测试域名统一映射到 127.0.0.1；避免 LNA 在发出请求前拦截跨域 iframe。
       '--disable-features=LocalNetworkAccessChecks',
@@ -388,6 +394,10 @@ describe.skipIf(!SMOKE)('真实 Chromium 按站点按 Tab 网络路由', () => {
     ];
     await kernel.launch(first, { profileId: first.id, primaryExitIp: '203.0.113.10', extraArgs });
     await kernel.launch(second, { profileId: second.id, extraArgs });
+    await kernel.launch(unproxied, {
+      profileId: unproxied.id,
+      extraArgs: [...extraArgs, '--no-proxy-server'],
+    });
   }, 90000);
 
   afterAll(async () => {
@@ -408,7 +418,9 @@ describe.skipIf(!SMOKE)('真实 Chromium 按站点按 Tab 网络路由', () => {
 
     await platformPage.bringToFront();
     const initial = await kernel.inspectTabNetworkRouting(first.id, platformPage);
-    expect(initial).toMatchObject({ mode: 'auto', controlVisible: true, platformTab: false });
+    expect(initial).toMatchObject({
+      mode: 'auto', controlVisible: expectedProxiedControlVisible, platformTab: false,
+    });
     expect(initial.tabId).toBeGreaterThan(0);
     const native = await kernel.inspectNativeProxyStatus(first.id);
     expect(native).toMatchObject({ visibleCount: 1 });
@@ -422,19 +434,25 @@ describe.skipIf(!SMOKE)('真实 Chromium 按站点按 Tab 网络路由', () => {
       mode: 'auto', route: 'proxy', platformTab: true, tabId: initial.tabId,
     });
 
-    const direct = await kernel.setTabProxyMode(first.id, directPage, 'direct');
+    await expect(kernel.setTabProxyMode(first.id, directPage, 'direct')).rejects.toMatchObject({
+      code: 'E_KERNEL_NETWORK_DIRECT_FORBIDDEN',
+    });
+    const direct = await kernel.inspectTabNetworkRouting(first.id, directPage);
     await directPage.goto(url('direct-seller.tiktok.com', '/cookie'), { waitUntil: 'domcontentloaded' });
     expect(direct.tabId).not.toBe(initial.tabId);
     expect(targetCount(firstProxy, 'seller.tiktok.com')).toBe(platformProxyConnections);
-    expect(targetCount(firstProxy, 'direct-seller.tiktok.com')).toBe(0);
+    expect(targetCount(firstProxy, 'direct-seller.tiktok.com')).toBeGreaterThan(0);
 
-    // 强制直连跨“平台 → 普通站”重定向不能泄漏到代理。
+    // 代理锁定跨“平台 → 普通站”重定向仍然有效，不能从下一跳泄漏到本地网络。
+    const directLeaveBefore = targetCount(firstProxy, 'direct-leave.tiktok.com');
+    const directRedirectBefore = targetCount(firstProxy, 'ordinary-direct-redirect.example');
     await directPage.goto(url('direct-leave.tiktok.com', '/redirect-to-ordinary'), {
       waitUntil: 'domcontentloaded',
     });
     expect(targetCount(firstProxy, 'seller.tiktok.com')).toBe(platformProxyConnections);
-    expect(targetCount(firstProxy, 'direct-leave.tiktok.com')).toBe(0);
-    expect(targetCount(firstProxy, 'ordinary-direct-redirect.example')).toBe(0);
+    expect(targetCount(firstProxy, 'direct-leave.tiktok.com')).toBeGreaterThan(directLeaveBefore);
+    expect(targetCount(firstProxy, 'ordinary-direct-redirect.example'))
+      .toBeGreaterThan(directRedirectBefore);
 
     const cookieRequests = requests.filter((request) => request.path === '/cookie');
     expect(cookieRequests).toHaveLength(2);
@@ -468,12 +486,13 @@ describe.skipIf(!SMOKE)('真实 Chromium 按站点按 Tab 网络路由', () => {
       }), { cause: error });
     }
     const slowProxyConnections = targetCount(firstProxy, 'slow-upload.example');
-    await kernel.setTabProxyMode(first.id, platformPage, 'direct');
+    await expect(kernel.setTabProxyMode(first.id, platformPage, 'direct')).rejects.toMatchObject({
+      code: 'E_KERNEL_NETWORK_DIRECT_FORBIDDEN',
+    });
     slowRequests.shift()!();
     await expect(slowUpload).resolves.toBe('uploaded-once');
     expect(targetCount(firstProxy, 'slow-upload.example')).toBe(slowProxyConnections);
     expect(requests.filter((request) => request.path === '/slow-upload')).toHaveLength(1);
-    await kernel.setTabProxyMode(first.id, platformPage, 'auto');
 
     // 跨域 iframe 使用顶层 Tab ID：平台页里的普通子框架及其重定向仍走代理。
     const frameBefore = targetCount(firstProxy, 'ordinary-frame.example');
@@ -510,8 +529,10 @@ describe.skipIf(!SMOKE)('真实 Chromium 按站点按 Tab 网络路由', () => {
     }), url('worker-upload.example', '/worker-upload'));
     expect(targetCount(firstProxy, 'worker-upload.example')).toBeGreaterThan(workerUploadBefore);
 
-    // 同一 iframe 在强制直连 Tab 中不能进入环境代理。
-    await kernel.setTabProxyMode(first.id, directPage, 'direct');
+    // 即使尝试强制直连，代理环境中的 iframe 仍必须进入环境代理。
+    await expect(kernel.setTabProxyMode(first.id, directPage, 'direct')).rejects.toMatchObject({
+      code: 'E_KERNEL_NETWORK_DIRECT_FORBIDDEN',
+    });
     const directFrameFailures: string[] = [];
     directPage.on('requestfailed', (request) => {
       directFrameFailures.push(`${request.url()}: ${request.failure()?.errorText ?? 'unknown'}`);
@@ -533,13 +554,13 @@ describe.skipIf(!SMOKE)('真实 Chromium 按站点按 Tab 网络路由', () => {
         routing: await kernel.inspectTabNetworkRouting(first.id, directPage),
       }), { cause: error });
     }
-    expect(targetCount(firstProxy, 'direct-frame.example')).toBe(directFrameBefore);
+    expect(targetCount(firstProxy, 'direct-frame.example')).toBeGreaterThan(directFrameBefore);
 
-    // 普通 Tab 默认直连，但普通页里的平台资源仍走代理。
+    // 代理环境中的普通 Tab 及普通子资源也全部走代理，平台资源不例外。
     const ordinaryPage = await context.newPage();
     const ordinaryBefore = targetCount(firstProxy, 'ordinary.example');
     await ordinaryPage.goto(url('ordinary.example'), { waitUntil: 'domcontentloaded' });
-    expect(targetCount(firstProxy, 'ordinary.example')).toBe(ordinaryBefore);
+    expect(targetCount(firstProxy, 'ordinary.example')).toBeGreaterThan(ordinaryBefore);
 
     await ordinaryPage.evaluate(async (resourceUrl) => {
       const response = await fetch(resourceUrl, {
@@ -549,7 +570,7 @@ describe.skipIf(!SMOKE)('真实 Chromium 按站点按 Tab 网络路由', () => {
       });
       if (!response.ok) throw new Error('ordinary subresource failed');
     }, url('ordinary-resource.example', '/ordinary-resource'));
-    expect(targetCount(firstProxy, 'ordinary-resource.example')).toBe(0);
+    expect(targetCount(firstProxy, 'ordinary-resource.example')).toBeGreaterThan(0);
 
     // 自动模式跨“普通站 → 平台”重定向必须在重定向跳切到代理。
     const redirectProxyBefore = targetCount(firstProxy, 'redirect.tiktok.com');
@@ -558,13 +579,14 @@ describe.skipIf(!SMOKE)('真实 Chromium 按站点按 Tab 网络路由', () => {
     });
     expect(targetCount(firstProxy, 'redirect.tiktok.com')).toBeGreaterThan(redirectProxyBefore);
 
-    // 平台 → 普通站的自动重定向应在下一跳恢复直连，而非继承旧页面分类。
+    // 平台 → 普通站的自动重定向仍受代理锁定，不得在下一跳恢复本地直连。
     const ordinaryRedirectBefore = targetCount(firstProxy, 'ordinary-after-platform.example');
     await ordinaryPage.goto(url('leave.tiktok.com', '/redirect-to-ordinary-auto'), {
       waitUntil: 'domcontentloaded',
     });
-    expect(targetCount(firstProxy, 'ordinary-after-platform.example')).toBe(ordinaryRedirectBefore);
-    expect((await kernel.inspectTabNetworkRouting(first.id, ordinaryPage)).route).toBe('direct');
+    expect(targetCount(firstProxy, 'ordinary-after-platform.example'))
+      .toBeGreaterThan(ordinaryRedirectBefore);
+    expect((await kernel.inspectTabNetworkRouting(first.id, ordinaryPage)).route).toBe('proxy');
     await ordinaryPage.goto(url('ordinary.example'), { waitUntil: 'domcontentloaded' });
 
     const platformResourceBefore = targetCount(firstProxy, 'resource.tiktok.com');
@@ -592,14 +614,14 @@ describe.skipIf(!SMOKE)('真实 Chromium 按站点按 Tab 网络路由', () => {
     const stableTabId = (await kernel.inspectTabNetworkRouting(first.id, directPage)).tabId;
     await directPage.goto(url('ordinary-navigation.example', '/ordinary-navigation'), { waitUntil: 'domcontentloaded' });
     expect(await kernel.inspectTabNetworkRouting(first.id, directPage)).toMatchObject({
-      mode: 'auto', route: 'direct', platformTab: false, tabId: stableTabId,
+      mode: 'auto', route: 'proxy', platformTab: false, tabId: stableTabId,
     });
     await directPage.goto(url('stable-platform.tiktok.com', '/platform-navigation'), { waitUntil: 'domcontentloaded' });
     expect(await kernel.inspectTabNetworkRouting(first.id, directPage)).toMatchObject({
       mode: 'auto', route: 'proxy', platformTab: true, tabId: stableTabId,
     });
 
-    // 平台 Tab 的第三方 WebSocket 走代理，普通 Tab 的非平台 WebSocket 直连。
+    // 代理环境中的平台与普通 WebSocket 均走代理。
     const wsBefore = targetCount(firstProxy, 'ws-platform.example');
     const webSocketDiagnostics: string[] = [];
     platformPage.on('websocket', (socket) => {
@@ -628,11 +650,12 @@ describe.skipIf(!SMOKE)('真实 Chromium 按站点按 Tab 网络路由', () => {
     await expect(openSocket(directPage, `ws://ws-direct.example:${portOf(web)}/socket`))
       .resolves.toBe('message');
     expect(targetCount(firstProxy, 'ws-platform.example')).toBe(wsAfterPlatform);
-    expect(targetCount(firstProxy, 'ws-direct.example')).toBe(0);
+    expect(targetCount(firstProxy, 'ws-direct.example')).toBeGreaterThan(0);
 
     // 原生控制可见；错误授权不能读取或修改路由。
     await directPage.bringToFront();
-    expect((await kernel.inspectTabNetworkRouting(first.id, directPage)).controlVisible).toBe(true);
+    expect((await kernel.inspectTabNetworkRouting(first.id, directPage))
+      .controlVisible).toBe(expectedProxiedControlVisible);
     const invalid = await createNativeTabNetworkRouter(directPage, 'invalid-authorization');
     await expect(invalid.inspect()).rejects.toThrow();
     await invalid.close();
@@ -673,10 +696,13 @@ describe.skipIf(!SMOKE)('真实 Chromium 按站点按 Tab 网络路由', () => {
     expect(targetCount(firstProxy, 'second-instance.tiktok.com')).toBe(0);
 
     const secondConnections = targetCount(secondProxy, 'second-instance.tiktok.com');
-    await kernel.setTabProxyMode(second.id, secondPage, 'direct');
+    await expect(kernel.setTabProxyMode(second.id, secondPage, 'direct')).rejects.toMatchObject({
+      code: 'E_KERNEL_NETWORK_DIRECT_FORBIDDEN',
+    });
+    const secondDirectBefore = targetCount(secondProxy, 'second-direct.tiktok.com');
     await secondPage.goto(url('second-direct.tiktok.com', '/second-direct'), { waitUntil: 'domcontentloaded' });
     expect(targetCount(secondProxy, 'second-instance.tiktok.com')).toBe(secondConnections);
-    expect(targetCount(secondProxy, 'second-direct.tiktok.com')).toBe(0);
+    expect(targetCount(secondProxy, 'second-direct.tiktok.com')).toBeGreaterThan(secondDirectBefore);
     expect(targetCount(firstProxy, 'second-direct.tiktok.com')).toBe(0);
 
     await kernel.setTabProxyMode(first.id, firstPage, 'proxy');
@@ -686,7 +712,6 @@ describe.skipIf(!SMOKE)('真实 Chromium 按站点按 Tab 网络路由', () => {
       .toBeGreaterThan(firstBefore);
     expect(targetCount(secondProxy, 'second-instance.tiktok.com')).toBe(secondConnections);
     expect(targetCount(secondProxy, 'first-instance.example')).toBe(0);
-    await kernel.setTabProxyMode(second.id, secondPage, 'auto');
   }, 45000);
 
   it('ServiceWorker 与 SharedWorker 无唯一 Tab，只按目标域名路由', async () => {
@@ -721,18 +746,40 @@ describe.skipIf(!SMOKE)('真实 Chromium 按站点按 Tab 网络路由', () => {
         .resolves.toContain(scenario.platform);
       expect(targetCount(firstProxy, scenario.platform), scenario.kind).toBeGreaterThan(platformBefore);
 
+      const ordinaryBefore = targetCount(firstProxy, scenario.ordinary);
       await expect(scenario.fetch(ordinaryPage, url(scenario.ordinary, '/ordinary-request')))
         .resolves.toContain(scenario.ordinary);
       expect(targetCount(firstProxy, scenario.ordinary), JSON.stringify({
         kind: scenario.kind,
         requests: requests.filter((request) => request.host === scenario.ordinary),
         responses: firstProxy.responses.filter((entry) => entry.startsWith(`${scenario.ordinary}:`)),
-      })).toBe(0);
+      })).toBeGreaterThan(ordinaryBefore);
 
+      const platformOrdinaryBefore = targetCount(firstProxy, scenario.platformOrdinary);
       await expect(scenario.fetch(platformPage, url(scenario.platformOrdinary, '/shared-ordinary-request')))
         .resolves.toContain(scenario.platformOrdinary);
-      expect(targetCount(firstProxy, scenario.platformOrdinary), scenario.kind).toBe(0);
+      expect(targetCount(firstProxy, scenario.platformOrdinary), scenario.kind)
+        .toBeGreaterThan(platformOrdinaryBefore);
       await Promise.all([ordinaryPage.close(), platformPage.close()]);
     }
   }, 60000);
+
+  it('未配置代理的环境保留普通站 auto 直连与显式 direct', async () => {
+    const context = kernel.getAutomationContext(unproxied.id);
+    const page = context.pages()[0] ?? await context.newPage();
+    await page.goto(url('unproxied.example', '/unproxied-auto'), { waitUntil: 'domcontentloaded' });
+    expect(await kernel.inspectTabNetworkRouting(unproxied.id, page)).toMatchObject({
+      mode: 'auto', route: 'direct', platformTab: false, controlVisible: true,
+    });
+
+    const direct = await kernel.setTabProxyMode(unproxied.id, page, 'direct');
+    expect(direct).toMatchObject({ mode: 'direct', route: 'direct' });
+    await page.goto(url('ordinary-navigation.example', '/unproxied-direct'), {
+      waitUntil: 'domcontentloaded',
+    });
+    expect(await kernel.inspectTabNetworkRouting(unproxied.id, page)).toMatchObject({
+      mode: 'direct', route: 'direct', platformTab: false,
+    });
+    await kernel.setTabProxyMode(unproxied.id, page, 'auto');
+  }, 30000);
 });

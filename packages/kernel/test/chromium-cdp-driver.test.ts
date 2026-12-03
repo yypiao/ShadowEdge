@@ -5,6 +5,7 @@ import {
   ChromiumCdpDriver,
   browserChildEnvironment,
   encodeFingerprintPortrait,
+  replaceWindowNameWithProxyLabel,
   resolveKernelExecutable,
   nativeProxyStatusUpdate,
 } from '../src/drivers/chromium-cdp.js';
@@ -103,6 +104,17 @@ describe('chromium-cdp 驱动', () => {
       Buffer.from(encodeFingerprintPortrait(spec), 'base64').toString('utf8'),
     );
     expect(decoded).toEqual(JSON.parse(JSON.stringify(spec.profile.fingerprint)));
+  });
+
+  it('代理环境移除旧窗口名开关，避免旧内核显示可绕过代理的直连菜单', () => {
+    expect(replaceWindowNameWithProxyLabel([
+      '--window-name=英国 EN3',
+      '--window-name', 'caller-override',
+      '--disable-quic',
+    ], '英国 EN3')).toEqual([
+      '--disable-quic',
+      '--shadowedge-window-label=英国 EN3',
+    ]);
   });
 
   it('内核缺失时回退并显式标记 kernelUsed', async () => {

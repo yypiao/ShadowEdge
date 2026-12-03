@@ -5,6 +5,8 @@ import {
   hostnameMatchesDomain,
   isPlatformHostname,
   isPlatformUrl,
+  isTabProxyModeAllowed,
+  networkPolicyForProxyRequired,
   resolveTabNetworkRoute,
 } from '../src/network-policy.js';
 
@@ -58,15 +60,50 @@ describe('Tab 网络路由策略', () => {
     }
   });
 
+  it('配置代理后 auto、direct 和未知主机都不能绕过公网代理', () => {
+    expect(isTabProxyModeAllowed('auto', true)).toBe(true);
+    expect(isTabProxyModeAllowed('proxy', true)).toBe(true);
+    expect(isTabProxyModeAllowed('direct', true)).toBe(false);
+    expect(isTabProxyModeAllowed('direct', false)).toBe(true);
+    for (const mode of ['auto', 'proxy', 'direct'] as const) {
+      expect(resolveTabNetworkRoute({
+        mode, platformTab: false, requestUrl: 'https://www.baidu.com/s?wd=test',
+        proxyRequired: true,
+      })).toBe('proxy');
+      expect(resolveTabNetworkRoute({
+        mode, platformTab: true, requestUrl: 'https://third-party.example/upload',
+        proxyRequired: true,
+      })).toBe('proxy');
+    }
+    expect(resolveTabNetworkRoute({
+      mode: 'direct', platformTab: false, requestUrl: 'not-a-public-url',
+      proxyRequired: true,
+    })).toBe('proxy');
+    expect(resolveTabNetworkRoute({
+      mode: 'direct', platformTab: false, requestUrl: 'http://127.0.0.1:9222/json',
+      proxyRequired: true,
+    })).toBe('direct');
+  });
+
   it('启动策略序列化稳定、去重且拒绝非规范域名', () => {
+    expect(JSON.parse(atob(encodeShadowEdgeNetworkPolicy(
+      networkPolicyForProxyRequired(false),
+    )))).toEqual({
+      version: 1, platformDomains: DEFAULT_NETWORK_POLICY.platformDomains,
+    });
+    expect(JSON.parse(atob(encodeShadowEdgeNetworkPolicy(
+      networkPolicyForProxyRequired(true),
+    )))).toMatchObject({ version: 2, proxyRequired: true });
     const encoded = encodeShadowEdgeNetworkPolicy({
-      version: 1, platformDomains: ['tiktok.com', 'amazon.com', 'tiktok.com'],
+      version: 2, proxyRequired: true,
+      platformDomains: ['tiktok.com', 'amazon.com', 'tiktok.com'],
     });
     expect(JSON.parse(atob(encoded))).toEqual({
-      version: 1, platformDomains: ['tiktok.com', 'amazon.com'],
+      version: 2, proxyRequired: true,
+      platformDomains: ['tiktok.com', 'amazon.com'],
     });
     expect(() => encodeShadowEdgeNetworkPolicy({
-      version: 1, platformDomains: ['https://tiktok.com'],
+      version: 2, proxyRequired: false, platformDomains: ['https://tiktok.com'],
     })).toThrow('Invalid ShadowEdge platform domain');
     expect(DEFAULT_NETWORK_POLICY.platformDomains.length).toBeGreaterThan(50);
     expect(isPlatformHostname('seller.shopee.sg')).toBe(true);

@@ -91,7 +91,7 @@ kernel 模式不再生成 JS Worker/Blob/URL 包装。
 
 ### P8 按 Tab 网络路由（0011、0012）
 
-- `--shadowedge-network-policy` 只传版本化内置平台域名表；NetworkService 对每个请求执行 auto/proxy/direct。
+- `--shadowedge-network-policy` 传版本化平台域名表与 `proxyRequired`；NetworkService 对每个请求执行 auto/proxy/direct，代理环境禁止公网 direct。
 - Frame Factory 保存稳定 Tab ID 与平台分类；可信浏览器导航另外把元数据放进 `ResourceRequest`，确保共享
   Factory 的每次重定向仍读取正确 Tab。渲染进程携带的该元数据会被清除，不能选择其他 Tab 的策略。
 - 导航按目标站重新分类；子资源继承平台 Tab，WebSocket 在浏览器入口计算直连标志。内网/环回目标始终直连。

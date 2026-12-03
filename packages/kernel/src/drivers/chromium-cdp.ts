@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync } from 'node:fs';
 import { chromium, type BrowserContext, type CDPSession, type Page } from 'patchright';
-import { createConsoleLogger, encodeShadowEdgeNetworkPolicy, ShadowEdgeError } from '@shadowedge/core';
+import { createConsoleLogger, encodeShadowEdgeNetworkPolicy, getProfileDisplayName, isTabProxyModeAllowed, networkPolicyForProxyRequired, ShadowEdgeError } from '@shadowedge/core';
 import type { BrowserProfile, ProfileProxyStatus, TabNetworkRouting, TabProxyMode } from '@shadowedge/core';
 import {
   buildLaunchConfig,
@@ -207,6 +207,25 @@ export function encodeFingerprintPortrait(spec: KernelLaunchSpec): string {
 }
 
 /**
+ * 旧内核只有 --window-name 同时控制环境名和直连菜单。代理环境改用新开关后，
+ * 旧内核会隐藏整个路由控件，新内核仍显示环境名和锁定后的代理状态。
+ */
+export function replaceWindowNameWithProxyLabel(args: readonly string[], profileName: string): string[] {
+  const filtered: string[] = [];
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index]!;
+    if (arg.startsWith('--window-name=')) continue;
+    if (arg === '--window-name') {
+      index += 1;
+      continue;
+    }
+    filtered.push(arg);
+  }
+  filtered.push(`--shadowedge-window-label=${profileName}`);
+  return filtered;
+}
+
+/**
  * 自研 Chromium 内核驱动（T13）。
  * 复用 Patchright 的启动参数/上下文组装（同一套画像来源），差异只在：
  * 1. executablePath 指向自构建内核；2. 追加 --shadowedge-fingerprint 画像入口。
@@ -231,6 +250,10 @@ export class ChromiumCdpDriver implements KernelDriver {
       coveredByKernel: ['screen', 'webgl', 'audio'],
     });
     const userDataDir = spec.profile.storage.userDataDir;
+    const proxyRequired = Boolean(spec.profile.proxyId);
+    const launchArgs = proxyRequired
+      ? replaceWindowNameWithProxyLabel(contextOptions.args, getProfileDisplayName(spec.profile))
+      : contextOptions.args;
     const authorization = createKernelLaunchAuthorization(spec.profile.id);
     const environment = browserChildEnvironment(process.env);
     mkdirSync(userDataDir, { recursive: true });
@@ -242,9 +265,11 @@ export class ChromiumCdpDriver implements KernelDriver {
         // 保留旧内核的原生提示回退；新内核使用右上角线路控件，不再展示 InfoBar。
         ignoreDefaultArgs: ['--disable-infobars'],
         args: [
-          ...contextOptions.args,
+          ...launchArgs,
           `--shadowedge-fingerprint=${encodeFingerprintPortrait(spec)}`,
-          `--shadowedge-network-policy=${encodeShadowEdgeNetworkPolicy()}`,
+          `--shadowedge-network-policy=${encodeShadowEdgeNetworkPolicy(
+            networkPolicyForProxyRequired(proxyRequired),
+          )}`,
           `--shadowedge-launch-token=${authorization.token}`,
           // 全 Worker 作用域的注入载体（0003/0008 在 Worker 自身脚本前求值）。
           `--shadowedge-init-script=${Buffer.from(injectionScript, 'utf8').toString('base64')}`,
@@ -287,6 +312,13 @@ export class ChromiumCdpDriver implements KernelDriver {
     const routingError = (error: unknown): ShadowEdgeError => {
       if (error instanceof ShadowEdgeError) return error;
       const message = error instanceof Error ? error.message : String(error);
+      if (/direct network access is disabled|direct route is forbidden|proxy is required/i.test(message)) {
+        return new ShadowEdgeError(
+          'E_KERNEL_NETWORK_DIRECT_FORBIDDEN',
+          '该环境已配置代理，所有公网网站必须使用代理，不能切换到本地直连',
+          { cause: error },
+        );
+      }
       if (/wasn't found|method not found|unknown method|not supported/i.test(message)) {
         return new ShadowEdgeError(
           'E_KERNEL_CAPABILITY_UNSUPPORTED',
@@ -311,6 +343,12 @@ export class ChromiumCdpDriver implements KernelDriver {
       updateNativeProxyStatus: nativeProxyStatus?.update,
       inspectNativeProxyStatus: nativeProxyStatus?.inspect,
       setTabProxyMode: async (page, mode) => {
+        if (!isTabProxyModeAllowed(mode, proxyRequired)) {
+          throw new ShadowEdgeError(
+            'E_KERNEL_NETWORK_DIRECT_FORBIDDEN',
+            '该环境已配置代理，所有公网网站必须使用代理，不能切换到本地直连',
+          );
+        }
         try {
           return await (await routerFor(page)).set(mode);
         } catch (error) {
