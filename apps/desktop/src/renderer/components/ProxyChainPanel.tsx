@@ -123,7 +123,7 @@ export function ProxyChainPanel({ profile, proxies, health, route, onRestart }: 
     try {
       await window.shadowedge.api['profile:restorePrimaryProxy'](profile.id);
       setResult(null);
-      useStore.getState().toast('info', '已清除临时故障路由；固定资源规则保持不变，既有请求不会重放');
+      useStore.getState().toast('info', '已切回主代理；固定资源规则保持不变，既有请求不会重放');
     } catch (error) {
       toastError(error);
     } finally {
@@ -157,16 +157,16 @@ export function ProxyChainPanel({ profile, proxies, health, route, onRestart }: 
         </div>
       )}
       {primaryRecovered && (
-        <div style={{ color: '#166534', marginTop: 4 }}>主代理最近探测可用，可清除临时路由；固定资源规则不会改变。</div>
+        <div style={{ color: '#166534', marginTop: 4 }}>主代理最近探测可用，可切回主线路；固定资源规则不会改变。</div>
       )}
       {activeRoute?.primaryRecovery && (
         <div style={{ color: '#1d4ed8', marginTop: 4 }}>
-          全局临时备用中：主代理已连续恢复 {activeRoute.primaryRecovery.consecutiveSuccesses} 次，达到 2 次后自动切回。
+          全局临时备用中：主代理已连续恢复 {activeRoute.primaryRecovery.consecutiveSuccesses} 次，达到 3 次后自动切回。
         </div>
       )}
       {temporaryBackups.length > 0 && (
         <div style={{ color: '#1d4ed8', marginTop: 4 }}>
-          主代理优先 · 仅 {temporaryBackups.length} 个故障域名临时使用备用；2 秒后可重试主代理，首次成功立即切回。
+          主代理优先 · 仅 {temporaryBackups.length} 个故障域名临时使用备用；2 秒后可重试主代理，连续 3 次成功后才切回。
           {nextPrimaryRetry && ` 下次重试：${new Date(nextPrimaryRetry).toLocaleTimeString()}。`}
         </div>
       )}
@@ -206,7 +206,7 @@ export function ProxyChainPanel({ profile, proxies, health, route, onRestart }: 
         </button>
         {primaryRecovered && profile.status === 'running' && (
           <button type="button" disabled={busy !== null} onClick={() => void restorePrimary()}>
-            {busy === 'restore' ? '确认主链路并切回中…' : '清除临时路由'}
+            {busy === 'restore' ? '确认主链路并切回中…' : '切回主代理'}
           </button>
         )}
         {(profile.status === 'running' || profile.status === 'launching') && (

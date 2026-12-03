@@ -292,7 +292,7 @@ describe('主备代理自动故障分流', () => {
     expect(relay.getStatus().routes.every((route) => route.kind === 'temporary-host')).toBe(true);
   });
 
-  it('默认两秒后半开，主代理首次成功就立即撤销该主机备用', async () => {
+  it('默认两秒后半开，同一主机连续三次主链路成功才撤销备用', async () => {
     vi.useFakeTimers();
     const { relay, web, primary, backup } = await setup('deny-video');
     const port = portOf(web);
@@ -304,9 +304,64 @@ describe('主备代理自动故障分流', () => {
     primary.setMode('allow');
     await vi.advanceTimersByTimeAsync(2001);
     expect(await request(relay.port, 'video.test', port)).toContain('ok');
+    expect(relay.getStatus().active).toBe('partial-backup');
+    // 半开成功后的连续探测不再等待冷却，快速确认主链路稳定。
+    expect(await request(relay.port, 'video.test', port)).toContain('ok');
+    expect(relay.getStatus().active).toBe('partial-backup');
+    expect(await request(relay.port, 'video.test', port)).toContain('ok');
     expect(relay.getStatus()).toMatchObject({ active: 'primary', routes: [] });
-    expect(primary.targets).toHaveLength(2);
+    expect(primary.targets).toHaveLength(4);
     expect(backup.targets).toHaveLength(1);
+  });
+
+  it('回切前主代理再次失败会清零连续成功次数', async () => {
+    const { relay, web, primary, backup } = await setup('deny-video', 'allow', {
+      timing: { hostCooldownsMs: [0] },
+    });
+    const port = portOf(web);
+    expect(await request(relay.port, 'video.test', port)).toContain('ok');
+
+    primary.setMode('allow');
+    expect(await request(relay.port, 'video.test', port)).toContain('ok');
+    expect(relay.getStatus().active).toBe('partial-backup');
+
+    primary.setMode('deny-video');
+    expect(await request(relay.port, 'video.test', port)).toContain('ok');
+    expect(relay.getStatus().active).toBe('partial-backup');
+
+    primary.setMode('allow');
+    expect(await request(relay.port, 'video.test', port)).toContain('ok');
+    expect(await request(relay.port, 'video.test', port)).toContain('ok');
+    expect(relay.getStatus().active).toBe('partial-backup');
+    expect(await request(relay.port, 'video.test', port)).toContain('ok');
+    expect(relay.getStatus()).toMatchObject({ active: 'primary', routes: [] });
+    expect(primary.targets).toHaveLength(6);
+    expect(backup.targets).toHaveLength(2);
+  });
+
+  it('兼容的全局恢复路径每两秒探测，连续三次成功才回切', async () => {
+    vi.useFakeTimers();
+    let healthy = false;
+    const { relay, web } = await setup('deny-all', 'allow', {
+      checkPrimary: async () => healthy,
+      globalFailover: true,
+    });
+    for (const host of ['one.test', 'two.test', 'three.test']) {
+      expect(await request(relay.port, host, portOf(web))).toContain('ok');
+    }
+    await vi.advanceTimersByTimeAsync(1);
+    expect(relay.getStatus().active).toBe('backup');
+
+    healthy = true;
+    for (const successes of [1, 2]) {
+      await vi.advanceTimersByTimeAsync(2001);
+      expect(relay.getStatus()).toMatchObject({
+        active: 'backup',
+        primaryRecovery: { consecutiveSuccesses: successes },
+      });
+    }
+    await vi.advanceTimersByTimeAsync(2001);
+    expect(relay.getStatus()).toMatchObject({ active: 'primary', primaryRecovery: undefined, routes: [] });
   });
 
   it('默认重复失败也不会自动学习固定备用规则', async () => {

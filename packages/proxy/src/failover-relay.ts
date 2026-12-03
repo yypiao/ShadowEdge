@@ -34,8 +34,8 @@ const DEFAULT_TIMING: FailoverRelayTiming = {
   hostCooldownsMs: [2_000],
   evidenceMinIntervalMs: 60_000,
   evidenceRequired: 3,
-  recoverySuccessThreshold: 1,
-  recoveryDelaysMs: [5_000, 15_000, 30_000, 60_000],
+  recoverySuccessThreshold: 3,
+  recoveryDelaysMs: [2_000],
 };
 
 export interface FailoverRelayOptions {

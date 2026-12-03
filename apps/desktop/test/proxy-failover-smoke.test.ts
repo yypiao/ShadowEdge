@@ -397,7 +397,7 @@ describe.skipIf(!SMOKE)('真实 Chromium 主备代理自动故障分流', () => 
       await page.goto(`http://video.tiktok.com:${portOf(web)}/`, { waitUntil: 'domcontentloaded', timeout: 15000 });
       expect(await page.locator('#result').textContent()).toContain('video.tiktok.com');
       expect(kernel.getProxyStatus(profile.id)?.routes).toEqual([
-        expect.objectContaining({ kind: 'fixed-resource', host: 'video.tiktok.com', pinnedForSession: true }),
+        expect.objectContaining({ kind: 'fixed-resource', host: 'tiktok.com', pinnedForSession: true }),
       ]);
       kernel.restorePrimaryProxy(profile.id);
       expect(kernel.getProxyStatus(profile.id)?.routes).toHaveLength(1);
@@ -416,7 +416,7 @@ describe.skipIf(!SMOKE)('真实 Chromium 主备代理自动故障分流', () => 
     const profile: BrowserProfile = { ...makeProfile(dir, 'global-recovery', 'third-backup'), proxyId: 'third-primary' };
     const now = new Date().toISOString();
     resourceRoutes.set(profile.id, [{
-      profileId: profile.id, host: 'fixed.tiktok.com', port: portOf(web), scheme: 'http',
+      profileId: profile.id, host: 'fixed.example.com', port: portOf(web), scheme: 'http',
       mode: 'backup-only', source: 'manual', evidenceCount: 0, createdAt: now, updatedAt: now,
     }]);
     await kernel.launch(profile, { profileId: profile.id });
@@ -434,7 +434,7 @@ describe.skipIf(!SMOKE)('真实 Chromium 主备代理自动故障分流', () => 
     }
     expect(kernel.getProxyStatus(profile.id)?.routes).toEqual(expect.arrayContaining([
       expect.objectContaining({ kind: 'temporary-profile', scope: 'profile', pinnedForSession: false }),
-      expect.objectContaining({ kind: 'fixed-resource', host: 'fixed.tiktok.com' }),
+      expect.objectContaining({ kind: 'fixed-resource', host: 'example.com' }),
     ]));
     expect(kernel.getProxyStatus(profile.id)?.routes.some((route) => route.kind === 'temporary-host')).toBe(false);
 
@@ -444,7 +444,7 @@ describe.skipIf(!SMOKE)('真实 Chromium 主备代理自动故障分流', () => 
     await expect.poll(() => kernel.getProxyStatus(profile.id)?.active, { timeout: 30000, interval: 500 }).toBe('partial-backup');
     await expect.poll(() => page.title()).not.toContain('⚠');
     expect(kernel.getProxyStatus(profile.id)?.routes).toEqual([
-      expect.objectContaining({ kind: 'fixed-resource', host: 'fixed.tiktok.com' }),
+      expect.objectContaining({ kind: 'fixed-resource', host: 'example.com' }),
     ]);
     expect(kernel.getProxyStatus(profile.id)?.primaryRecovery).toBeUndefined();
 

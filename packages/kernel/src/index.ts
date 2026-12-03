@@ -194,6 +194,8 @@ export class BrowserKernel {
             backup: { proxy: backupProxy, upstream: backupFirstHop, fallbackUpstream: backupFallbackUpstream },
             enabled: profile.proxyFailover?.enabled ?? true,
             resourceRoutes: this.resolveProxyResourceRoutes?.(profile.id) ?? [],
+            // 只有具备完整链路实时检查时才允许把多主机失败合并为全局备用。
+            globalFailover: this.resolveProxyExit !== undefined,
             checkPrimary: this.resolveProxyExit ? async () => {
               const health = await this.resolveProxyExit!(profile.proxyId!, true, profile.proxyUpstreamId);
               return health?.reachable === true;

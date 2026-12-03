@@ -12,6 +12,44 @@ const STREAM_ERRORS = new Set([
   'net::ERR_TUNNEL_CONNECTION_FAILED',
 ]);
 
+interface RequestWillBeSentEvent {
+  requestId: string;
+  frameId?: string;
+  loaderId?: string;
+  type?: string;
+  request: {
+    url: string;
+    method?: string;
+    hasPostData?: boolean;
+    postData?: string;
+  };
+}
+
+interface NavigationRecord {
+  frameId: string;
+  url: string;
+  documentKey: string;
+  canRetry: boolean;
+}
+
+interface RequestRecord {
+  target: ProxyTunnelTarget;
+  generation?: number;
+  responseReceived: boolean;
+  navigation?: NavigationRecord;
+}
+
+export interface NavigationRetryRequest {
+  requestId: string;
+  frameId: string;
+  url: string;
+}
+
+interface NetworkFailureHandlerOptions {
+  mainFrameId?: string;
+  retryNavigation?: (request: NavigationRetryRequest) => Promise<void>;
+}
+
 /** 只接受 Chromium 明确的网络层失败；业务状态码和取消请求不参与选路。 */
 export function isPrimaryStreamFailure(errorText: string, canceled?: boolean): boolean {
   return canceled !== true && STREAM_ERRORS.has(errorText);
@@ -31,31 +69,102 @@ export function tunnelTargetForUrl(rawUrl: string): ProxyTunnelTarget | undefine
   }
 }
 
+function rememberNavigation(set: Set<string>, key: string): void {
+  if (set.has(key)) return;
+  set.add(key);
+  if (set.size > 1024) {
+    const oldest = set.keys().next().value as string | undefined;
+    if (oldest) set.delete(oldest);
+  }
+}
+
+function documentKey(frameId: string, url: string): string {
+  return `${frameId}\n${url}`;
+}
+
 export function createNetworkFailureHandler(
   report: (target: ProxyTunnelTarget, generation?: number) => void,
   getGeneration?: () => number,
+  options: NetworkFailureHandlerOptions = {},
 ): {
-  requestWillBeSent(event: { requestId: string; request: { url: string } }): void;
+  requestWillBeSent(event: RequestWillBeSentEvent): void;
+  responseReceived(event: { requestId: string }): void;
   loadingFailed(event: { requestId: string; errorText: string; canceled?: boolean }): void;
   loadingFinished(event: { requestId: string }): void;
 } {
-  const requests = new Map<string, { target: ProxyTunnelTarget; generation?: number }>();
+  const requests = new Map<string, RequestRecord>();
+  const unsafeNavigations = new Set<string>();
+  const retriedNavigations = new Set<string>();
+  const retriedDocuments = new Set<string>();
+
   return {
     requestWillBeSent: (event) => {
       const target = tunnelTargetForUrl(event.request.url);
-      if (target) requests.set(event.requestId, { target, generation: getGeneration?.() });
-      else requests.delete(event.requestId);
+      const navigationKey = event.loaderId ?? event.requestId;
+      const isMainDocument = event.type === 'Document' && event.frameId !== undefined &&
+        event.frameId === options.mainFrameId;
+      const key = isMainDocument && event.frameId ? documentKey(event.frameId, event.request.url) : undefined;
+      const alreadyRetriedDocument = key !== undefined && retriedDocuments.has(key);
+
+      if (alreadyRetriedDocument) {
+        // Chromium 的错误页与内部重试会产生新的 loaderId。按主框架 + URL 阻断，
+        // 并把标记沿重定向链传播，避免每条新导航再次触发 Page.navigate。
+        rememberNavigation(retriedNavigations, navigationKey);
+      }
+
+      const hasBody = event.request.hasPostData === true || event.request.postData !== undefined;
+      if (isMainDocument && (event.request.method !== 'GET' || hasBody)) {
+        // 重定向可复用 loaderId；POST 即使 303 成 GET，也仍属于不可重放的导航链。
+        rememberNavigation(unsafeNavigations, navigationKey);
+      }
+
+      if (target) {
+        const canRetry = isMainDocument && event.request.method === 'GET' && !hasBody &&
+          !alreadyRetriedDocument && !unsafeNavigations.has(navigationKey) &&
+          !retriedNavigations.has(navigationKey);
+        requests.set(event.requestId, {
+          target,
+          generation: getGeneration?.(),
+          responseReceived: false,
+          navigation: isMainDocument && event.frameId && key
+            ? { frameId: event.frameId, url: event.request.url, documentKey: key, canRetry }
+            : undefined,
+        });
+      } else {
+        requests.delete(event.requestId);
+      }
       if (requests.size > 4096) {
         const oldest = requests.keys().next().value as string | undefined;
         if (oldest) requests.delete(oldest);
       }
     },
+    responseReceived: (event) => {
+      const request = requests.get(event.requestId);
+      if (!request) return;
+      request.responseReceived = true;
+      // 收到响应后本次导航绝不重试；后续用户导航可重新获得一次自动恢复机会。
+      if (request.navigation) retriedDocuments.delete(request.navigation.documentKey);
+    },
     loadingFailed: (event) => {
       const request = requests.get(event.requestId);
       requests.delete(event.requestId);
-      if (request && isPrimaryStreamFailure(event.errorText, event.canceled)) {
-        if (request.generation === undefined) report(request.target);
-        else report(request.target, request.generation);
+      if (!request || !isPrimaryStreamFailure(event.errorText, event.canceled)) return;
+
+      if (request.generation === undefined) report(request.target);
+      else report(request.target, request.generation);
+
+      const navigation = request.navigation;
+      if (!navigation?.canRetry || request.responseReceived || !options.retryNavigation) return;
+      navigation.canRetry = false;
+      rememberNavigation(retriedDocuments, navigation.documentKey);
+      try {
+        void options.retryNavigation({
+          requestId: event.requestId,
+          frameId: navigation.frameId,
+          url: navigation.url,
+        }).catch(() => undefined);
+      } catch {
+        // 调用失败时保留页面级标记，宁可不自动恢复，也不能形成重试循环。
       }
     },
     loadingFinished: (event) => { requests.delete(event.requestId); },
@@ -64,7 +173,7 @@ export function createNetworkFailureHandler(
 
 /**
  * CDP 能看到 TLS 内部请求的最终网络错误，中继只负责按主机切换后续连接。
- * 不在中继解析或解密 HTTPS，也不重放可能已到达服务端的请求体。
+ * 仅顶层、无正文且尚未收到响应的 GET 导航自动重试一次；其它请求绝不重放。
  */
 export async function installNetworkFailureFailover(
   context: BrowserContext,
@@ -83,8 +192,21 @@ export async function installNetworkFailureFailover(
           await session.detach().catch(() => undefined);
           return undefined;
         }
-        const handler = createNetworkFailureHandler(report, getGeneration);
+        let mainFrameId: string | undefined;
+        try {
+          const tree = await session.send('Page.getFrameTree');
+          mainFrameId = tree.frameTree.frame.id;
+        } catch {
+          // 老内核缺少框架查询时保留错误上报，只关闭自动导航重试。
+        }
+        const handler = createNetworkFailureHandler(report, getGeneration, {
+          mainFrameId,
+          retryNavigation: mainFrameId ? async ({ url }) => {
+            await session.send('Page.navigate', { url });
+          } : undefined,
+        });
         session.on('Network.requestWillBeSent', handler.requestWillBeSent);
+        session.on('Network.responseReceived', handler.responseReceived);
         session.on('Network.loadingFailed', handler.loadingFailed);
         session.on('Network.loadingFinished', handler.loadingFinished);
         await session.send('Network.enable');

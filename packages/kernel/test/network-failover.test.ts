@@ -74,3 +74,129 @@ describe('Chromium 网络错误主备分流', () => {
     expect(report).toHaveBeenCalledExactlyOnceWith({ host: 'upload-cdn.test', port: 443, scheme: 'https' });
   });
 });
+
+describe('顶层导航安全重试', () => {
+  const url = 'https://www.baidu.com/search?q=network#result';
+  const mainDocument = (requestId: string, loaderId = `${requestId}-loader`) => ({
+    requestId,
+    frameId: 'main-frame',
+    loaderId,
+    type: 'Document',
+    request: { url, method: 'GET' },
+  });
+
+  it('顶层无正文 GET 失败后只重试一次，收到响应后的新导航可再次恢复', () => {
+    const report = vi.fn();
+    const retryNavigation = vi.fn().mockResolvedValue(undefined);
+    const handler = createNetworkFailureHandler(report, undefined, { mainFrameId: 'main-frame', retryNavigation });
+
+    handler.requestWillBeSent(mainDocument('first'));
+    handler.loadingFailed({ requestId: 'first', errorText: 'net::ERR_TIMED_OUT' });
+    expect(retryNavigation).toHaveBeenCalledExactlyOnceWith({
+      requestId: 'first', frameId: 'main-frame', url,
+    });
+
+    handler.requestWillBeSent(mainDocument('automatic-retry'));
+    handler.loadingFailed({ requestId: 'automatic-retry', errorText: 'net::ERR_CONNECTION_RESET' });
+    expect(retryNavigation).toHaveBeenCalledTimes(1);
+    expect(report).toHaveBeenCalledTimes(2);
+
+    handler.requestWillBeSent(mainDocument('manual-before-response'));
+    handler.loadingFailed({ requestId: 'manual-before-response', errorText: 'net::ERR_CONNECTION_CLOSED' });
+    expect(retryNavigation).toHaveBeenCalledTimes(1);
+
+    handler.requestWillBeSent(mainDocument('successful-navigation'));
+    handler.responseReceived({ requestId: 'successful-navigation' });
+    handler.loadingFinished({ requestId: 'successful-navigation' });
+    handler.requestWillBeSent(mainDocument('manual-after-response'));
+    handler.loadingFailed({ requestId: 'manual-after-response', errorText: 'net::ERR_CONNECTION_CLOSED' });
+    expect(retryNavigation).toHaveBeenCalledTimes(2);
+  });
+
+  it('收到响应后不再重试，但仍上报网络错误供后续连接切路', () => {
+    const report = vi.fn();
+    const retryNavigation = vi.fn().mockResolvedValue(undefined);
+    const handler = createNetworkFailureHandler(report, undefined, { mainFrameId: 'main-frame', retryNavigation });
+    handler.requestWillBeSent(mainDocument('document'));
+    handler.responseReceived({ requestId: 'document' });
+    handler.loadingFailed({ requestId: 'document', errorText: 'net::ERR_CONNECTION_CLOSED' });
+    expect(report).toHaveBeenCalledOnce();
+    expect(retryNavigation).not.toHaveBeenCalled();
+  });
+
+  it('子资源、iframe、POST、带正文 GET、取消和已完成请求均不重试', () => {
+    const report = vi.fn();
+    const retryNavigation = vi.fn().mockResolvedValue(undefined);
+    const handler = createNetworkFailureHandler(report, undefined, { mainFrameId: 'main-frame', retryNavigation });
+    const cases = [
+      { ...mainDocument('image'), type: 'Image' },
+      { ...mainDocument('iframe'), frameId: 'child-frame' },
+      { ...mainDocument('post'), request: { url, method: 'POST' } },
+      { ...mainDocument('get-body-flag'), request: { url, method: 'GET', hasPostData: true } },
+      { ...mainDocument('get-body'), request: { url, method: 'GET', postData: '' } },
+      { ...mainDocument('other-frame'), frameId: undefined },
+    ];
+    for (const event of cases) {
+      handler.requestWillBeSent(event);
+      handler.loadingFailed({ requestId: event.requestId, errorText: 'net::ERR_CONNECTION_RESET' });
+    }
+    handler.requestWillBeSent(mainDocument('canceled'));
+    handler.loadingFailed({ requestId: 'canceled', errorText: 'net::ERR_TIMED_OUT', canceled: true });
+    handler.requestWillBeSent(mainDocument('finished'));
+    handler.loadingFinished({ requestId: 'finished' });
+    handler.loadingFailed({ requestId: 'finished', errorText: 'net::ERR_TIMED_OUT' });
+    expect(retryNavigation).not.toHaveBeenCalled();
+  });
+
+  it('Chromium 原生重试与错误页产生的新 loaderId 均不会形成循环', () => {
+    const retryNavigation = vi.fn().mockResolvedValue(undefined);
+    const handler = createNetworkFailureHandler(vi.fn(), undefined, { mainFrameId: 'main-frame', retryNavigation });
+    handler.requestWillBeSent(mainDocument('original-race'));
+    handler.loadingFailed({ requestId: 'original-race', errorText: 'net::ERR_EMPTY_RESPONSE' });
+
+    for (const id of ['native-retry', 'application-retry', 'error-page-retry']) {
+      handler.requestWillBeSent(mainDocument(id));
+      handler.loadingFailed({ requestId: id, errorText: 'net::ERR_EMPTY_RESPONSE' });
+    }
+    expect(retryNavigation).toHaveBeenCalledOnce();
+  });
+
+  it('重试调用异常后到达的导航事件也不能再次触发重试', () => {
+    const retryNavigation = vi.fn().mockRejectedValue(new Error('CDP unavailable'));
+    const handler = createNetworkFailureHandler(vi.fn(), undefined, { mainFrameId: 'main-frame', retryNavigation });
+    handler.requestWillBeSent(mainDocument('failed-call'));
+    handler.loadingFailed({ requestId: 'failed-call', errorText: 'net::ERR_EMPTY_RESPONSE' });
+    handler.requestWillBeSent(mainDocument('late-retry-event'));
+    handler.loadingFailed({ requestId: 'late-retry-event', errorText: 'net::ERR_EMPTY_RESPONSE' });
+    expect(retryNavigation).toHaveBeenCalledOnce();
+  });
+
+  it('POST 重定向成 GET 后仍按原导航链禁止重试', () => {
+    const retryNavigation = vi.fn().mockResolvedValue(undefined);
+    const handler = createNetworkFailureHandler(vi.fn(), undefined, { mainFrameId: 'main-frame', retryNavigation });
+    handler.requestWillBeSent({
+      ...mainDocument('redirected-post', 'shared-loader'),
+      request: { url: 'https://shop.test/pay', method: 'POST', hasPostData: true },
+    });
+    handler.requestWillBeSent({
+      ...mainDocument('redirected-post', 'shared-loader'),
+      request: { url: 'https://shop.test/result', method: 'GET' },
+    });
+    handler.loadingFailed({ requestId: 'redirected-post', errorText: 'net::ERR_CONNECTION_CLOSED' });
+    expect(retryNavigation).not.toHaveBeenCalled();
+  });
+
+  it('自动重试发生重定向后仍属于同一重试链，不会循环', () => {
+    const retryNavigation = vi.fn().mockResolvedValue(undefined);
+    const handler = createNetworkFailureHandler(vi.fn(), undefined, { mainFrameId: 'main-frame', retryNavigation });
+    handler.requestWillBeSent(mainDocument('original'));
+    handler.loadingFailed({ requestId: 'original', errorText: 'net::ERR_EMPTY_RESPONSE' });
+    handler.requestWillBeSent(mainDocument('retry', 'retry-loader'));
+    handler.requestWillBeSent({
+      ...mainDocument('retry', 'retry-loader'),
+      request: { url: 'https://baidu.com/final', method: 'GET' },
+    });
+    handler.loadingFailed({ requestId: 'retry', errorText: 'net::ERR_CONNECTION_RESET' });
+    expect(retryNavigation).toHaveBeenCalledOnce();
+  });
+});
