@@ -47,6 +47,11 @@ export interface ProfileStateSyncPutResult {
   created: boolean;
 }
 
+export interface ProfileStateSyncUploadResult extends ProfileStateSyncPutResult {
+  /** 仅返回非敏感描述符；密文和解密后的状态留在主进程。 */
+  descriptor: ProfileStateSyncDescriptor;
+}
+
 export interface ProfileStateSyncListResult {
   objects: ProfileStateSyncObject[];
   /** 键集分页游标；不包含正文、URL 或任何秘密。 */
