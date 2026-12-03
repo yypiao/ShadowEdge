@@ -2,6 +2,7 @@ import type {
   BrowserStorageState,
   IsoDateTime,
   ProfileStateSummary,
+  ProfileStateVersion,
   ProfileStateVersionReason,
   Uuid,
 } from './types.js';
@@ -56,4 +57,11 @@ export interface ProfileStateSyncListResult {
   objects: ProfileStateSyncObject[];
   /** 键集分页游标；不包含正文、URL 或任何秘密。 */
   nextCursor?: string;
+}
+
+export interface ProfileStateCloudRestoreResult {
+  restored: boolean;
+  descriptor: ProfileStateSyncDescriptor;
+  /** 与本地恢复一致，覆盖前先保留当前状态。 */
+  safetyVersion?: ProfileStateVersion;
 }

@@ -111,14 +111,19 @@ export class StorageStateRepository {
 
   restore(profileId: Uuid, versionId: Uuid): ProfileStateRestoreResult {
     const selected = this.revealVersion(profileId, versionId);
+    const { safetyVersion } = this.restoreState(profileId, selected.state);
+    return { restored: true, version: selected.version, safetyVersion };
+  }
+
+  restoreState(profileId: Uuid, state: BrowserStorageState): { safetyVersion?: ProfileStateVersion } {
     const current = this.reveal(profileId);
     return this.handle.transaction(() => {
       // 先保存当前状态，再覆盖当前快照；任一步失败都不会丢失可追回版本。
       const safetyVersion = current
         ? this.saveVersion(profileId, current, 'before-restore')
         : undefined;
-      this.save(profileId, selected.state);
-      return { restored: true, version: selected.version, safetyVersion };
+      this.save(profileId, state);
+      return { safetyVersion };
     });
   }
 

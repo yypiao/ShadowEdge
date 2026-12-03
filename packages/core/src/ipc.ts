@@ -72,6 +72,11 @@ import type {
 } from './personal-sync.js';
 import type { ErrorPayload } from './errors.js';
 import type { Result } from './result.js';
+import type {
+  ProfileStateCloudRestoreResult,
+  ProfileStateSyncDescriptor,
+  ProfileStateSyncUploadResult,
+} from './profile-state-sync.js';
 
 /**
  * 渲染进程 ↔ 主进程 的唯一 IPC 契约。
@@ -157,6 +162,14 @@ export interface IpcApi {
     versionId: Uuid;
     confirmed: boolean;
   }) => ProfileStateRestoreResult;
+  'profileState:listCloud': (profileId: Uuid) => ProfileStateSyncDescriptor[];
+  'profileState:upload': (profileId: Uuid) => ProfileStateSyncUploadResult;
+  'profileState:restoreCloud': (input: {
+    profileId: Uuid;
+    deviceId: Uuid;
+    stateGeneration: number;
+    confirmed: boolean;
+  }) => ProfileStateCloudRestoreResult;
   'workspace:exportBackup': (input: {
     passphrase: string;
     /** 默认不包含 Cookie、站点数据、标签页与历史记录。 */
@@ -306,6 +319,9 @@ export const IPC_CHANNELS: IpcChannel[] = [
   'profileState:listVersions',
   'profileState:checkpoint',
   'profileState:restore',
+  'profileState:listCloud',
+  'profileState:upload',
+  'profileState:restoreCloud',
   'workspace:exportBackup',
   'workspace:previewBackup',
   'workspace:restoreBackup',

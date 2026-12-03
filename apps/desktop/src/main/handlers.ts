@@ -76,6 +76,7 @@ import { RpaScheduler } from './services/rpa-scheduler.js';
 import { ProxyRecoveryMonitor } from './services/proxy-recovery.js';
 import type { AuthClient } from './services/auth-client.js';
 import type { PersonalSyncService as DesktopPersonalSyncService } from './services/personal-sync.js';
+import type { ProfileStateSyncService } from './services/profile-state-sync.js';
 import type { ConfigurationTransfer } from './services/configuration-transfer.js';
 import type { ShadowEdgeDb } from './services/db.js';
 import {
@@ -123,6 +124,7 @@ export interface HandlerDeps {
   onProxyRecovery?: (monitor: ProxyRecoveryMonitor) => void;
   authClient?: AuthClient;
   personalSync?: DesktopPersonalSyncService;
+  profileStateSync?: ProfileStateSyncService;
   /** 全工作区备份复用配置迁移；生产与备份测试显式注入。 */
   configurationTransfer?: ConfigurationTransfer;
   db?: ShadowEdgeDb;
@@ -544,7 +546,10 @@ export function createHandlers(deps: HandlerDeps): Handlers {
     },
     'auth:forgotPassword': async (input) => deps.authClient?.forgotPassword(input) ?? identityServiceUnavailable(),
     'auth:resetPassword': async (input) => deps.authClient?.resetPassword(input) ?? identityServiceUnavailable(),
-    'auth:getSession': async () => deps.authClient?.getSession() ?? identityServiceUnavailable(),
+    'auth:getSession': async () => {
+      const client = deps.authClient ?? identityServiceUnavailable();
+      return client.getSession();
+    },
     'auth:getServerConfig': async () => deps.authClient?.getServerConfig() ?? identityServiceUnavailable(),
     'auth:setServerConfig': async (input) => {
       const client = deps.authClient ?? identityServiceUnavailable();
@@ -1245,6 +1250,49 @@ export function createHandlers(deps: HandlerDeps): Handlers {
         safetyVersionId: result.safetyVersion?.id,
       });
       return result;
+    },
+
+    'profileState:listCloud': async (profileId) => {
+      requireProfile(profileId);
+      const service = deps.profileStateSync ?? identityServiceUnavailable();
+      return (await service.list(profileId)).map((object) => object.descriptor);
+    },
+
+    'profileState:upload': async (profileId) => {
+      requireProfile(profileId);
+      if (launchRequests.has(profileId) || kernel.isActive(profileId)) {
+        throw new ShadowEdgeError('E_PROFILE_BUSY', '请先停止环境，再上传完整登录态检查点');
+      }
+      const service = deps.profileStateSync ?? identityServiceUnavailable();
+      const result = await service.uploadCurrent(profileId);
+      deps.audit.record('profileState:upload', 'profile', profileId, {
+        stateGeneration: result.descriptor.stateGeneration,
+        created: result.created,
+      });
+      return result;
+    },
+
+    'profileState:restoreCloud': async ({ profileId, deviceId, stateGeneration, confirmed }) => {
+      requireProfile(profileId);
+      if (!confirmed) throw new ShadowEdgeError('E_INVALID_INPUT', '请确认恢复此云端登录态版本');
+      if (launchRequests.has(profileId) || kernel.isActive(profileId)) {
+        throw new ShadowEdgeError('E_PROFILE_BUSY', '请先停止环境，再恢复云端登录态版本');
+      }
+      if (existsSync(managedProfilePath(profilesDir, profileId))) {
+        throw new ShadowEdgeError(
+          'E_STORAGE_STATE_FAILED',
+          '检测到尚未收口的浏览器目录，请先启动并正常停止环境，再恢复云端版本',
+        );
+      }
+      const service = deps.profileStateSync ?? identityServiceUnavailable();
+      const downloaded = await service.download(profileId, deviceId, stateGeneration);
+      const result = deps.storageStateRepo.restoreState(profileId, downloaded.state);
+      deps.audit.record('profileState:restoreCloud', 'profile', profileId, {
+        deviceId,
+        stateGeneration,
+        safetyVersionId: result.safetyVersion?.id,
+      });
+      return { restored: true, descriptor: downloaded.descriptor, ...result };
     },
 
     'workspace:exportBackup': async ({ passphrase, includeLoginState }) => {

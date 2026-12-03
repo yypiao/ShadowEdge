@@ -39,6 +39,7 @@ import { AuthClient } from './services/auth-client.js';
 import { WorkspaceKeys } from './services/workspace-keys.js';
 import { ConfigurationTransfer } from './services/configuration-transfer.js';
 import { PersonalSyncService } from './services/personal-sync.js';
+import { ProfileStateSyncService } from './services/profile-state-sync.js';
 
 const logger = createConsoleLogger({ component: 'main' });
 
@@ -226,11 +227,17 @@ function registerIpc(): void {
     onChanged: () => sendRendererEvent(mainWindow, 'configurationBinding:changed', personalSync.getBindingView()),
   });
 
+  const storageStateRepo = new StorageStateRepository(handle, keyring);
+  const profileStateSync = new ProfileStateSyncService({
+    auth: authClient, keys: workspaceKeys, states: storageStateRepo, db: handle,
+  });
+
   const deps: HandlerDeps = {
     logger: logger.child({ component: 'handlers' }),
     mihomoRoutes,
     authClient,
     personalSync,
+    profileStateSync,
     configurationTransfer,
     db: handle,
     emit: (event, payload) => sendRendererEvent(mainWindow, event, payload),
@@ -239,7 +246,7 @@ function registerIpc(): void {
     proxyRepo,
     accountRepo,
     rpaRepo,
-    storageStateRepo: new StorageStateRepository(handle, keyring),
+    storageStateRepo,
     audit: new AuditLog(handle),
     sessions,
     kernelRuntime,

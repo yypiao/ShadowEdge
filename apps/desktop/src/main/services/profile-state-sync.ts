@@ -1,7 +1,6 @@
 import type {
   AuthSessionInfo,
   BrowserStorageState,
-  ProfileStateSyncDescriptor,
   ProfileStateSyncListResult,
   ProfileStateSyncObject,
   ProfileStateSyncPayload,

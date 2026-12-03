@@ -34,6 +34,8 @@ const ACTION_LABELS: Record<string, string> = {
   'workspace:restoreBackup': '恢复工作区备份',
   'profileState:checkpoint': '保存登录态版本',
   'profileState:restore': '恢复登录态版本',
+  'profileState:upload': '上传云端登录态',
+  'profileState:restoreCloud': '恢复云端登录态',
   'profile:switch-site': '切换平台站点',
   'profile:restorePrimaryProxy': '切回主代理',
   'profile:upsertProxyResourceRoute': '保存固定资源路由',

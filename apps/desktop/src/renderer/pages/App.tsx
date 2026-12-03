@@ -113,7 +113,7 @@ export function App() {
       <main className="app-main">
         <header className="app-topbar">
           <div className="breadcrumb"><span>{currentSection?.label}</span><Icon name="chevron" /><strong>{currentTab?.label}</strong></div>
-          <div className="local-badge"><Icon name="shield" size={13} />数据仅存储在本机</div>
+          <div className="local-badge"><Icon name="shield" size={13} />本地加密 · 云端同步可选</div>
         </header>
         <div className="app-content">
           {initialLoad.status === 'loading' && (
