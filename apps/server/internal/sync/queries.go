@@ -20,11 +20,9 @@ type bindingRow struct {
 }
 
 type stateRow struct {
-	latestChangeSeq                     int64
-	activeSnapshotID                    sql.NullString
-	recoveryWrappedKey, recoveryKeyHint sql.NullString
-	keyMode                             string
-	managedWorkspaceKey                 sql.NullString
+	latestChangeSeq     int64
+	activeSnapshotID    sql.NullString
+	managedWorkspaceKey sql.NullString
 }
 
 type snapshotRow struct {

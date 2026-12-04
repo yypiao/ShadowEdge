@@ -127,9 +127,6 @@ type ProfileStateSyncListResult struct {
 
 type DeviceState struct {
 	KeyStatus           string  `json:"keyStatus"`
-	KeyMode             string  `json:"keyMode"`
 	LatestChangeSeq     int64   `json:"latestChangeSeq"`
 	WrappedWorkspaceKey *string `json:"wrappedWorkspaceKey,omitempty"`
-	RecoveryWrappedKey  *string `json:"recoveryWrappedKey,omitempty"`
-	RecoveryKeyHint     *string `json:"recoveryKeyHint,omitempty"`
 }

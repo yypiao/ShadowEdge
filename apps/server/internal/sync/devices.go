@@ -10,10 +10,7 @@ import (
 )
 
 type DeviceInput struct {
-	PublicKey           string
-	WrappedWorkspaceKey string
-	RecoveryWrappedKey  string
-	RecoveryKeyHint     string
+	PublicKey string
 }
 
 func (s *Service) DeviceState(ctx context.Context, auth api.AuthContext) (api.DeviceState, error) {
@@ -28,19 +25,12 @@ func (s *Service) DeviceState(ctx context.Context, auth api.AuthContext) (api.De
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return api.DeviceState{}, err
 	}
-	keyMode := state.keyMode
-	if keyMode == "" {
-		keyMode = "account"
-	}
 	keyStatus := "not-initialized"
 	if wrapped.Valid && wrapped.String != "" {
 		keyStatus = "ready"
-	} else if keyMode == "recovery" && state.recoveryWrappedKey.Valid && state.recoveryWrappedKey.String != "" {
-		keyStatus = "recovery-required"
 	}
-	return api.DeviceState{KeyStatus: keyStatus, KeyMode: keyMode, LatestChangeSeq: state.latestChangeSeq,
-		WrappedWorkspaceKey: nullableString(wrapped), RecoveryWrappedKey: nullableString(state.recoveryWrappedKey),
-		RecoveryKeyHint: nullableString(state.recoveryKeyHint)}, nil
+	return api.DeviceState{KeyStatus: keyStatus, LatestChangeSeq: state.latestChangeSeq,
+		WrappedWorkspaceKey: nullableString(wrapped)}, nil
 }
 
 func nullableString(value sql.NullString) *string {
@@ -56,14 +46,14 @@ type queryRower interface {
 }
 
 func (s *Service) state(ctx context.Context, db queryRower, workspaceID string, forUpdate bool) (stateRow, error) {
-	query := `SELECT latest_change_seq,active_snapshot_id,recovery_wrapped_key,recovery_key_hint,key_mode,managed_workspace_key
+	query := `SELECT latest_change_seq,active_snapshot_id,managed_workspace_key
 		FROM sync_workspace_state WHERE workspace_id=?`
 	if forUpdate {
 		query += " FOR UPDATE"
 	}
 	var state stateRow
 	err := db.QueryRowContext(ctx, query, workspaceID).Scan(&state.latestChangeSeq, &state.activeSnapshotID,
-		&state.recoveryWrappedKey, &state.recoveryKeyHint, &state.keyMode, &state.managedWorkspaceKey)
+		&state.managedWorkspaceKey)
 	if errors.Is(err, sql.ErrNoRows) {
 		return stateRow{}, api.NewError("E_SYNC_NOT_FOUND", "个人同步工作区不存在")
 	}
@@ -81,77 +71,43 @@ func (s *Service) RegisterDevice(ctx context.Context, auth api.AuthContext, inpu
 		if err != nil {
 			return struct{}{}, err
 		}
-		keyMode := state.keyMode
-		if keyMode == "" {
-			keyMode = "account"
+		workspaceKey := ""
+		if state.managedWorkspaceKey.Valid {
+			workspaceKey, err = s.keyVault.Open(state.managedWorkspaceKey.String)
+		} else {
+			if state.latestChangeSeq > 0 {
+				return struct{}{}, api.NewError("E_SYNC_KEY_REQUIRED", "旧版测试工作区需要清空云端同步数据后重新上传")
+			}
+			workspaceKey, err = GenerateWorkspaceKey()
 		}
-		if keyMode == "account" {
-			// 老客户端首次同步会提交恢复材料；空工作区可继续旧模式，避免生成客户端无法解开的对象。
-			if input.WrappedWorkspaceKey != "" && input.RecoveryWrappedKey != "" {
-				if state.managedWorkspaceKey.Valid || state.latestChangeSeq > 0 {
-					return struct{}{}, api.NewError("E_SYNC_UNAVAILABLE", "请升级桌面客户端后再同步此账号工作区")
-				}
-				if _, err := tx.ExecContext(ctx, `UPDATE sync_workspace_state SET key_mode='recovery',recovery_wrapped_key=?,recovery_key_hint=?,updated_at=UTC_TIMESTAMP(3)
-					WHERE workspace_id=?`, input.RecoveryWrappedKey, optionalString(input.RecoveryKeyHint), auth.WorkspaceID); err != nil {
-					return struct{}{}, err
-				}
-				return struct{}{}, upsertSyncDevice(ctx, tx, auth, input.WrappedWorkspaceKey)
-			}
-			workspaceKey := ""
-			if state.managedWorkspaceKey.Valid {
-				workspaceKey, err = s.keyVault.Open(state.managedWorkspaceKey.String)
-			} else {
-				workspaceKey, err = GenerateWorkspaceKey()
-			}
+		if err != nil {
+			return struct{}{}, err
+		}
+		if !state.managedWorkspaceKey.Valid {
+			sealed, err := s.keyVault.Seal(workspaceKey)
 			if err != nil {
 				return struct{}{}, err
 			}
-			if !state.managedWorkspaceKey.Valid {
-				sealed, err := s.keyVault.Seal(workspaceKey)
-				if err != nil {
-					return struct{}{}, err
-				}
-				if _, err := tx.ExecContext(ctx,
-					"UPDATE sync_workspace_state SET managed_workspace_key=?,updated_at=UTC_TIMESTAMP(3) WHERE workspace_id=?",
-					sealed, auth.WorkspaceID); err != nil {
-					return struct{}{}, err
-				}
-			}
-			recipient, err := ParseDevicePublicKey(input.PublicKey)
-			if err != nil {
-				return struct{}{}, api.NewError("E_INVALID_INPUT", err.Error())
-			}
-			wrapped, err := WrapWorkspaceKeyForDevice(workspaceKey, recipient)
-			if err != nil {
-				return struct{}{}, err
-			}
-			return struct{}{}, upsertSyncDevice(ctx, tx, auth, wrapped)
-		}
-		if !state.recoveryWrappedKey.Valid || state.recoveryWrappedKey.String == "" {
-			if input.WrappedWorkspaceKey == "" || input.RecoveryWrappedKey == "" {
-				return struct{}{}, api.NewError("E_SYNC_KEY_REQUIRED", "首次同步必须初始化工作区密钥和恢复密钥")
-			}
-			if _, err := tx.ExecContext(ctx, `UPDATE sync_workspace_state SET recovery_wrapped_key=?,recovery_key_hint=?,updated_at=UTC_TIMESTAMP(3)
-				WHERE workspace_id=?`, input.RecoveryWrappedKey, optionalString(input.RecoveryKeyHint), auth.WorkspaceID); err != nil {
+			if _, err := tx.ExecContext(ctx,
+				"UPDATE sync_workspace_state SET managed_workspace_key=?,updated_at=UTC_TIMESTAMP(3) WHERE workspace_id=?",
+				sealed, auth.WorkspaceID); err != nil {
 				return struct{}{}, err
 			}
 		}
-		if input.WrappedWorkspaceKey != "" {
-			return struct{}{}, upsertSyncDevice(ctx, tx, auth, input.WrappedWorkspaceKey)
+		recipient, err := ParseDevicePublicKey(input.PublicKey)
+		if err != nil {
+			return struct{}{}, api.NewError("E_INVALID_INPUT", err.Error())
 		}
-		return struct{}{}, nil
+		wrapped, err := WrapWorkspaceKeyForDevice(workspaceKey, recipient)
+		if err != nil {
+			return struct{}{}, err
+		}
+		return struct{}{}, upsertSyncDevice(ctx, tx, auth, wrapped)
 	})
 	if err != nil {
 		return api.DeviceState{}, err
 	}
 	return s.DeviceState(ctx, auth)
-}
-
-func optionalString(value string) any {
-	if value == "" {
-		return nil
-	}
-	return value
 }
 
 func upsertSyncDevice(ctx context.Context, tx *sql.Tx, auth api.AuthContext, wrapped string) error {

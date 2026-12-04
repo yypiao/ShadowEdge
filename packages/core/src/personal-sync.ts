@@ -20,7 +20,7 @@ export interface SyncCipherEnvelope {
   schemaVersion: number;
 }
 
-/** 正文始终以信封密文存储；账号模式的密钥由服务端托管，recovery 模式才由用户独立持有。 */
+/** 正文始终以信封密文存储；工作区密钥由服务端托管并按设备公钥分发。 */
 export interface SyncObject {
   workspaceId: Uuid;
   resourceType: SyncResourceType;
@@ -36,18 +36,15 @@ export interface SyncObjectInput extends SyncObject {
   baseChangeSeq: number;
 }
 
-export type SyncKeyStatus = 'ready' | 'recovery-required' | 'not-initialized';
+export type SyncKeyStatus = 'ready' | 'not-initialized';
 export type SyncConnectionStatus = 'local-only' | 'offline' | 'ready' | 'conflict' | 'error';
-export type SyncKeyMode = 'account' | 'recovery';
+export type SyncErrorKind = 'network' | 'action';
 
-/** 账号模式由服务端保管工作区密钥；recovery 仅兼容旧版端到端加密工作区。 */
+/** 服务器完成账号认证后，把工作区密钥包裹给当前设备。 */
 export interface SyncDeviceState {
   keyStatus: SyncKeyStatus;
-  keyMode: SyncKeyMode;
   latestChangeSeq: number;
   wrappedWorkspaceKey?: string;
-  recoveryWrappedKey?: string;
-  recoveryKeyHint?: string;
 }
 
 export interface PersonalSyncStatus {
@@ -56,62 +53,26 @@ export interface PersonalSyncStatus {
   binding?: ConfigurationBinding;
   bindingView?: LocalConfigurationBindingView;
   keyStatus: SyncKeyStatus;
-  keyMode?: SyncKeyMode;
   latestChangeSeq: number;
   pendingResources: number;
+  /** 旧版人工冲突数量；云端优先策略下成功同步后为 0。 */
   conflictCount: number;
-  recoveryKeyAvailable: boolean;
   lastSyncedAt?: IsoDateTime;
   lastError?: string;
+  lastErrorKind?: SyncErrorKind;
 }
 
 export interface SyncNowResult {
   connection: SyncConnectionStatus;
   pushed: number;
   pulled: number;
+  /** 保留用于兼容既有 IPC 结果；当前策略不再新增人工冲突。 */
   conflicts: number;
   latestChangeSeq: number;
   syncedAt: IsoDateTime;
 }
 
-export type SyncConflictChoice = 'local' | 'remote';
-
-export interface SyncConflictVersion {
-  deleted: boolean;
-  /** 密钥不可用时仍可处理本地版本，但不能查看或应用云端正文。 */
-  readable: boolean;
-  name: string;
-  detail?: string;
-  updatedAt?: IsoDateTime;
-}
-
-export interface SyncConflictItem {
-  resourceType: SyncResourceType;
-  resourceId: Uuid;
-  detectedAt: IsoDateTime;
-  local: SyncConflictVersion;
-  remote: SyncConflictVersion;
-}
-
-export interface SyncResolveConflictInput {
-  resourceType: SyncResourceType;
-  resourceId: Uuid;
-  choice: SyncConflictChoice;
-}
-
-export interface SyncResolveConflictResult {
-  remainingConflicts: number;
-  pendingResources: number;
-}
-
-export interface SyncRecoveryKeyResult {
-  recoveryKey: string;
-  /** 恢复密钥只用于包裹 WorkspaceKey，不是登录密码。 */
-  warning: string;
-}
-
 export interface SyncRestoreInput {
-  recoveryKey?: string;
   /** 本地与云端均有不同配置时必须显式确认；云端为空时服务端也拒绝调用。 */
   replaceLocal: boolean;
 }

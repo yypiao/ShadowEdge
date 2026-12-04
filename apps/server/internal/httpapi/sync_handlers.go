@@ -145,22 +145,16 @@ func (s *Server) registerDevice(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var input struct {
-		PublicKey           string `json:"publicKey"`
-		WrappedWorkspaceKey string `json:"wrappedWorkspaceKey"`
-		RecoveryWrappedKey  string `json:"recoveryWrappedKey"`
-		RecoveryKeyHint     string `json:"recoveryKeyHint"`
+		PublicKey string `json:"publicKey"`
 	}
 	if !decodeJSON(w, r, &input) {
 		return
 	}
-	if !validText(input.PublicKey, 20, 8192) ||
-		(input.WrappedWorkspaceKey != "" && !validText(input.WrappedWorkspaceKey, 20, 8192)) ||
-		(input.RecoveryWrappedKey != "" && !validText(input.RecoveryWrappedKey, 20, 8192)) || len(input.RecoveryKeyHint) > 24 {
+	if !validText(input.PublicKey, 20, 8192) {
 		invalid(w)
 		return
 	}
-	result, err := s.sync.RegisterDevice(r.Context(), claims, syncservice.DeviceInput{PublicKey: input.PublicKey,
-		WrappedWorkspaceKey: input.WrappedWorkspaceKey, RecoveryWrappedKey: input.RecoveryWrappedKey, RecoveryKeyHint: input.RecoveryKeyHint})
+	result, err := s.sync.RegisterDevice(r.Context(), claims, syncservice.DeviceInput{PublicKey: input.PublicKey})
 	if err != nil {
 		api.WriteError(w, err)
 		return

@@ -211,34 +211,6 @@ export function deriveProfileStateKey(workspaceKeyHex: string): string {
   )).toString('hex');
 }
 
-/** 43 位 Base64 密钥分组显示；字符集不含连字符，分隔符可安全去除。 */
-export function generateRecoveryKey(): string {
-  return randomBytes(32).toString('base64').replaceAll('=', '').match(/.{1,4}/g)?.join('-') ?? (() => { throw new Error('恢复密钥生成失败'); })();
-}
-export function recoveryKeyHint(recoveryKey: string): string { return recoveryKey.replaceAll('-', '').slice(-4); }
-function recoveryKek(recoveryKey: string): string {
-  const normalized = recoveryKey.replaceAll('-', '').trim();
-  if (!/^[A-Za-z0-9+/]{43}$/.test(normalized)) throw new Error('恢复密钥格式无效');
-  const key = Buffer.from(normalized, 'base64');
-  if (key.length !== 32) throw new Error('恢复密钥长度无效');
-  return key.toString('hex');
-}
-
-export function wrapWorkspaceKeyForRecovery(workspaceKeyHex: string, recoveryKey: string, workspaceId: string): string {
-  return JSON.stringify(new EnvelopeCrypto(recoveryKek(recoveryKey)).sealContext(workspaceKeyHex, 'sync-workspace-key', workspaceId));
-}
-export function unwrapWorkspaceKeyFromRecovery(wrappedJson: string, recoveryKey: string, workspaceId: string): string {
-  const value: unknown = JSON.parse(wrappedJson);
-  if (typeof value !== 'object' || value === null) throw new Error('恢复密钥包裹格式无效');
-  const envelope = value as Record<string, unknown>;
-  if (typeof envelope.ciphertext !== 'string' || typeof envelope.wrappedKey !== 'string' || typeof envelope.iv !== 'string') {
-    throw new Error('恢复密钥包裹格式无效');
-  }
-  return new EnvelopeCrypto(recoveryKek(recoveryKey)).unsealContext(
-    envelope.ciphertext, envelope.wrappedKey, envelope.iv, 'sync-workspace-key', workspaceId,
-  );
-}
-
 /** 从口令短语派生 256 位 KEK；迭代次数随备份格式保存，便于未来逐步提高。 */
 export function deriveKek(
   passphrase: string,

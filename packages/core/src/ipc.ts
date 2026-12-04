@@ -82,8 +82,7 @@ import type {
   PendingOrganizationInvitation,
 } from './organization.js';
 import type {
-  PersonalSyncStatus, SyncConflictItem, SyncNowResult, SyncRecoveryKeyResult,
-  SyncResolveConflictInput, SyncResolveConflictResult, SyncRestoreInput, SyncRestoreResult,
+  PersonalSyncStatus, SyncNowResult, SyncRestoreInput, SyncRestoreResult,
 } from './personal-sync.js';
 import type { ErrorPayload } from './errors.js';
 import type { Result } from './result.js';
@@ -133,9 +132,6 @@ export interface IpcApi {
 
   'sync:getStatus': () => PersonalSyncStatus;
   'sync:now': () => SyncNowResult;
-  'sync:listConflicts': () => SyncConflictItem[];
-  'sync:resolveConflict': (input: SyncResolveConflictInput) => SyncResolveConflictResult;
-  'sync:getRecoveryKey': () => SyncRecoveryKeyResult;
   'sync:restore': (input: SyncRestoreInput) => SyncRestoreResult;
 
   'profile:list': (query?: { groupId?: Uuid; keyword?: string; tag?: string; view?: 'active' | 'trash' }) => BrowserProfile[];
@@ -332,9 +328,6 @@ export const IPC_CHANNELS: IpcChannel[] = [
   'configurationBinding:retry',
   'sync:getStatus',
   'sync:now',
-  'sync:listConflicts',
-  'sync:resolveConflict',
-  'sync:getRecoveryKey',
   'sync:restore',
   'profile:list',
   'profile:get',

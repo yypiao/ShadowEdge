@@ -614,9 +614,6 @@ export function createHandlers(deps: HandlerDeps): Handlers {
     },
     'sync:getStatus': async () => deps.personalSync?.getStatus() ?? identityServiceUnavailable(),
     'sync:now': async () => deps.personalSync?.syncNow() ?? identityServiceUnavailable(),
-    'sync:listConflicts': async () => deps.personalSync?.listConflicts() ?? identityServiceUnavailable(),
-    'sync:resolveConflict': async (input) => deps.personalSync?.resolveConflict(input) ?? identityServiceUnavailable(),
-    'sync:getRecoveryKey': async () => deps.personalSync?.getRecoveryKey() ?? identityServiceUnavailable(),
     'sync:restore': async (input) => deps.personalSync?.restore(input) ?? identityServiceUnavailable(),
 
     'profile:list': async (query) => {
