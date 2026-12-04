@@ -1,5 +1,5 @@
 import type { ProfileProxyStatus, ProxyCredential, ProxyHealth } from '@shadowedge/core';
-import { LOCAL_BACKUP_PROXY_ID } from '@shadowedge/core/proxy';
+import { DIRECT_PROXY_ID, LOCAL_BACKUP_PROXY_ID } from '@shadowedge/core/proxy';
 import { proxyEndpointLabel, proxyNameLabel } from './proxy-display.js';
 
 interface Props {
@@ -62,13 +62,14 @@ export function ProxyLineCard({
   kind, proxyId, proxy, proxies, upstreamId, health, upstreamHealth, route, checking,
 }: Props) {
   const local = proxyId === LOCAL_BACKUP_PROXY_ID;
+  const direct = proxyId === DIRECT_PROXY_ID;
   const upstream = upstreamId && upstreamId !== LOCAL_BACKUP_PROXY_ID
     ? proxies.find((item) => item.id === upstreamId)
     : undefined;
   const upstreamMissing = Boolean(upstreamId && upstreamId !== LOCAL_BACKUP_PROXY_ID && !upstream);
   const title = kind === 'primary' ? '主线路' : '备用线路';
-  const exitName = local ? '本地代理' : proxy ? proxyNameLabel(proxy) : '代理凭据不可用';
-  const exitEndpoint = local ? '系统自动发现' : proxy ? proxyEndpointLabel(proxy) : '请重新选择代理';
+  const exitName = direct ? '宿主机直连' : local ? '本地代理' : proxy ? proxyNameLabel(proxy) : '代理凭据不可用';
+  const exitEndpoint = direct ? '不经过自定义代理' : local ? '系统自动发现' : proxy ? proxyEndpointLabel(proxy) : '请重新选择代理';
   const upstreamName = upstreamId === LOCAL_BACKUP_PROXY_ID
     ? '本地代理'
     : upstream ? proxyNameLabel(upstream) : '前置代理不可用';
@@ -84,7 +85,9 @@ export function ProxyLineCard({
           <strong>{title}</strong>
           <span className="proxy-effective-badge">{effectiveLabel(kind, route)}</span>
         </div>
-        <HealthBadge health={health} checking={checking} chain />
+        {direct
+          ? <span className="proxy-health-badge" data-state="unknown">直连</span>
+          : <HealthBadge health={health} checking={checking} chain />}
       </div>
       <div className="proxy-hops">
         {upstreamId && (
@@ -96,7 +99,7 @@ export function ProxyLineCard({
         )}
         <Hop label="出口" name={exitName} endpoint={exitEndpoint} checking={checking} />
       </div>
-      {(upstreamMissing || health?.reachable === false || upstreamHealth?.reachable === false) && (
+      {!direct && (upstreamMissing || health?.reachable === false || upstreamHealth?.reachable === false) && (
         <div className="proxy-line-diagnostic" title={health?.error ?? upstreamHealth?.error}>
           {upstreamMissing
             ? '前置配置已失效，请编辑环境重新选择。'

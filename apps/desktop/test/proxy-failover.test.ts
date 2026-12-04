@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createConsoleLogger, LOCAL_BACKUP_PROXY_ID, type ProxyCredential } from '@shadowedge/core';
+import { createConsoleLogger, DIRECT_PROXY_ID, LOCAL_BACKUP_PROXY_ID, type ProxyCredential } from '@shadowedge/core';
 import { EnvelopeCrypto } from '@shadowedge/crypto';
 import { BrowserKernel, type KernelDriver } from '@shadowedge/kernel';
 import { createHandlers, type Handlers } from '../src/main/handlers.js';
@@ -121,15 +121,17 @@ describe('主备代理配置与持久化', () => {
     expect(await handlers['proxy:revealSecret']('primary')).toBeUndefined();
   });
 
-  it('拒绝主备相同、只有备用、节点级前置以及非法代理', async () => {
+  it('允许直连主线路保留备用，并拒绝主备相同、节点级前置以及非法代理', async () => {
     await handlers['proxy:upsert'](proxy('primary'));
     await handlers['proxy:upsert'](proxy('backup'));
     await expect(handlers['profile:create']({
       name: 'same', proxyId: 'primary', backupProxyId: 'primary',
     })).rejects.toMatchObject({ code: 'E_PROFILE_INVALID' });
-    await expect(handlers['profile:create']({
-      name: 'backup-only', backupProxyId: 'backup',
-    })).rejects.toMatchObject({ code: 'E_PROFILE_INVALID' });
+    const directWithBackup = await handlers['profile:create']({
+      name: 'direct-primary-backup', proxyId: DIRECT_PROXY_ID, backupProxyId: 'backup',
+    });
+    expect(directWithBackup.proxyId).toBeUndefined();
+    expect(directWithBackup.backupProxyId).toBe('backup');
 
     await expect(handlers['proxy:upsert'](proxy('chain-b', 'primary')))
       .rejects.toMatchObject({ code: 'E_PROXY_INVALID' });
@@ -262,6 +264,9 @@ describe('主备代理配置与持久化', () => {
     expect(chain.backup).toMatchObject({ proxyId: LOCAL_BACKUP_PROXY_ID, reachable: false });
     expect(healthChecks).toContainEqual({ proxyId: LOCAL_BACKUP_PROXY_ID, forceRefresh: true });
     await expect(handlers['proxy:upsert'](proxy(LOCAL_BACKUP_PROXY_ID))).rejects.toMatchObject({
+      code: 'E_PROXY_INVALID',
+    });
+    await expect(handlers['proxy:upsert'](proxy(DIRECT_PROXY_ID))).rejects.toMatchObject({
       code: 'E_PROXY_INVALID',
     });
     await expect(handlers['proxy:delete']('primary')).rejects.toMatchObject({ code: 'E_PROXY_IN_USE' });

@@ -440,8 +440,10 @@ export interface ProfileCreateInput {
   platformSiteId?: string;
   groupId?: Uuid;
   tags?: string[];
+  /** 缺省为 DEFAULT_PROFILE_PROXY_ID；DIRECT_PROXY_ID 或空字符串表示直连，持久化时为 undefined。 */
   proxyId?: Uuid;
   proxyUpstreamId?: Uuid;
+  /** 缺省在直连主线路下使用 DEFAULT_PROFILE_BACKUP_PROXY_ID；空字符串表示明确不配置备用。 */
   backupProxyId?: Uuid;
   backupProxyUpstreamId?: Uuid;
   proxyFailover?: ProxyFailoverPolicy;
@@ -478,8 +480,10 @@ export interface ProfileUpdateInput {
   /** null 表示明确移出分组；undefined 表示不修改。 */
   groupId?: Uuid | null;
   tags?: string[];
+  /** DIRECT_PROXY_ID、空字符串或 undefined（更新字段时）表示直连；undefined 在创建字段中表示使用默认值。 */
   proxyId?: Uuid;
   proxyUpstreamId?: Uuid;
+  /** 更新时传空字符串或 undefined 清除备用；不传字段表示保持不变。 */
   backupProxyId?: Uuid;
   backupProxyUpstreamId?: Uuid;
   proxyFailover?: ProxyFailoverPolicy;

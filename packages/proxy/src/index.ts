@@ -8,7 +8,7 @@ export type { BlacklistCheckOptions } from './risk.js';
 export { ProxyHealthCache } from './health-cache.js';
 export { resolveLocalUpstream } from './local-upstream.js';
 export type { LocalUpstreamOptions } from './local-upstream.js';
-export { connectViaSocks5, connectViaHttp, connectViaUpstream, httpGetOverSocket, openTunnel, createTunnelConnector } from './tunnel.js';
+export { connectDirect, connectViaSocks5, connectViaHttp, connectViaUpstream, httpGetOverSocket, openTunnel, createTunnelConnector } from './tunnel.js';
 export type { UpstreamHop } from './tunnel.js';
 export { startRelay } from './relay.js';
 export { startFailoverRelay } from './failover-relay.js';

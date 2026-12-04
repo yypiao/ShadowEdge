@@ -155,6 +155,43 @@ describe('BrowserKernel 生命周期', () => {
     await kernel.close(profile.id);
   });
 
+  it('直连主线路搭配本地备用时启动故障切换中继，且不查询主代理凭据', async () => {
+    let captured: Parameters<KernelDriver['launch']>[0] | undefined;
+    const state = makeDriver('direct-with-local-backup');
+    const resolveProxy = vi.fn(async () => ({
+      protocol: 'http' as const, host: '127.0.0.1', port: 1,
+    }));
+    const kernel = new BrowserKernel({
+      drivers: [{
+        name: 'capture-direct-route',
+        launch: async (spec) => {
+          captured = spec;
+          return state.driver.launch(spec);
+        },
+      }],
+      resolveProxy,
+      resolveLocalBackup: () => ({ protocol: 'http', host: '127.0.0.1', port: 2 }),
+    });
+    const profile: BrowserProfile = {
+      ...makeProfile('direct-with-local-backup'),
+      backupProxyId: LOCAL_BACKUP_PROXY_ID,
+      proxyFailover: { enabled: true },
+    };
+
+    await kernel.launch(profile, { profileId: profile.id });
+    expect(resolveProxy).not.toHaveBeenCalled();
+    expect(captured?.proxy?.server).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/);
+    expect(captured?.routeDisplay).toMatchObject({
+      hasProxy: true,
+      primaryLabel: '宿主机直连',
+      backupLabel: '本地代理',
+    });
+    expect(kernel.getProxyStatus(profile.id)).toMatchObject({
+      active: 'primary', backupProxyId: LOCAL_BACKUP_PROXY_ID,
+    });
+    await kernel.close(profile.id);
+  });
+
   it('浏览器自行退出会清理运行记录并上报诊断信息', async () => {
     const { driver, emitExit } = makeDriver();
     const exited: BrowserProcessExit[] = [];

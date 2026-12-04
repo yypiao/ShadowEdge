@@ -8,7 +8,7 @@ import type {
   ProxyResourceRoute,
   ProxyRouteReason,
 } from '@shadowedge/core';
-import { LOCAL_BACKUP_PROXY_ID } from '@shadowedge/core/proxy';
+import { DIRECT_PROXY_ID } from '@shadowedge/core/proxy';
 import { Icon } from './Icon.js';
 import { ProxyLineCard } from './ProxyLineCard.js';
 import { presentProxyRoute } from './proxy-route-presentation.js';
@@ -62,9 +62,10 @@ export function ProxyChainPanel({
     return () => { current = false; };
   }, [profile.id, fixedSignature]);
 
-  if (!profile.proxyId) {
+  if (!profile.proxyId && !profile.backupProxyId) {
     return <div className="proxy-chain-panel"><div className="proxy-chain-empty">未配置代理 · 当前直连</div></div>;
   }
+  const primaryProxyId = profile.proxyId ?? DIRECT_PROXY_ID;
 
   const loadResourceRoutes = async (): Promise<void> => {
     setResourceRoutes(await window.shadowedge.api['profile:listProxyResourceRoutes'](profile.id));
@@ -141,7 +142,7 @@ export function ProxyChainPanel({
     }
   };
 
-  const primaryHealth = result?.primary ?? health[profile.proxyId];
+  const primaryHealth = result?.primary ?? (profile.proxyId ? health[profile.proxyId] : undefined);
   const backupHealth = result?.backup ?? (profile.backupProxyId ? health[profile.backupProxyId] : undefined);
   const primaryUpstreamHealth = result?.primaryUpstream ??
     (profile.proxyUpstreamId ? health[profile.proxyUpstreamId] : undefined);
@@ -165,7 +166,7 @@ export function ProxyChainPanel({
       </div>
 
       <div className="proxy-line-list">
-        <ProxyLineCard kind="primary" proxyId={profile.proxyId} proxy={primary} proxies={proxies}
+        <ProxyLineCard kind="primary" proxyId={primaryProxyId} proxy={primary} proxies={proxies}
           upstreamId={profile.proxyUpstreamId} health={primaryHealth} upstreamHealth={primaryUpstreamHealth}
           route={activeRoute} checking={checking || busy === 'check'} />
         {profile.backupProxyId && (

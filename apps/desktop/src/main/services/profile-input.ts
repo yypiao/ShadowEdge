@@ -1,9 +1,32 @@
 import type { FingerprintEnvironmentOverrides, ProfileAppearance, ProfileCreateInput, ProfileUpdateInput } from '@shadowedge/core';
 import {
+  DEFAULT_PROFILE_BACKUP_PROXY_ID,
+  DEFAULT_PROFILE_PROXY_ID,
+  DIRECT_PROXY_ID,
   PROFILE_APPEARANCE_COLORS,
   PROFILE_APPEARANCE_ICONS,
   ShadowEdgeError,
 } from '@shadowedge/core';
+
+function normalizeCreateProxyId(value: string | undefined): string | undefined {
+  const selected = value === undefined ? DEFAULT_PROFILE_PROXY_ID : value;
+  if (selected === '' || selected === DIRECT_PROXY_ID) return undefined;
+  return selected;
+}
+
+function normalizeCreateBackupProxyId(value: string | undefined, primaryProxyId: string | undefined): string | undefined {
+  if (value === undefined) {
+    // 自定义主代理保持原有“可不设备用”的语义；默认组合仅针对宿主机直连。
+    return primaryProxyId === undefined ? DEFAULT_PROFILE_BACKUP_PROXY_ID : undefined;
+  }
+  if (value === '' || value === DIRECT_PROXY_ID) return undefined;
+  return value;
+}
+
+function normalizeUpdateProxyId(value: string | undefined): string | undefined {
+  if (value === '' || value === DIRECT_PROXY_ID) return undefined;
+  return value;
+}
 
 export function normalizeProfileName(value: string | undefined): string {
   const name = value?.trim() ?? '';
@@ -32,6 +55,7 @@ export function normalizeStartupUrls(urls: string[] | undefined): string[] {
 }
 
 export function normalizeCreateInput(input: ProfileCreateInput): ProfileCreateInput {
+  const proxyId = normalizeCreateProxyId(input.proxyId);
   return {
     ...input,
     name: normalizeProfileName(input.name),
@@ -40,6 +64,8 @@ export function normalizeCreateInput(input: ProfileCreateInput): ProfileCreateIn
     tags: normalizeTags(input.tags),
     notes: normalizeNotes(input.notes),
     platformTag: normalizePlatformTag(input.platformTag),
+    proxyId,
+    backupProxyId: normalizeCreateBackupProxyId(input.backupProxyId, proxyId),
   };
 }
 
@@ -51,9 +77,12 @@ export function normalizeUpdateInput(patch: ProfileUpdateInput): ProfileUpdateIn
     ...(patch.platformTag === undefined ? {} : { platformTag: normalizePlatformTag(patch.platformTag) }),
     ...(patch.groupId === undefined ? {} : { groupId: patch.groupId }),
     ...(patch.tags === undefined ? {} : { tags: normalizeTags(patch.tags) }),
-    ...(Object.prototype.hasOwnProperty.call(patch, 'proxyId') ? { proxyId: patch.proxyId } : {}),
+    ...(Object.prototype.hasOwnProperty.call(patch, 'proxyId')
+      ? { proxyId: normalizeUpdateProxyId(patch.proxyId) } : {}),
     ...(Object.prototype.hasOwnProperty.call(patch, 'proxyUpstreamId') ? { proxyUpstreamId: patch.proxyUpstreamId } : {}),
-    ...(Object.prototype.hasOwnProperty.call(patch, 'backupProxyId') ? { backupProxyId: patch.backupProxyId } : {}),
+    ...(Object.prototype.hasOwnProperty.call(patch, 'backupProxyId')
+      ? { backupProxyId: patch.backupProxyId === '' || patch.backupProxyId === DIRECT_PROXY_ID
+        ? undefined : patch.backupProxyId } : {}),
     ...(Object.prototype.hasOwnProperty.call(patch, 'backupProxyUpstreamId') ? { backupProxyUpstreamId: patch.backupProxyUpstreamId } : {}),
     ...(Object.prototype.hasOwnProperty.call(patch, 'proxyFailover') ? { proxyFailover: patch.proxyFailover } : {}),
     ...(patch.startupUrls === undefined ? {} : { startupUrls: normalizeStartupUrls(patch.startupUrls) }),

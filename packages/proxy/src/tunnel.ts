@@ -42,6 +42,11 @@ async function connectTcp(target: TunnelTarget, timeoutMs: number, label: string
   }
 }
 
+/** 直连目标 TCP；用于把“不使用代理”的主线路纳入统一的主备中继。 */
+export function connectDirect(target: TunnelTarget, options: TunnelOptions = {}): Promise<Socket> {
+  return connectTcp(target, options.timeoutMs ?? 10000, '直连目标');
+}
+
 /** 在已建立的 socket 上完成 SOCKS5 握手 → 认证 → CONNECT。 */
 async function socks5HandshakeOver(
   socket: Socket,
