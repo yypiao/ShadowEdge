@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
-import { generateKeyPairSync } from 'node:crypto';
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash, generateKeyPairSync } from 'node:crypto';
+import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -8,6 +8,7 @@ import {
   createConsoleLogger,
   CURRENT_FINGERPRINT_INJECTION_VERSION,
   type BrowserProfile,
+  type KernelReleaseInfo,
 } from '@shadowedge/core';
 import { EnvelopeCrypto } from '@shadowedge/crypto';
 import { BrowserKernel, type KernelDriver } from '@shadowedge/kernel';
@@ -16,6 +17,7 @@ import { createHandlers, type Handlers } from '../src/main/handlers.js';
 import { openDatabase, type ShadowEdgeDb } from '../src/main/services/db.js';
 import { KernelDistributionService } from '../src/main/services/kernel-distribution.js';
 import { KernelRuntimeService } from '../src/main/services/kernel-runtime.js';
+import { KernelUpdateService } from '../src/main/services/kernel-update-service.js';
 import { AuditLog, SessionRepository } from '../src/main/services/local-records.js';
 import { ProfileRepository } from '../src/main/services/profile-repository.js';
 import { GroupRepository } from '../src/main/services/group-repository.js';
@@ -31,6 +33,7 @@ describe('按环境固定内核版本与升级灰度', () => {
   let handle: ShadowEdgeDb;
   let profiles: ProfileRepository;
   let distribution: KernelDistributionService;
+  let nextRelease: KernelReleaseInfo | undefined;
   let runtime: KernelRuntimeService;
   let states: StorageStateRepository;
   let handlers: Handlers;
@@ -64,6 +67,23 @@ describe('按环境固定内核版本与升级灰度', () => {
         ? distribution.getExecutablePath(version)
         : distribution.getStatus().executablePath,
     );
+    const kernelUpdate = new KernelUpdateService({
+      dataDir: dir,
+      releases: {
+        latest: async () => ({
+          release: nextRelease ?? null,
+          updateAvailable: nextRelease !== undefined,
+          checkedAt: '2026-12-04T00:00:00.000Z',
+        }),
+        exact: async (_channel, version) => {
+          if (!nextRelease || nextRelease.releaseVersion !== version) {
+            throw new Error('测试未设置匹配的内核发布版本');
+          }
+          return nextRelease;
+        },
+      },
+      install: (archivePath) => distribution.install(archivePath),
+    });
     handlers = createHandlers({
       ipCheckUrl: 'about:blank',
       logger: createConsoleLogger({ test: 'kernel-upgrade' }), emit: () => undefined,
@@ -71,7 +91,7 @@ describe('按环境固定内核版本与升级灰度', () => {
       proxyRepo: new ProxyRepository(handle, crypto), accountRepo: new AccountRepository(handle, crypto),
       rpaRepo: new RpaRepository(handle), storageStateRepo: states,
       audit: new AuditLog(handle), sessions: new SessionRepository(handle),
-      kernelRuntime: runtime, kernelDistribution: distribution, kernel,
+      kernelRuntime: runtime, kernelDistribution: distribution, kernelUpdate, kernel,
       profilesDir: join(dir, 'profiles'),
     });
   });
@@ -183,5 +203,35 @@ describe('按环境固定内核版本与升级灰度', () => {
     await expect(handlers['profile:prepareKernelUpgrade']({ profileId: legacy.id, targetVersion: 'missing' }))
       .rejects.toMatchObject({ code: 'E_KERNEL_VERSION_NOT_FOUND' });
     expect(profiles.get(legacy.id)?.kernelVersion).toBe('1.0.0');
+  });
+
+  it('在线更新 IPC 串联检查、就绪安装和审计，不暴露下载路径', async () => {
+    const archive = makePackage('2.0.0');
+    const bytes = readFileSync(archive);
+    nextRelease = {
+      releaseVersion: '2.0.0', releaseCode: 2, chromiumVersion: 'test-chromium', patchRevision: 1,
+      severity: 'recommended', releaseNotes: 'IPC 测试',
+      artifact: {
+        platform: 'macos', arch: process.arch, fileName: 'kernel.zip', sizeBytes: bytes.length,
+        sha256: createHash('sha256').update(bytes).digest('hex'),
+        downloadUrl: 'https://cdn.example.invalid/kernel.zip',
+      },
+    };
+    const downloads = join(dir, 'kernel-updates');
+    mkdirSync(downloads, { recursive: true });
+    copyFileSync(archive, join(downloads, '2.0.0.zip'));
+
+    await expect(handlers['kernelUpdate:check']({ channel: 'stable' }))
+      .resolves.toMatchObject({ phase: 'available' });
+    await expect(handlers['kernelUpdate:download']({ releaseVersion: '2.0.0' }))
+      .resolves.toMatchObject({ phase: 'ready' });
+    const installed = await handlers['kernelUpdate:installPending'](undefined);
+    expect(installed).toMatchObject({ phase: 'installed', installedVersion: '2.0.0' });
+    expect(distribution.getStatus().activeVersion).toBe('2.0.0');
+    const audit = handle.db.prepare(
+      "SELECT detail FROM audit_local WHERE action = 'kernel:install' ORDER BY at DESC LIMIT 1",
+    ).get() as { detail: string } | undefined;
+    expect(audit?.detail).toContain('online-update');
+    expect(installed).not.toHaveProperty('pendingArchive');
   });
 });

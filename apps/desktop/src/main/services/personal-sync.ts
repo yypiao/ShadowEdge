@@ -2,8 +2,9 @@ import { randomUUID } from 'node:crypto';
 import { ShadowEdgeError } from '@shadowedge/core';
 import type {
   ConfigurationBinding, ConfigurationResourcePayload, LocalConfigurationBindingView,
-  PersonalSyncStatus, SyncNowResult, SyncObject, SyncObjectInput,
-  SyncDeviceState, SyncRecoveryKeyResult, SyncRestoreInput, SyncRestoreResult, SyncResourceType, Uuid,
+  PersonalSyncStatus, SyncConflictItem, SyncNowResult, SyncObject, SyncObjectInput,
+  SyncDeviceState, SyncRecoveryKeyResult, SyncResolveConflictInput, SyncResolveConflictResult,
+  SyncRestoreInput, SyncRestoreResult, SyncResourceType, Uuid,
 } from '@shadowedge/core';
 import { hashSyncManifest, sealSyncObject, unsealSyncObject } from '@shadowedge/sync';
 import type { AuthClient } from './auth-client.js';
@@ -11,6 +12,7 @@ import type { ConfigurationTransfer } from './configuration-transfer.js';
 import { configurationContentHash } from './configuration-transfer.js';
 import type { WorkspaceKeys } from './workspace-keys.js';
 import { allRows, getRow, type ShadowEdgeDb } from './db.js';
+import { localConflictVersion, parseConflictObject, remoteConflictVersion } from './sync-conflicts.js';
 
 interface ResourceState {
   resource_type: SyncResourceType; resource_id: string; revision: number; content_hash: string;
@@ -18,6 +20,7 @@ interface ResourceState {
 }
 interface StagedSnapshot { manifestHash: string; objects: SyncObject[]; contentHashes: Record<string, string> }
 interface PullResponse { objects: SyncObject[]; nextChangeSeq: number; hasMore: boolean }
+interface ConflictRow { resource_type: SyncResourceType; resource_id: string; remote_object: string; detected_at: string }
 interface PersonalSyncDeps {
   auth: AuthClient; keys: WorkspaceKeys; transfer: ConfigurationTransfer; db: ShadowEdgeDb;
   localWorkspaceId: Uuid; activeProfileIds: () => Promise<Uuid[]>;
@@ -63,6 +66,77 @@ export class PersonalSyncService {
       recoveryKeyAvailable: workspaceId ? this.hasRecoveryKey(workspaceId) : false,
       lastSyncedAt: this.meta(META_LAST_SYNC), lastError: this.meta(META_LAST_ERROR),
     };
+  }
+
+  async listConflicts(): Promise<SyncConflictItem[]> {
+    this.requireSession();
+    const current = new Map(this.deps.transfer.list().map((resource) => [
+      resourceKey(resource.resourceType, resource.resourceId), resource,
+    ]));
+    return allRows<ConflictRow>(this.deps.db.db,
+      'SELECT resource_type,resource_id,remote_object,detected_at FROM sync_conflicts ORDER BY detected_at DESC')
+      .map((row) => {
+        const object = this.conflictObject(row);
+        const key = resourceKey(row.resource_type, row.resource_id);
+        return {
+          resourceType: row.resource_type,
+          resourceId: row.resource_id,
+          detectedAt: row.detected_at,
+          local: localConflictVersion(current.get(key)),
+          remote: remoteConflictVersion(object, () => this.decrypt(object)),
+        };
+      });
+  }
+
+  async resolveConflict(input: SyncResolveConflictInput): Promise<SyncResolveConflictResult> {
+    return this.exclusive(async () => {
+      this.requireSession();
+      if (input.choice !== 'local' && input.choice !== 'remote') {
+        throw new ShadowEdgeError('E_INVALID_INPUT', '未知的冲突处理方式');
+      }
+      const row = getRow<ConflictRow>(this.deps.db.db,
+        'SELECT resource_type,resource_id,remote_object,detected_at FROM sync_conflicts WHERE resource_type=? AND resource_id=?',
+        input.resourceType, input.resourceId);
+      if (!row) throw new ShadowEdgeError('E_SYNC_CONFLICT', '这项冲突已经处理，请刷新冲突列表');
+      const object = this.conflictObject(row);
+      const key = resourceKey(row.resource_type, row.resource_id);
+      const state = this.resourceStates().get(key) ?? emptyState({ resourceType: row.resource_type, resourceId: row.resource_id });
+      const local = this.deps.transfer.list().find((resource) => resourceKey(resource.resourceType, resource.resourceId) === key);
+
+      if (input.choice === 'local') {
+        // 保留旧内容哈希，使该项继续进入待上传队列；基线提升到远端版本之后，下次同步才能顺序提交。
+        this.saveResourceState(row.resource_type, row.resource_id, Math.max(state.revision, object.revision),
+          state.content_hash, local ? this.locator(local) : state.locator ?? undefined, Boolean(state.deleted));
+      } else {
+        if ((await this.deps.activeProfileIds()).length > 0) {
+          throw new ShadowEdgeError('E_PROFILE_BUSY', '请先停止全部环境，再使用云端版本覆盖本地配置');
+        }
+        const remoteResource = object.deleted ? undefined : this.decrypt(object);
+        const deletionLocator = state.locator ?? (local ? this.locator(local) : undefined);
+        this.deps.db.transaction(() => {
+          this.deps.transfer.apply(remoteResource ? [remoteResource] : [], object.deleted ? [{
+            resourceType: object.resourceType, resourceId: object.resourceId, locator: deletionLocator,
+          }] : []);
+          const afterApply = this.deps.transfer.list().find((resource) => resourceKey(resource.resourceType, resource.resourceId) === key);
+          this.saveResourceState(row.resource_type, row.resource_id, object.revision,
+            afterApply ? configurationContentHash(afterApply) : '',
+            afterApply ? this.locator(afterApply) : deletionLocator, object.deleted);
+        });
+      }
+      this.deps.db.db.prepare('DELETE FROM sync_conflicts WHERE resource_type=? AND resource_id=?')
+        .run(row.resource_type, row.resource_id);
+      this.deps.onChanged?.();
+      return { remainingConflicts: this.conflictKeys().size, pendingResources: this.pendingResources().length };
+    });
+  }
+
+  private conflictObject(row: ConflictRow): SyncObject {
+    const object = parseConflictObject(row.remote_object);
+    if (!object || object.resourceType !== row.resource_type || object.resourceId !== row.resource_id
+      || object.workspaceId !== this.requireSession().workspace.id) {
+      throw new ShadowEdgeError('E_SYNC_CONFLICT', '冲突记录无法读取，请重新同步后再试；本地配置尚未修改');
+    }
+    return object;
   }
 
   async bindCurrentWorkspace(): Promise<LocalConfigurationBindingView> {

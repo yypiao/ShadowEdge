@@ -63,6 +63,7 @@ import type { ProxyRepository } from './services/proxy-repository.js';
 import type { AuditLog, SessionRepository } from './services/local-records.js';
 import type { KernelRuntimeService } from './services/kernel-runtime.js';
 import type { KernelDistributionService } from './services/kernel-distribution.js';
+import type { KernelUpdateService } from './services/kernel-update-service.js';
 import type { AccountRepository } from './services/account-repository.js';
 import type { RpaRepository } from './services/rpa-repository.js';
 import type { StorageStateRepository } from './services/storage-state-repository.js';
@@ -107,6 +108,9 @@ export interface HandlerDeps {
   sessions: SessionRepository;
   kernelRuntime: KernelRuntimeService;
   kernelDistribution?: KernelDistributionService;
+  kernelUpdate?: KernelUpdateService;
+  /** 打包版以内置版本为默认值；导入失败时返回 undefined，避免错误回填历史环境。 */
+  defaultKernelVersion?: () => string | undefined;
   selectKernelPackage?: () => Promise<string | undefined>;
   /** 测试可注入确定性内核；生产缺省创建真实 Chromium 驱动。 */
   kernel?: BrowserKernel;
@@ -481,6 +485,12 @@ export function createHandlers(deps: HandlerDeps): Handlers {
     }
     return deps.kernelDistribution;
   };
+  const requireKernelUpdate = (): KernelUpdateService => {
+    if (!deps.kernelUpdate) {
+      throw new ShadowEdgeError('E_KERNEL_UPDATE_UNAVAILABLE', '内核在线更新服务尚未配置');
+    }
+    return deps.kernelUpdate;
+  };
 
   const requireNoActiveProfiles = async (): Promise<void> => {
     if ((await kernel.listActive()).length > 0) {
@@ -488,9 +498,11 @@ export function createHandlers(deps: HandlerDeps): Handlers {
     }
   };
 
-  const defaultKernelVersion = () => deps.kernelRuntime.getStatus().source === 'installed'
-    ? deps.kernelDistribution?.getStatus().activeVersion
-    : undefined;
+  const defaultKernelVersion = () => deps.defaultKernelVersion
+    ? deps.defaultKernelVersion()
+    : deps.kernelRuntime.getStatus().source === 'installed'
+      ? deps.kernelDistribution?.getStatus().activeVersion
+      : undefined;
   const backupDeps = () => ({
     profileRepo: deps.profileRepo,
     proxyRepo: deps.proxyRepo,
@@ -602,6 +614,8 @@ export function createHandlers(deps: HandlerDeps): Handlers {
     },
     'sync:getStatus': async () => deps.personalSync?.getStatus() ?? identityServiceUnavailable(),
     'sync:now': async () => deps.personalSync?.syncNow() ?? identityServiceUnavailable(),
+    'sync:listConflicts': async () => deps.personalSync?.listConflicts() ?? identityServiceUnavailable(),
+    'sync:resolveConflict': async (input) => deps.personalSync?.resolveConflict(input) ?? identityServiceUnavailable(),
     'sync:getRecoveryKey': async () => deps.personalSync?.getRecoveryKey() ?? identityServiceUnavailable(),
     'sync:restore': async (input) => deps.personalSync?.restore(input) ?? identityServiceUnavailable(),
 
@@ -1435,6 +1449,22 @@ export function createHandlers(deps: HandlerDeps): Handlers {
       deps.audit.record('kernel:activate', 'kernel', version);
       return status;
     },
+
+    'kernelUpdate:getState': async () => requireKernelUpdate().getState(),
+    'kernelUpdate:check': async (input) => requireKernelUpdate().check(input?.channel),
+    'kernelUpdate:download': async ({ releaseVersion }) => requireKernelUpdate().download(releaseVersion),
+    'kernelUpdate:cancel': async () => requireKernelUpdate().cancel(),
+    'kernelUpdate:installPending': async () => {
+      const update = requireKernelUpdate();
+      const state = await update.installPending();
+      if (state.phase === 'installed') {
+        deps.audit.record('kernel:install', 'kernel', undefined, {
+          source: 'online-update', version: state.installedVersion ?? state.release?.releaseVersion ?? 'unknown',
+        });
+      }
+      return state;
+    },
+    'kernelUpdate:retry': async ({ releaseVersion }) => requireKernelUpdate().download(releaseVersion),
 
     'proxy:list': async () => deps.proxyRepo.list(),
     'proxy:upsert': async (input) => {

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import type { KernelDistributionStatus, KernelRuntimeStatus } from '@shadowedge/core';
 import { AccountSyncPanel } from '../components/AccountSyncPanel.js';
 import { Icon } from '../components/Icon.js';
+import { KernelUpdatePanel } from '../components/KernelUpdatePanel.js';
 import { PageHeader } from '../components/PageHeader.js';
 import { toastError, useStore } from '../store.js';
 
@@ -34,7 +35,12 @@ export function SettingsPage() {
   useEffect(() => { void loadStatus(); }, [loadStatus]);
 
   const refreshRuntime = async () => {
-    setRuntime(await window.shadowedge.api['kernel:getStatus'](undefined));
+    const [nextRuntime, nextDistribution] = await Promise.all([
+      window.shadowedge.api['kernel:getStatus'](undefined),
+      window.shadowedge.api['kernelDistribution:status'](undefined),
+    ]);
+    setRuntime(nextRuntime);
+    setDistribution(nextDistribution);
   };
 
   const installPackage = async () => {
@@ -89,6 +95,7 @@ export function SettingsPage() {
                   <div><span>运行状态</span><strong>{runtime?.available ? '可用于启动环境' : '暂不可用，请联系技术支持'}</strong></div>
                 </div>
                 {runtime && !runtime.available && <p className="form-hint kernel-support-hint">无需手动填写程序路径或修改启动策略，技术支持会协助处理。</p>}
+                <KernelUpdatePanel onInstalled={refreshRuntime} />
                 <details className="advanced-maintenance">
                   <summary>离线安装与版本回滚<span>供技术支持使用</span></summary>
                   <div className="advanced-maintenance-body">

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import type { AuthSessionInfo, PersonalSyncStatus } from '@shadowedge/core';
 import { Icon } from './Icon.js';
+import { SyncConflictDialog } from './SyncConflictDialog.js';
 import { toastError } from '../store.js';
 
 type Mode = 'login' | 'register' | 'forgot' | 'reset' | 'verify';
@@ -19,6 +20,7 @@ export function AccountSyncPanel() {
   const [recoveryKey, setRecoveryKey] = useState('');
   const [restoreKey, setRestoreKey] = useState('');
   const [replaceLocal, setReplaceLocal] = useState(false);
+  const [showConflicts, setShowConflicts] = useState(false);
 
   const refresh = useCallback(async () => {
     const [currentSession, currentStatus] = await Promise.all([
@@ -59,7 +61,7 @@ export function AccountSyncPanel() {
 
   const sync = () => run(async () => {
     const result = await window.shadowedge.api['sync:now'](undefined);
-    setMessage(`同步完成：上传 ${result.pushed} 项，下载 ${result.pulled} 项${result.conflicts ? `，保留 ${result.conflicts} 项冲突` : ''}。`);
+    setMessage(`同步完成：上传 ${result.pushed} 项，下载 ${result.pulled} 项${result.conflicts ? `；仍有 ${result.conflicts} 项冲突，请选择要保留的版本` : ''}。`);
   });
 
   const restore = () => run(async () => {
@@ -94,6 +96,11 @@ export function AccountSyncPanel() {
           <div className="sync-account"><div className="workspace-avatar">{session.user.email.slice(0, 1).toUpperCase()}</div><strong>{session.user.email}</strong><span className={`status-pill ${status?.connection === 'ready' ? 'success' : 'warning'}`}>{status?.connection === 'ready' ? '同步可用' : status?.connection === 'conflict' ? '有需要处理的冲突' : status?.connection === 'offline' ? '离线（本地功能可用）' : '仅本地'}</span><button type="button" className="button small" disabled={busy} onClick={() => void run(async () => { await window.shadowedge.api['auth:logout'](undefined); setSession(undefined); })}>退出登录</button></div>
           <div className="sync-stats"><div><strong>{status?.bindingView?.resourceCounts.profiles ?? 0}</strong><span>环境</span></div><div><strong>{status?.bindingView?.resourceCounts.proxies ?? 0}</strong><span>代理</span></div><div><strong>{status?.pendingResources ?? 0}</strong><span>待上传</span></div><div><strong>{status?.conflictCount ?? 0}</strong><span>冲突</span></div></div>
           <div className="sync-meta">{status?.lastSyncedAt ? `最近同步 ${new Date(status.lastSyncedAt).toLocaleString()}` : '尚未完成首次同步'}</div>
+          {(status?.conflictCount ?? 0) > 0 && <section className="sync-conflict-notice" aria-label="待处理的同步冲突">
+            <Icon name="alert" size={18} />
+            <div><strong>{status?.conflictCount} 项配置需要选择保留版本</strong><p>同步已跳过这些项目，不会自动覆盖本机或云端。</p></div>
+            <button type="button" className="button small" onClick={() => setShowConflicts(true)}>查看并解决</button>
+          </section>}
           {status?.lastError && <p role="alert" className="form-message warning">{status.lastError}</p>}
           {status?.bindingView?.blockers.includes('bound-to-other-user') && <p role="alert" className="form-message danger">本地缓存仍属于另一个账号，当前账号不会读取或覆盖它。</p>}
           <div className="inline-actions"><button type="button" className="button primary" disabled={busy} onClick={() => void sync()}>立即同步</button></div>
@@ -102,6 +109,10 @@ export function AccountSyncPanel() {
       )}
       {message && <p role="status" className="form-message success">{message}</p>}
       {mode === 'register' && !session && <p className="form-hint">密码至少 6 位。重复注册使用相同响应，不泄露邮箱是否已注册。</p>}
+      {showConflicts && <SyncConflictDialog
+        onClose={() => { setShowConflicts(false); void refresh().catch(toastError); }}
+        onResolved={async (resolutionMessage) => { await refresh().catch(toastError); setMessage(resolutionMessage); }}
+      />}
     </div>
   );
 }

@@ -1,5 +1,49 @@
 # Chromium 内核构建手册（T11）
 
+## 0. 其他 Mac 免编译使用（推荐）
+
+定制 Chromium 体积很大，**不要把 `Chromium.app` 或 ZIP 提交到普通 Git 仓库**。源码仓库只保存
+版本锁定和补丁；可直接运行的内核作为 GitHub Release 附件分发。其他 Apple Silicon Mac 按下面步骤
+使用预编译包，无需执行 `fetch` / `gclient sync` / Chromium 编译。
+
+本次代理锁定版本：
+
+- Release：`kernel-156.0.8078.91-proxy-lock-r1-macos-arm64`
+- 附件：`shadowedge-kernel_156.0.8078.91-proxy-lock-r1_macos_arm64.zip`
+- 下载页：<https://github.com/yypiao/ShadowEdge/releases/tag/kernel-156.0.8078.91-proxy-lock-r1-macos-arm64>
+- 适用范围：macOS 13+ / arm64（Apple Silicon）、ShadowEdge 当前 `156.0.8078.91` 补丁系列；Intel Mac 不可用。
+- ZIP 大小：189,158,842 bytes
+- SHA-256：`5e1eebea6bd558d4c36194e7b53e2d2459b07881f474977df956199eb3ab9da9`
+- 验收：ZIP 完整性与解压后 `--version` 通过；真实 Electron 代理锁定和百度搜索页面通过。
+
+请使用本次 `proxy-lock-r1` 包；此前不带 `proxy-lock-r1` 的旧包不含 0017，不能作为代理锁定版本分发。
+
+```bash
+mkdir -p "$HOME/ShadowEdge-kernel"
+cd "$HOME/ShadowEdge-kernel"
+
+curl -fLO "https://github.com/yypiao/ShadowEdge/releases/download/kernel-156.0.8078.91-proxy-lock-r1-macos-arm64/shadowedge-kernel_156.0.8078.91-proxy-lock-r1_macos_arm64.zip"
+shasum -a 256 "shadowedge-kernel_156.0.8078.91-proxy-lock-r1_macos_arm64.zip"
+ditto -x -k "shadowedge-kernel_156.0.8078.91-proxy-lock-r1_macos_arm64.zip" .
+
+# 仅在核对 Release 页面的 SHA-256、并确认下载来源后执行。
+xattr -dr com.apple.quarantine "$PWD/Chromium.app"
+
+export SHADOWEDGE_KERNEL_EXECUTABLE="$PWD/Chromium.app/Contents/MacOS/Chromium"
+cd /path/to/ShadowEdge
+pnpm install
+pnpm build
+pnpm dev:desktop
+```
+
+`SHADOWEDGE_KERNEL_EXECUTABLE` 必须指向实际的 `Chromium` 可执行文件，而不是 `.app` 目录。
+环境变量要在桌面应用启动前设置；已经运行的桌面端需要完全退出后重新启动。JS/TypeScript 代码仍按
+仓库正常执行 `pnpm build`，但不需要重新编译 Chromium。
+
+该 ZIP 是供开发和内部测试直接运行的产物，**不是**设置页“离线安装与版本回滚”所需的 Ed25519
+签名安装包。需要通过设置页分发、校验和回滚时，仍使用本文后半部分的 `package-kernel.mjs` 生成
+签名包；两种包不要混用。
+
 ## 1. 构建机要求
 
 | 资源 | 要求 | 说明 |
@@ -151,9 +195,90 @@ SHADOWEDGE_KERNEL_PUBLIC_KEY_PATH="$HOME/.shadowedge/release-keys/kernel-public.
 ```
 
 也可直接用 `SHADOWEDGE_KERNEL_PUBLIC_KEY` 传 PEM 内容。安装和每次激活/启动都会验签并逐文件
-计算 SHA-256；当前仅实现本地离线包，不包含在线更新服务。
+计算 SHA-256。设置页的“在线更新”通过 Go 发布服务获取清单，下载后仍复用同一套签名与文件校验。
 
 签名安装目录中的每个环境固定自己的 `kernelVersion`，直接加载 `versions/<version>/payload`，不经过
 全局 `current` 软链。全局激活只决定新建环境的默认版本；已有环境必须从环境卡片进入“内核升级”，
 先创建验证克隆并完成探针对照，再人工确认迁移。显式配置 `SHADOWEDGE_KERNEL_EXECUTABLE` 或开发
 可执行路径时继续使用开发模式，不自动固定安装版本。
+
+## 在线发布与更新
+
+发布服务只保存版本元数据和 HTTPS 下载地址，不中转大文件。ZIP 应先上传到独立的 RustFS 桶、
+静态文件目录或 CDN；不要复用 `lankun-uploads` / `lankun-archive` 的商品业务权限。开发包和稳定包
+使用不同前缀或桶，正式环境不要把 Mac mini 的 SMB/AFP 共享直接暴露到公网。
+
+服务端在根目录 `.env` 配置：
+
+```bash
+# 至少 32 位；留空时管理接口返回“未启用”
+KERNEL_PUBLISH_TOKEN=replace-with-a-long-random-token
+# 逗号分隔的用户 ID；dev/beta 需要登录且命中白名单，stable 可匿名查询
+KERNEL_INTERNAL_USER_IDS=user-id-1,user-id-2
+
+# 可选：独立 S3/RustFS 内核桶；不配置时仍可使用外部 HTTPS/CDN 地址
+KERNEL_S3_ENDPOINT=http://your-rustfs:19000
+KERNEL_S3_REGION=us-east-1
+KERNEL_S3_BUCKET=shadowedge-kernel
+KERNEL_S3_ACCESS_KEY=...
+KERNEL_S3_SECRET_KEY=...
+```
+
+S3 凭证只授予内核桶所需的读写权限，不要复用 `lankun-uploads` / `lankun-archive`
+的业务桶。`KERNEL_S3_ENDPOINT` 必须是桌面端能够访问的地址；局域网或 Tailscale
+地址只适合开发渠道，市场用户需要公网 HTTPS 对象存储、反向代理或 CDN。
+
+发布前先把 ZIP 上传到不可覆盖的版本路径，再执行：
+
+```bash
+export KERNEL_RELEASE_SERVER_URL=https://your-shadowedge-server.example
+export KERNEL_PUBLISH_TOKEN='与服务端一致的长随机令牌'
+
+pnpm kernel:release publish \
+  --archive /path/to/shadowedge-kernel_156.0.8078.91-proxy-lock-r2_macos_arm64.zip \
+  --download-url 'https://cdn.example.com/kernel/releases/156.0.8078.91-proxy-lock-r2/macos/arm64/kernel.zip' \
+  --channel beta \
+  --severity recommended \
+  --notes '修复代理与页面兼容性问题'
+```
+
+CLI 会从 ZIP 内的 `kernel-manifest.json` 读取平台、架构和版本，并计算大小与 SHA-256。默认从
+`156.0.8078.91-proxy-lock-r2` 推断 Chromium 版本和补丁序号；无法推断时显式传
+`--chromium-version` / `--patch-revision`。同一版本、同一平台、同一产物重复登记是幂等的，可用于
+追加渠道；不同 ZIP 覆盖同一版本会被拒绝，必须提升完整 `releaseVersion`。
+
+如果希望 CLI 同时上传 ZIP，并由 Go 在每次查询时生成 15 分钟有效的 S3 下载地址，使用
+`--s3-upload` 替代 `--download-url`：
+
+```bash
+export KERNEL_S3_ENDPOINT='http://your-rustfs:19000'
+export KERNEL_S3_REGION='us-east-1'
+export KERNEL_S3_ACCESS_KEY='...'
+export KERNEL_S3_SECRET_KEY='...'
+
+pnpm kernel:release publish \
+  --archive /path/to/shadowedge-kernel_156.0.8078.91-proxy-lock-r2_macos_arm64.zip \
+  --s3-upload 's3://shadowedge-kernel/releases/156.0.8078.91-proxy-lock-r2/macos-arm64/kernel.zip' \
+  --channel beta \
+  --severity recommended
+```
+
+`--download-url` 与 `--s3-upload` 必须二选一。对象已存在且 SHA-256 相同时会跳过上传，因此可以安全重试；
+同一对象键出现不同 ZIP 时 CLI 会拒绝覆盖。Go 服务端的 `KERNEL_S3_*` 必须配置同一个桶，且只负责签署
+GET 地址，不中转内核大文件。若使用外部 CDN，则继续传不可变的 HTTPS 下载地址。
+
+暂停、恢复或撤销：
+
+```bash
+pnpm kernel:release status 156.0.8078.91-proxy-lock-r2 --status paused
+pnpm kernel:release status 156.0.8078.91-proxy-lock-r2 --status published
+pnpm kernel:release status 156.0.8078.91-proxy-lock-r2 --status revoked --reason '发现启动崩溃'
+```
+
+客户端只接受发布服务返回的 HTTP(S) 下载地址，渲染进程不能自行传入 URL。下载完成后先校验
+SHA-256，安装时再验证 Ed25519 签名、清单和逐文件哈希。安装会切换全局默认版本，但不会修改已有
+环境的 `kernelVersion`；运行中的环境未全部停止时，安装会被拒绝，已下载的 ZIP 会保留。
+
+App 打包版首次启动时会把当前内置内核复制到用户数据目录的受管版本区。这样后续 App 升级删除旧
+App 包后，已固定旧版本的环境仍有机会启动。若复制失败，启动日志会记录错误且不会把历史环境贸然
+回填到新版本；需要先清理磁盘空间或联系技术支持。

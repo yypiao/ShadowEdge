@@ -358,4 +358,50 @@ var migrations = []Migration{
 			CONSTRAINT fk_org_audit_actor FOREIGN KEY (actor_membership_id) REFERENCES organization_memberships(id)
 		) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci`,
 	}},
+	{ID: 7, Name: "kernel_release_distribution", Statements: []string{
+		`CREATE TABLE IF NOT EXISTS kernel_releases (
+			release_code BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+			release_version VARCHAR(128) NOT NULL UNIQUE,
+			chromium_version VARCHAR(64) NOT NULL,
+			patch_revision INT NOT NULL DEFAULT 1,
+			release_notes TEXT NULL,
+			severity ENUM('optional','recommended','critical') NOT NULL DEFAULT 'optional',
+			min_app_version VARCHAR(32) NULL,
+			max_app_version VARCHAR(32) NULL,
+			status ENUM('draft','published','paused','revoked','superseded') NOT NULL DEFAULT 'draft',
+			created_by VARCHAR(120) NOT NULL,
+			created_at DATETIME(3) NOT NULL,
+			published_at DATETIME(3) NULL,
+			revoked_at DATETIME(3) NULL,
+			revoke_reason VARCHAR(500) NULL,
+			INDEX idx_kernel_release_status (status,release_code)
+		) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci`,
+		`CREATE TABLE IF NOT EXISTS kernel_artifacts (
+			id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+			release_code BIGINT NOT NULL,
+			platform VARCHAR(16) NOT NULL,
+			arch VARCHAR(32) NOT NULL,
+			file_name VARCHAR(255) NOT NULL,
+			download_url TEXT NOT NULL,
+			size_bytes BIGINT NOT NULL,
+			sha256 CHAR(64) NOT NULL,
+			signature_key_id VARCHAR(120) NULL,
+			created_at DATETIME(3) NOT NULL,
+			UNIQUE KEY uq_kernel_artifact_platform (release_code,platform,arch),
+			INDEX idx_kernel_artifact_lookup (platform,arch),
+			CONSTRAINT fk_kernel_artifact_release FOREIGN KEY (release_code)
+				REFERENCES kernel_releases(release_code) ON DELETE CASCADE
+		) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci`,
+		`CREATE TABLE IF NOT EXISTS kernel_channel_releases (
+			release_code BIGINT NOT NULL,
+			channel ENUM('dev','beta','stable') NOT NULL,
+			enabled BOOLEAN NOT NULL DEFAULT TRUE,
+			promoted_by VARCHAR(120) NOT NULL,
+			promoted_at DATETIME(3) NOT NULL,
+			PRIMARY KEY (release_code,channel),
+			INDEX idx_kernel_channel_latest (channel,enabled,release_code),
+			CONSTRAINT fk_kernel_channel_release FOREIGN KEY (release_code)
+				REFERENCES kernel_releases(release_code) ON DELETE CASCADE
+		) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci`,
+	}},
 }

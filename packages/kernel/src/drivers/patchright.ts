@@ -13,6 +13,34 @@ import { applyMacDockProfileAppearance } from '../mac-dock-tile.js';
 /** T0 实验结论：禁止非代理 UDP，否则 WebRTC 泄漏真实出口 IP。 */
 const WEBRTC_POLICY_FLAG = '--force-webrtc-ip-handling-policy=disable_non_proxied_udp';
 
+// Patchright/Playwright 的默认禁用项；升级 patchright 时需同步这份清单。
+// 不能直接保留其中的 HttpsUpgrades：Chromium 156 桌面端的无协议网址升级已依赖它。
+const PATCHRIGHT_DISABLED_FEATURES = [
+  'AvoidUnnecessaryBeforeUnloadCheckSync',
+  'DestroyProfileOnBrowserClose',
+  'DialMediaRouteProvider',
+  'GlobalMediaControls',
+  'HttpsUpgrades',
+  'LensOverlay',
+  'MediaRouter',
+  'PaintHolding',
+  'ThirdPartyStoragePartitioning',
+  'BlockOriginHeaderModificationOnRedirect',
+  'AvoidCorsURLLoaderRestartOnRedirect',
+  'Translate',
+  'AutoDeElevate',
+  'OptimizationHints',
+  'NetworkTimeServiceQuerying',
+  'AimEnabled',
+  'msForceBrowserSignIn',
+  'msEdgeUpdateLaunchServicesPreferredVersion',
+] as const;
+
+const PATCHRIGHT_DISABLE_FEATURES_ARG = `--disable-features=${PATCHRIGHT_DISABLED_FEATURES.join(',')}`;
+const SHADOWEDGE_DISABLE_FEATURES_ARG = `--disable-features=${PATCHRIGHT_DISABLED_FEATURES.filter(
+  (feature) => feature !== 'HttpsUpgrades',
+).join(',')}`;
+
 /** 探测一个空闲本地端口供 CDP 使用。 */
 export async function findFreePort(): Promise<number> {
   return new Promise((resolve, reject) => {
@@ -46,6 +74,7 @@ export function buildLaunchConfig(
   }
 
   const args = [
+    SHADOWEDGE_DISABLE_FEATURES_ARG,
     WEBRTC_POLICY_FLAG,
     // QUIC 不走 HTTP/SOCKS5 代理的 TCP 通道，禁用防止流量绕过代理出口。
     '--disable-quic',
@@ -89,6 +118,7 @@ export function buildLaunchConfig(
   return {
     args,
     contextOptions,
+    ignoredDefaultArgs: [PATCHRIGHT_DISABLE_FEATURES_ARG],
     injectionScript: buildInjectionScript(fp, {
       ...injectOpts,
       algorithmVersion: spec.profile.injectionVersion,
@@ -118,13 +148,19 @@ export class PatchrightDriver implements KernelDriver {
 
   async launch(spec: KernelLaunchSpec): Promise<RunningInstance> {
     const cdpPort = spec.options.remoteDebugging ? await findFreePort() : undefined;
-    const { contextOptions, injectionScript } = buildLaunchConfig(spec, cdpPort);
+    const { contextOptions, injectionScript, ignoredDefaultArgs } = buildLaunchConfig(
+      spec,
+      cdpPort,
+    );
     const userDataDir = spec.profile.storage.userDataDir;
     mkdirSync(userDataDir, { recursive: true });
 
     let context: BrowserContext;
     try {
-      context = await chromium.launchPersistentContext(userDataDir, contextOptions);
+      context = await chromium.launchPersistentContext(userDataDir, {
+        ...contextOptions,
+        ignoreDefaultArgs: ignoredDefaultArgs,
+      });
     } catch (error) {
       throw new ShadowEdgeError(
         'E_KERNEL_LAUNCH_FAILED',

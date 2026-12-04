@@ -142,6 +142,26 @@ pnpm update-ua-catalog  # 更新 Chrome stable UA/UA-CH 素材快照
 pnpm probe -- --seed demo --proxy os1 --label manual  # 手动跑全量探针
 ```
 
+Apple Silicon Mac 如需使用定制内核但不想重新编译 Chromium，可从
+[代理锁定版内核 Release](https://github.com/yypiao/ShadowEdge/releases/tag/kernel-156.0.8078.91-proxy-lock-r1-macos-arm64)
+下载预编译包，解压后设置 `SHADOWEDGE_KERNEL_EXECUTABLE` 即可；具体校验和启动步骤见
+`docs/KERNEL_BUILD.md` 的“其他 Mac 免编译使用”。内核应用和 ZIP 不提交普通 Git 仓库。
+
+### RustFS 公网开放待办
+
+当前内核发布存储只建议通过内网或 Tailscale 访问，**不要直接把 RustFS S3 API 或管理控制台端口映射到公网**。
+市场分发前需完成：
+
+- [ ] 更换为 `shadowedge-kernel` 专用密钥，上传与下载/签名权限分离，禁止访问 `lankun-*` 等其他桶。
+- [ ] 保持桶私有，关闭公开 ListBuckets/ListObjects、匿名写入和过宽 CORS。
+- [ ] 管理控制台、上传和桶管理仅允许 localhost、内网或 Tailscale；公网不暴露管理面。
+- [ ] 通过 HTTPS 反向代理或 CDN 只开放 `shadowedge-kernel/releases/` 的 `GET/HEAD`，拒绝 `PUT`、`DELETE`、`POST` 和桶列表请求。
+- [ ] 配置限流、异常流量告警、访问审计和日志脱敏，避免记录完整的 S3 预签名 URL 参数。
+- [ ] 为市场用户接入公网 HTTPS 下载入口或 CDN，避免由 Mac mini 家庭宽带直接承担大量下载流量。
+- [ ] 完成备份、磁盘容量监控、RustFS 版本更新和源站访问控制。
+
+发布与签名流程见 `docs/KERNEL_BUILD.md`，完整方案和当前验收状态见 `docs/KERNEL_UPDATE_DESIGN.md`。
+
 夜间探针回归见 `.github/workflows/probe-nightly.yml`；UA 素材目录的版本化规则见
 `packages/fingerprint/catalog/README.md`。
 

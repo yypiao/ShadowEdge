@@ -137,6 +137,11 @@ export class AuthClient {
     }
   }
 
+  /** 稳定版发布清单允许匿名读取；私有渠道仍必须走 authorized()。 */
+  async publicRequest<T>(path: string, options: { query?: Record<string, string> } = {}): Promise<T> {
+    return this.request<T>(path, options);
+  }
+
   private async refresh(refreshToken: string): Promise<StoredAuth> {
     try {
       const next = tokenResponse(await this.request<unknown>('/v1/auth/refresh', { method: 'POST', body: { refreshToken } }));

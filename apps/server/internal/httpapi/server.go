@@ -18,11 +18,16 @@ type Server struct {
 	auth          *auth.Service
 	sync          *syncservice.Service
 	organizations *organization.Service
+	kernels       kernelReleaseAPI
 }
 
 func NewServer(cfg config.Config, authService *auth.Service, syncService *syncservice.Service,
-	organizationService *organization.Service) *Server {
-	return &Server{config: cfg, auth: authService, sync: syncService, organizations: organizationService}
+	organizationService *organization.Service, kernelServices ...kernelReleaseAPI) *Server {
+	var kernels kernelReleaseAPI
+	if len(kernelServices) > 0 {
+		kernels = kernelServices[0]
+	}
+	return &Server{config: cfg, auth: authService, sync: syncService, organizations: organizationService, kernels: kernels}
 }
 
 func (s *Server) Handler() http.Handler {
@@ -69,6 +74,14 @@ func (s *Server) Handler() http.Handler {
 		r.Get("/changes", s.pullChanges)
 		r.Put("/profile-states", s.putProfileState)
 		r.Get("/profile-states", s.listProfileStates)
+	})
+	router.Route("/v1/kernel/releases", func(r chi.Router) {
+		r.Get("/latest", s.latestKernelRelease)
+		r.Get("/{version}", s.exactKernelRelease)
+	})
+	router.Route("/v1/admin/kernel/releases", func(r chi.Router) {
+		r.Post("/", s.publishKernelRelease)
+		r.Post("/{version}/status", s.updateKernelReleaseStatus)
 	})
 	return router
 }

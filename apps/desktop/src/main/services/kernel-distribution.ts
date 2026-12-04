@@ -3,6 +3,7 @@ import { spawnSync } from 'node:child_process';
 import {
   accessSync,
   constants,
+  cpSync,
   existsSync,
   lstatSync,
   mkdirSync,
@@ -63,8 +64,10 @@ export class KernelDistributionService {
     const executablePath = activeVersion
       ? join(this.kernelsDir, 'current', this.manifest(activeVersion).executable)
       : undefined;
+    const trusted = this.publicKey !== undefined ||
+      (activeVersion !== undefined && this.isBundledImport(activeVersion));
     return {
-      available: Boolean(activeVersion && executablePath && usableExecutable(executablePath) && this.publicKey),
+      available: Boolean(activeVersion && executablePath && usableExecutable(executablePath) && trusted),
       trustedKeyConfigured: this.publicKey !== undefined,
       activeVersion,
       executablePath: executablePath && existsSync(executablePath) ? executablePath : undefined,
@@ -106,6 +109,7 @@ export class KernelDistributionService {
       }
       mkdirSync(dirname(destination), { recursive: true, mode: 0o700 });
       writeFileSync(join(staging, 'installed-at.json'), `${JSON.stringify({ installedAt: new Date().toISOString() })}\n`, { mode: 0o600 });
+      mkdirSync(dirname(destination), { recursive: true, mode: 0o700 });
       renameSync(staging, destination);
       // 暂存目录刚完成同一套验签与哈希；原子改名后直接切换，避免外置盘再读一遍完整内核。
       this.switchActive(manifest.kernelVersion);
@@ -114,6 +118,59 @@ export class KernelDistributionService {
       rmSync(staging, { recursive: true, force: true });
       if (error instanceof ShadowEdgeError) throw error;
       throw invalid(`内核包安装失败: ${error instanceof Error ? error.message : String(error)}`, error);
+    }
+  }
+
+  /**
+   * App 内置内核位于随 App 替换的目录中。首次见到该版本时复制到用户数据目录，
+   * 之后即使 App 升级，已固定该版本的历史环境仍能离线启动。
+   */
+  importBundled(version: string, executablePath: string): KernelDistributionStatus {
+    assertVersion(version);
+    const executable = resolve(executablePath);
+    const destination = join(this.kernelsDir, 'versions', version);
+    if (existsSync(destination)) {
+      this.verifyVersion(version);
+      return this.getStatus();
+    }
+    if (!usableExecutable(executable)) {
+      throw new ShadowEdgeError('E_KERNEL_NOT_INSTALLED', 'App 内置内核不存在或不可执行');
+    }
+
+    const layout = bundledPayloadLayout(executable);
+    mkdirSync(this.kernelsDir, { recursive: true, mode: 0o700 });
+    const staging = join(this.kernelsDir, `.bundled-${randomUUID()}`);
+    mkdirSync(staging, { mode: 0o700 });
+    try {
+      const payload = join(staging, 'payload');
+      cpSync(layout.root, payload, { recursive: true, verbatimSymlinks: true, preserveTimestamps: true });
+      const copiedExecutable = join(payload, layout.executableRelative);
+      if (!usableExecutable(copiedExecutable)) {
+        throw invalid('复制后的 App 内置内核不可执行');
+      }
+      const files = walk(payload);
+      if (files.length === 0 || files.length > MAX_FILES) throw invalid('内置内核文件数量无效');
+      const manifest: KernelPackageManifest = {
+        format: 'shadowedge-kernel-package', version: 1, kernelVersion: version,
+        platform: hostPlatform(), arch: process.arch, executable: layout.executableRelative,
+        createdAt: new Date().toISOString(), files,
+      };
+      writeFileSync(join(staging, 'kernel-manifest.json'), JSON.stringify(manifest), { mode: 0o600 });
+      writeFileSync(join(staging, 'kernel-origin.json'), JSON.stringify({
+        format: 'shadowedge-bundled-kernel', version: 1, kernelVersion: version,
+        importedAt: new Date().toISOString(),
+      }), { mode: 0o600 });
+      writeFileSync(join(staging, 'installed-at.json'), `${JSON.stringify({ installedAt: new Date().toISOString() })}\n`, { mode: 0o600 });
+      mkdirSync(dirname(destination), { recursive: true, mode: 0o700 });
+      renameSync(staging, destination);
+      return this.getStatus();
+    } catch (error) {
+      rmSync(staging, { recursive: true, force: true });
+      if (error instanceof ShadowEdgeError) throw error;
+      if (isErrno(error, 'ENOSPC')) {
+        throw new ShadowEdgeError('E_KERNEL_UPDATE_DISK_SPACE', '磁盘空间不足，无法保留旧版内置内核', { cause: error });
+      }
+      throw invalid(`保留 App 内置内核失败: ${error instanceof Error ? error.message : String(error)}`, error);
     }
   }
 
@@ -140,7 +197,14 @@ export class KernelDistributionService {
       throw new ShadowEdgeError('E_KERNEL_VERSION_NOT_FOUND', `环境固定的内核版本 ${version} 未安装`);
     }
     const manifest = this.manifest(version);
-    this.verifySignature(manifest, parseSignature(readJson(join(versionDir, 'kernel-signature.json'))));
+    const signaturePath = join(versionDir, 'kernel-signature.json');
+    if (existsSync(signaturePath)) {
+      this.verifySignature(manifest, parseSignature(readJson(signaturePath)));
+    } else if (!this.isBundledImport(version)) {
+      throw new ShadowEdgeError('E_KERNEL_SIGNATURE_INVALID', '内核缺少有效签名或 App 内置导入记录');
+    } else {
+      this.verifyPlatform(manifest);
+    }
     verifyPayload(versionDir, manifest);
     if (!usableExecutable(join(versionDir, 'payload', manifest.executable))) {
       throw invalid('缓存内核可执行文件不存在或不可执行');
@@ -181,8 +245,22 @@ export class KernelDistributionService {
       !verify(null, Buffer.from(JSON.stringify(manifest)), this.publicKey, Buffer.from(signature.signature, 'base64'))) {
       throw new ShadowEdgeError('E_KERNEL_SIGNATURE_INVALID', '内核包签名不受信任或清单已被篡改');
     }
+    this.verifyPlatform(manifest);
+  }
+
+  private verifyPlatform(manifest: KernelPackageManifest): void {
     if (manifest.platform !== hostPlatform() || manifest.arch !== process.arch) {
       throw invalid('内核包的平台或架构与本机不匹配');
+    }
+  }
+
+  private isBundledImport(version: string): boolean {
+    try {
+      const value = readJson(join(this.kernelsDir, 'versions', version, 'kernel-origin.json'));
+      return isRecord(value) && value.format === 'shadowedge-bundled-kernel' &&
+        value.version === 1 && value.kernelVersion === version;
+    } catch {
+      return false;
     }
   }
 
@@ -344,6 +422,26 @@ function hostPlatform(): Platform {
   if (process.platform === 'darwin') return 'macos';
   if (process.platform === 'win32') return 'windows';
   return 'linux';
+}
+
+function bundledPayloadLayout(executable: string): { root: string; executableRelative: string } {
+  const parts = executable.split(sep);
+  const appIndex = parts.lastIndexOf('Chromium.app');
+  if (process.platform === 'darwin' && appIndex >= 0) {
+    return {
+      root: parts.slice(0, appIndex).join(sep) || sep,
+      executableRelative: parts.slice(appIndex).join('/'),
+    };
+  }
+  const expectedName = process.platform === 'win32' ? 'chrome.exe' : 'chrome';
+  if (basename(executable) === expectedName) {
+    return { root: dirname(executable), executableRelative: expectedName };
+  }
+  throw invalid('无法识别 App 内置内核的目录结构');
+}
+
+function isErrno(error: unknown, code: string): boolean {
+  return typeof error === 'object' && error !== null && 'code' in error && error.code === code;
 }
 
 function usableExecutable(path: string): boolean {

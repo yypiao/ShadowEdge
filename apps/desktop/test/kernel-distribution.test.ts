@@ -103,6 +103,38 @@ describe('签名内核离线分发与回滚', () => {
     }));
   });
 
+  it('App 内置内核首次导入后独立保留，源 App 目录消失仍可验签解析', () => {
+    const dataDir = join(dir, 'bundled-data');
+    const sourceRoot = join(dir, 'App.app/Contents/Resources/kernel');
+    const executable = join(sourceRoot, 'Chromium.app/Contents/MacOS/Chromium');
+    mkdirSync(join(executable, '..'), { recursive: true });
+    writeFileSync(executable, '#!/bin/sh\necho bundled\n', { mode: 0o700 });
+    writeFileSync(join(sourceRoot, 'marker.txt'), 'bundled-marker');
+    symlinkSync('marker.txt', join(sourceRoot, 'marker-link'));
+
+    const service = new KernelDistributionService(dataDir);
+    service.importBundled('bundled-1.0.0', executable);
+    service.activate('bundled-1.0.0');
+    expect(service.getStatus()).toMatchObject({
+      available: true, trustedKeyConfigured: false, activeVersion: 'bundled-1.0.0',
+    });
+    expect(readlinkSync(join(dataDir, 'kernels/versions/bundled-1.0.0/payload/marker-link')))
+      .toBe('marker.txt');
+
+    // 模拟 App 更新：旧 App 包中的内置目录被删除，用户数据目录中的副本必须仍可用。
+    rmSync(join(dir, 'App.app'), { recursive: true, force: true });
+    expect(() => service.importBundled('bundled-1.0.0', executable)).not.toThrow();
+    expect(service.getExecutablePath('bundled-1.0.0')).toContain(
+      join('versions', 'bundled-1.0.0', 'payload'),
+    );
+    expect(() => service.verifyVersion('bundled-1.0.0')).not.toThrow();
+
+    writeFileSync(join(dataDir, 'kernels/versions/bundled-1.0.0/payload/marker.txt'), 'tampered');
+    expect(() => service.verifyVersion('bundled-1.0.0')).toThrowError(expect.objectContaining({
+      code: 'E_KERNEL_PACKAGE_INVALID',
+    }));
+  });
+
   it('清单中的自定义可执行路径能传到运行时，不只支持默认 Chromium 路径', () => {
     const dataDir = join(dir, 'data');
     const service = new KernelDistributionService(dataDir, { publicKey });

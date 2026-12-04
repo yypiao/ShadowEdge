@@ -69,20 +69,18 @@ export class KernelRuntimeService {
     const bundled = this.bundledKernel && usableExecutable(this.bundledKernel.executablePath)
       ? this.bundledKernel
       : undefined;
-    // 安装包内核对迁移环境而言就是已固定版本，不再要求用户重复安装内核包。
-    if (profile?.kernelVersion && bundled?.version === profile.kernelVersion) {
-      return { path: bundled.executablePath, source: 'environment' };
-    }
     if (profile?.kernelVersion) {
       const pinned = this.resolveInstalled?.(profile.kernelVersion) ??
         installedExecutable(this.dataDir, profile.kernelVersion);
-      if (!usableExecutable(pinned)) {
-        throw new ShadowEdgeError(
-          'E_KERNEL_VERSION_NOT_FOUND',
-          `环境固定的内核版本 ${profile.kernelVersion} 未安装或不可执行`,
-        );
+      if (usableExecutable(pinned)) return { path: pinned, source: 'installed' };
+      // 兼容尚未完成首次导入的旧安装；导入成功后始终优先使用受管副本并验签。
+      if (bundled?.version === profile.kernelVersion && usableExecutable(bundled.executablePath)) {
+        return { path: bundled.executablePath, source: 'environment' };
       }
-      return { path: pinned, source: 'installed' };
+      throw new ShadowEdgeError(
+        'E_KERNEL_VERSION_NOT_FOUND',
+        `环境固定的内核版本 ${profile.kernelVersion} 未安装或不可执行`,
+      );
     }
     if (this.config.executablePath) {
       return usableExecutable(this.config.executablePath)

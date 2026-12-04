@@ -32,6 +32,22 @@ describe('Patchright 驱动启动配置', () => {
     expect(args).toContain('--force-webrtc-ip-handling-policy=disable_non_proxied_udp');
   });
 
+  it('恢复 Chromium HTTPS 升级，同时保留 Patchright 其他默认禁用项', () => {
+    const { args, ignoredDefaultArgs } = buildLaunchConfig(makeSpec());
+    const replacement = args.find((arg) => arg.startsWith('--disable-features='));
+    const original = ignoredDefaultArgs.find((arg) => arg.startsWith('--disable-features='));
+    expect(replacement).toBeDefined();
+    expect(original).toBeDefined();
+
+    const features = (arg: string | undefined) =>
+      new Set(arg?.slice('--disable-features='.length).split(',') ?? []);
+    const replaced = features(replacement);
+    expect(replaced.has('HttpsUpgrades')).toBe(false);
+    expect([...replaced].sort()).toEqual(
+      [...features(original)].filter((feature) => feature !== 'HttpsUpgrades').sort(),
+    );
+  });
+
   it('多实例分别使用自身环境名并保留额外参数顺序', () => {
     const spec = makeSpec({ extraArgs: ['--window-name=caller-override'] });
     spec.profile.name = '英国2 · TikTok';

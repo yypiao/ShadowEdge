@@ -30,6 +30,12 @@ func errorStatus(code string) int {
 		return http.StatusForbidden
 	case "E_ORG_NOT_FOUND", "E_ORG_MEMBER_NOT_FOUND", "E_ORG_INVITATION_NOT_FOUND":
 		return http.StatusNotFound
+	case "E_KERNEL_VERSION_NOT_FOUND":
+		return http.StatusNotFound
+	case "E_KERNEL_RELEASE_REVOKED":
+		return http.StatusGone
+	case "E_KERNEL_UPDATE_INCOMPATIBLE":
+		return http.StatusConflict
 	case "E_ORG_MEMBER_EXISTS", "E_ORG_INVITATION_EXISTS", "E_ORG_CONCURRENT_UPDATE",
 		"E_ORG_INVITATION_INVALID_STATE", "E_ORG_LAST_OWNER":
 		return http.StatusConflict
@@ -39,6 +45,10 @@ func errorStatus(code string) int {
 		return http.StatusConflict
 	case "E_AUTH_RATE_LIMITED":
 		return http.StatusTooManyRequests
+	case "E_KERNEL_UPDATE_UNAVAILABLE":
+		return http.StatusServiceUnavailable
+	case "E_KERNEL_UPDATE_DOWNLOAD_FAILED":
+		return http.StatusBadGateway
 	default:
 		return http.StatusBadRequest
 	}

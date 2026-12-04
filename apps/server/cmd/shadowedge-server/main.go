@@ -14,6 +14,7 @@ import (
 	"github.com/yypiao/ShadowEdge/apps/server/internal/auth"
 	"github.com/yypiao/ShadowEdge/apps/server/internal/config"
 	"github.com/yypiao/ShadowEdge/apps/server/internal/httpapi"
+	"github.com/yypiao/ShadowEdge/apps/server/internal/kernelrelease"
 	"github.com/yypiao/ShadowEdge/apps/server/internal/mail"
 	"github.com/yypiao/ShadowEdge/apps/server/internal/organization"
 	"github.com/yypiao/ShadowEdge/apps/server/internal/store"
@@ -48,9 +49,21 @@ func run() error {
 	authService := auth.NewService(db, mail.NewSMTP(cfg.SMTPURL, cfg.MailFrom), cfg)
 	syncService := syncservice.NewService(db, keyVault)
 	organizationService := organization.NewService(db)
+	s3Signer, err := kernelrelease.NewS3Signer(kernelrelease.S3Config{
+		Endpoint: cfg.KernelS3Endpoint, Region: cfg.KernelS3Region, Bucket: cfg.KernelS3Bucket,
+		AccessKeyID: cfg.KernelS3AccessKeyID, SecretAccessKey: cfg.KernelS3SecretAccessKey,
+	})
+	if err != nil {
+		return fmt.Errorf("内核 S3 配置无效: %w", err)
+	}
+	var kernelSigner kernelrelease.DownloadURLSigner
+	if s3Signer != nil {
+		kernelSigner = s3Signer
+	}
+	kernelReleaseService := kernelrelease.NewService(kernelrelease.NewSQLStore(db), cfg.KernelInternalUserIDs, kernelSigner)
 	server := &http.Server{
 		Addr:              fmt.Sprintf("0.0.0.0:%d", cfg.Port),
-		Handler:           httpapi.NewServer(cfg, authService, syncService, organizationService).Handler(),
+		Handler:           httpapi.NewServer(cfg, authService, syncService, organizationService, kernelReleaseService).Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       60 * time.Second,
 		WriteTimeout:      60 * time.Second,

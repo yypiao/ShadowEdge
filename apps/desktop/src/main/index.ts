@@ -25,6 +25,8 @@ import { AccountRepository } from './services/account-repository.js';
 import { AuditLog, SessionRepository } from './services/local-records.js';
 import { KernelRuntimeService } from './services/kernel-runtime.js';
 import { KernelDistributionService } from './services/kernel-distribution.js';
+import { KernelReleaseClient } from './services/kernel-release-client.js';
+import { KernelUpdateService } from './services/kernel-update-service.js';
 import { selectKernelPackageDialog } from './services/kernel-distribution-dialog.js';
 import { RpaRepository } from './services/rpa-repository.js';
 import { StorageStateRepository } from './services/storage-state-repository.js';
@@ -192,6 +194,18 @@ function registerIpc(): void {
       ? readFileSync(process.env.SHADOWEDGE_KERNEL_PUBLIC_KEY_PATH, 'utf8')
       : undefined);
   const kernelDistribution = new KernelDistributionService(dataDir, { publicKey: trustedKernelKey });
+  const bundledKernel = bundledKernelRuntime();
+  let preservedBundledVersion: string | undefined;
+  if (bundledKernel) {
+    try {
+      kernelDistribution.importBundled(bundledKernel.version, bundledKernel.executablePath);
+      kernelDistribution.activate(bundledKernel.version);
+      preservedBundledVersion = bundledKernel.version;
+    } catch (error) {
+      // 导入失败不阻止 App 使用当前内置内核，但不能把历史环境贸然固定到该版本。
+      logger.error('保留 App 内置内核失败；请检查磁盘空间和权限', { error: String(error) });
+    }
+  }
   const kernelRuntime = new KernelRuntimeService(
     dataDir,
     process.env,
@@ -201,12 +215,15 @@ function registerIpc(): void {
       const status = kernelDistribution.getStatus();
       return status.available ? status.executablePath : undefined;
     },
-    bundledKernelRuntime(),
+    bundledKernel,
   );
-  const defaultKernelVersion = kernelRuntime.getStatus().source === 'installed'
-    ? kernelDistribution.getStatus().activeVersion
-    : undefined;
-  const pinnedProfiles = profiles.pinMissingKernelVersions(defaultKernelVersion);
+  const defaultKernelVersion = (): string | undefined => {
+    if (bundledKernel) return preservedBundledVersion;
+    return kernelRuntime.getStatus().source === 'installed'
+      ? kernelDistribution.getStatus().activeVersion
+      : undefined;
+  };
+  const pinnedProfiles = profiles.pinMissingKernelVersions(defaultKernelVersion());
   if (pinnedProfiles > 0) logger.info('历史环境已固定当前内核版本', { profiles: pinnedProfiles });
 
   const mihomoRoutes = new MihomoRouteManager({
@@ -232,6 +249,19 @@ function registerIpc(): void {
     auth: authClient, keys: workspaceKeys, states: storageStateRepo, db: handle,
   });
 
+  const kernelUpdate = new KernelUpdateService({
+    dataDir,
+    releases: new KernelReleaseClient(authClient, app.getVersion()),
+    getCurrentVersion: () => kernelDistribution.getStatus().activeVersion,
+    install: async (archivePath) => {
+      if ((await activeKernel?.listActive() ?? []).length > 0) {
+        throw new ShadowEdgeError('E_PROFILE_BUSY', '请先停止全部环境，再安装并切换内核');
+      }
+      return kernelDistribution.install(archivePath);
+    },
+    onStateChange: (state) => sendRendererEvent(mainWindow, 'kernelUpdate:stateChanged', state),
+  });
+
   const deps: HandlerDeps = {
     logger: logger.child({ component: 'handlers' }),
     mihomoRoutes,
@@ -251,6 +281,8 @@ function registerIpc(): void {
     sessions,
     kernelRuntime,
     kernelDistribution,
+    kernelUpdate,
+    defaultKernelVersion,
     selectKernelPackage: selectKernelPackageDialog,
     rpaArtifactsDir: join(dataDir, 'rpa'),
     profilesDir,

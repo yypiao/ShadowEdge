@@ -50,6 +50,7 @@ import type {
   RpaWorkflowInput,
   Uuid,
 } from './types.js';
+import type { KernelUpdateCheckInput, KernelUpdateState, KernelUpdateVersionInput } from './kernel-release.js';
 import type {
   AuthForgotPasswordInput,
   AuthLoginInput,
@@ -81,7 +82,8 @@ import type {
   PendingOrganizationInvitation,
 } from './organization.js';
 import type {
-  PersonalSyncStatus, SyncNowResult, SyncRecoveryKeyResult, SyncRestoreInput, SyncRestoreResult,
+  PersonalSyncStatus, SyncConflictItem, SyncNowResult, SyncRecoveryKeyResult,
+  SyncResolveConflictInput, SyncResolveConflictResult, SyncRestoreInput, SyncRestoreResult,
 } from './personal-sync.js';
 import type { ErrorPayload } from './errors.js';
 import type { Result } from './result.js';
@@ -131,6 +133,8 @@ export interface IpcApi {
 
   'sync:getStatus': () => PersonalSyncStatus;
   'sync:now': () => SyncNowResult;
+  'sync:listConflicts': () => SyncConflictItem[];
+  'sync:resolveConflict': (input: SyncResolveConflictInput) => SyncResolveConflictResult;
   'sync:getRecoveryKey': () => SyncRecoveryKeyResult;
   'sync:restore': (input: SyncRestoreInput) => SyncRestoreResult;
 
@@ -232,6 +236,12 @@ export interface IpcApi {
   'kernelDistribution:status': () => KernelDistributionStatus;
   'kernelDistribution:install': () => KernelPackageInstallResult;
   'kernelDistribution:activate': (input: { version: string }) => KernelDistributionStatus;
+  'kernelUpdate:getState': () => KernelUpdateState;
+  'kernelUpdate:check': (input?: KernelUpdateCheckInput) => KernelUpdateState;
+  'kernelUpdate:download': (input: KernelUpdateVersionInput) => KernelUpdateState;
+  'kernelUpdate:cancel': () => KernelUpdateState;
+  'kernelUpdate:installPending': () => KernelUpdateState;
+  'kernelUpdate:retry': (input: KernelUpdateVersionInput) => KernelUpdateState;
 
   'proxy:list': () => ProxyCredential[];
   'proxy:upsert': (input: ProxyCredentialInput) => ProxyCredential;
@@ -288,6 +298,7 @@ export interface IpcEvents {
   'proxy:routeChanged': ProfileProxyStatus;
   'rpa:progress': { runId: Uuid; step: string; percent: number };
   'sync:progress': { profileId: Uuid; percent: number };
+  'kernelUpdate:stateChanged': KernelUpdateState;
   'app:toast': { level: 'info' | 'warn' | 'error'; message: string };
 }
 
@@ -321,6 +332,8 @@ export const IPC_CHANNELS: IpcChannel[] = [
   'configurationBinding:retry',
   'sync:getStatus',
   'sync:now',
+  'sync:listConflicts',
+  'sync:resolveConflict',
   'sync:getRecoveryKey',
   'sync:restore',
   'profile:list',
@@ -370,6 +383,12 @@ export const IPC_CHANNELS: IpcChannel[] = [
   'kernelDistribution:status',
   'kernelDistribution:install',
   'kernelDistribution:activate',
+  'kernelUpdate:getState',
+  'kernelUpdate:check',
+  'kernelUpdate:download',
+  'kernelUpdate:cancel',
+  'kernelUpdate:installPending',
+  'kernelUpdate:retry',
   'proxy:list',
   'proxy:upsert',
   'proxy:revealSecret',
@@ -413,5 +432,6 @@ export const IPC_EVENTS: IpcEventName[] = [
   'proxy:routeChanged',
   'rpa:progress',
   'sync:progress',
+  'kernelUpdate:stateChanged',
   'app:toast',
 ];

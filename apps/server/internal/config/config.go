@@ -21,6 +21,13 @@ type Config struct {
 	TrustProxy               bool
 	AccessTokenSeconds       int64
 	RefreshTokenSeconds      int64
+	KernelPublishToken       string
+	KernelInternalUserIDs    map[string]struct{}
+	KernelS3Endpoint         string
+	KernelS3Region           string
+	KernelS3Bucket           string
+	KernelS3AccessKeyID      string
+	KernelS3SecretAccessKey  string
 }
 
 func Load() (Config, error) {
@@ -34,6 +41,13 @@ func Load() (Config, error) {
 		SyncMasterKey: os.Getenv("SYNC_MASTER_KEY"), SMTPURL: os.Getenv("SMTP_URL"), MailFrom: env("MAIL_FROM", "ShadowEdge <no-reply@localhost>"),
 		RequireEmailVerification: boolEnv("AUTH_REQUIRE_EMAIL_VERIFICATION"),
 		TrustProxy:               boolEnv("TRUST_PROXY"), AccessTokenSeconds: 15 * 60, RefreshTokenSeconds: 30 * 24 * 60 * 60,
+		KernelPublishToken: os.Getenv("KERNEL_PUBLISH_TOKEN"), KernelInternalUserIDs: parseIDSet(os.Getenv("KERNEL_INTERNAL_USER_IDS")),
+		KernelS3Endpoint: os.Getenv("KERNEL_S3_ENDPOINT"), KernelS3Region: os.Getenv("KERNEL_S3_REGION"),
+		KernelS3Bucket: os.Getenv("KERNEL_S3_BUCKET"), KernelS3AccessKeyID: os.Getenv("KERNEL_S3_ACCESS_KEY"),
+		KernelS3SecretAccessKey: os.Getenv("KERNEL_S3_SECRET_KEY"),
+	}
+	if cfg.KernelPublishToken != "" && len(cfg.KernelPublishToken) < 32 {
+		return Config{}, errors.New("KERNEL_PUBLISH_TOKEN 至少需要 32 位；留空则禁用内核发布接口")
 	}
 	for origin := range strings.SplitSeq(os.Getenv("CORS_ORIGIN"), ",") {
 		if value := strings.TrimSpace(origin); value != "" {
@@ -65,6 +79,16 @@ func env(key, fallback string) string {
 func boolEnv(key string) bool {
 	value := os.Getenv(key)
 	return value != "" && strings.EqualFold(value, "true")
+}
+
+func parseIDSet(value string) map[string]struct{} {
+	result := map[string]struct{}{}
+	for item := range strings.SplitSeq(value, ",") {
+		if id := strings.TrimSpace(item); id != "" {
+			result[id] = struct{}{}
+		}
+	}
+	return result
 }
 
 func loadRepositoryEnv() {

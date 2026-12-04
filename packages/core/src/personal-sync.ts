@@ -4,9 +4,12 @@ import type {
   ProxyResourceRoute, RpaSchedule, RpaWorkflow, Uuid,
 } from './types.js';
 
-export type SyncResourceType =
-  | 'profile' | 'proxy' | 'profile-group' | 'account-credential'
-  | 'rpa-workflow' | 'rpa-schedule' | 'proxy-resource-route';
+export const SYNC_RESOURCE_TYPES = [
+  'profile', 'proxy', 'profile-group', 'account-credential',
+  'rpa-workflow', 'rpa-schedule', 'proxy-resource-route',
+] as const;
+
+export type SyncResourceType = typeof SYNC_RESOURCE_TYPES[number];
 
 export interface SyncCipherEnvelope {
   ciphertext: string;
@@ -69,6 +72,36 @@ export interface SyncNowResult {
   conflicts: number;
   latestChangeSeq: number;
   syncedAt: IsoDateTime;
+}
+
+export type SyncConflictChoice = 'local' | 'remote';
+
+export interface SyncConflictVersion {
+  deleted: boolean;
+  /** 密钥不可用时仍可处理本地版本，但不能查看或应用云端正文。 */
+  readable: boolean;
+  name: string;
+  detail?: string;
+  updatedAt?: IsoDateTime;
+}
+
+export interface SyncConflictItem {
+  resourceType: SyncResourceType;
+  resourceId: Uuid;
+  detectedAt: IsoDateTime;
+  local: SyncConflictVersion;
+  remote: SyncConflictVersion;
+}
+
+export interface SyncResolveConflictInput {
+  resourceType: SyncResourceType;
+  resourceId: Uuid;
+  choice: SyncConflictChoice;
+}
+
+export interface SyncResolveConflictResult {
+  remainingConflicts: number;
+  pendingResources: number;
 }
 
 export interface SyncRecoveryKeyResult {
