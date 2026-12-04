@@ -155,7 +155,8 @@ describe('Clash Verge 节点选择与桌面路由', () => {
     check.mockClear();
     acquired = [];
     releases = 0;
-    await handlers['profile:checkProxyChain'](profile.id);
+    const chain = await handlers['profile:checkProxyChain'](profile.id);
+    expect(chain.primaryUpstream?.proxyId).toBe(upstream.id);
     expect(check).toHaveBeenCalledWith(
       expect.objectContaining({ id: 'ordinary', host: '10.0.0.1', port: 8101 }),
       'ordinary-secret',
@@ -164,8 +165,8 @@ describe('Clash Verge 节点选择与桌面路由', () => {
         fallbackUpstream: undefined,
       },
     );
-    expect(acquired).toEqual(['日本 AWS']);
-    expect(releases).toBe(1);
+    expect(acquired).toEqual(['日本 AWS', '日本 AWS']);
+    expect(releases).toBe(2);
   });
 
   it('内置本地代理可作为主出口或前置解析，不查询凭据且支持独立链路', async () => {

@@ -29,20 +29,26 @@ function maskedHost(host: string): string {
   return `${labels[0]!.slice(0, 2)}***.${labels.slice(1).join('.')}`;
 }
 
+export function proxyEndpointLabel(proxy: ProxyCredential): string {
+  return proxy.provider === 'clash-verge'
+    ? 'Clash Verge 独立节点'
+    : `${maskedHost(proxy.host)}:${proxy.port}`;
+}
+
+export function proxyNameLabel(proxy: ProxyCredential): string {
+  return proxy.provider === 'clash-verge' ? proxy.externalRef ?? proxy.label : proxy.label;
+}
+
 function upstreamRouteLabel(proxies: ProxyCredential[], upstreamId: string): string {
   if (upstreamId === LOCAL_BACKUP_PROXY_ID) return '本地代理';
   return proxies.find((item) => item.id === upstreamId)?.label ?? '前置代理不可用';
 }
 
 export function proxyRouteLabel(proxy: ProxyCredential, proxies: ProxyCredential[] = [], upstreamId?: string): string {
-  if (proxy.provider === 'clash-verge') {
-    const exit = `${proxy.externalRef ?? proxy.label} · Clash Verge 独立节点`;
-    if (!upstreamId) return exit;
-    return `${upstreamRouteLabel(proxies, upstreamId)} → ${exit}`;
-  }
-  const exit = `${maskedHost(proxy.host)}:${proxy.port}`;
-  if (!upstreamId) return `${proxy.label} · ${exit}`;
-  return `${proxy.label} · ${upstreamRouteLabel(proxies, upstreamId)} → ${exit}`;
+  const exit = `${proxyNameLabel(proxy)} · ${proxyEndpointLabel(proxy)}`;
+  if (!upstreamId) return exit;
+  if (proxy.provider === 'clash-verge') return `${upstreamRouteLabel(proxies, upstreamId)} → ${exit}`;
+  return `${proxy.label} · ${upstreamRouteLabel(proxies, upstreamId)} → ${proxyEndpointLabel(proxy)}`;
 }
 
 export function localProxyRouteLabel(proxies: ProxyCredential[] = [], upstreamId?: string): string {

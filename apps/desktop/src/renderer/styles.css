@@ -138,9 +138,56 @@ input[type="checkbox"] { width: 14px; height: 14px; margin: 0; border-radius: 4p
 .profile-tag { display: inline-flex; align-items: center; gap: 4px; padding: 4px 7px; border: 1px solid #e8eaf0; border-radius: 5px; color: #737b8c; background: #fafbfc; font-size: 9px; }
 .profile-tag.accent { border-color: #e4e7fc; color: #6975c5; background: #f5f6ff; }
 .profile-route { min-height: 29px; margin: -4px 0 9px; color: #a76f2d; font-size: 10px; line-height: 1.5; }
-.profile-network > div:first-child { margin-top: 0 !important; border: 1px solid #eceef3; background: #fafbfc !important; }
+.proxy-chain-panel { overflow: hidden; border: 1px solid #e7eaf1; border-radius: 9px; color: #596275; background: #f8f9fc; font-size: 10px; line-height: 1.5; }
+.proxy-chain-header { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 10px 11px; }
+.proxy-chain-header > div { display: flex; align-items: center; min-width: 0; gap: 6px; }
+.proxy-chain-header svg { color: #6c79d5; }
+.proxy-chain-header strong { color: #3c4559; font-size: 11px; font-weight: 620; }
+.proxy-chain-header span { padding-left: 6px; border-left: 1px solid #dde1e9; color: #949cac; font-size: 9px; }
 .profile-network button { min-height: 26px; padding: 4px 7px; border: 1px solid #dfe2e9; border-radius: 5px; color: #616a7d; background: white; font-size: 9px; }
-.profile-network input { min-height: 26px; padding: 4px 6px; border: 1px solid #dfe2e9; border-radius: 5px; font-size: 9px; }
+.proxy-check-button { display: inline-flex; flex: 0 0 auto; align-items: center; gap: 4px; cursor: pointer; }
+.proxy-check-button:not(:disabled):hover { border-color: #b9c1eb; color: #5968c7; background: #f5f6ff; }
+.proxy-check-button:disabled { cursor: wait; opacity: .65; }
+.proxy-line-list { display: grid; gap: 7px; padding: 0 9px; }
+.proxy-line-card { overflow: hidden; border: 1px solid #e6e9f0; border-radius: 7px; background: #fff; }
+.proxy-line-card[data-kind="backup"] { background: #fdfdfd; }
+.proxy-line-heading { display: flex; align-items: center; justify-content: space-between; gap: 7px; padding: 8px 9px 6px; }
+.proxy-line-title { display: flex; align-items: center; min-width: 0; gap: 5px; }
+.proxy-line-title strong { color: #3d4659; font-size: 10px; font-weight: 620; white-space: nowrap; }
+.proxy-line-marker { flex: 0 0 auto; width: 6px; height: 6px; border-radius: 50%; background: #7180df; box-shadow: 0 0 0 3px #eef0ff; }
+.proxy-line-card[data-kind="backup"] .proxy-line-marker { background: #a0a7b5; box-shadow: 0 0 0 3px #f0f1f4; }
+.proxy-effective-badge { overflow: hidden; color: #929aab; font-size: 8px; text-overflow: ellipsis; white-space: nowrap; }
+.proxy-health-badge { flex: 0 0 auto; padding: 2px 6px; border-radius: 9px; color: #858e9f; background: #f0f1f4; font-size: 8px; line-height: 1.5; white-space: nowrap; }
+.proxy-health-badge[data-state="healthy"] { color: #237a5c; background: #eaf7f1; }
+.proxy-health-badge[data-state="failed"] { color: #b64652; background: #fff0f1; }
+.proxy-health-badge[data-state="checking"] { color: #6170cc; background: #eef0ff; }
+.proxy-hops { padding: 0 9px 8px; }
+.proxy-hop { display: flex; align-items: center; min-width: 0; gap: 7px; }
+.proxy-hop-label { display: inline-flex; flex: 0 0 29px; align-items: center; justify-content: center; padding: 2px 0; border-radius: 4px; color: #7b8497; background: #f1f3f7; font-size: 8px; }
+.proxy-hop-copy { display: flex; flex: 1; min-width: 0; align-items: baseline; gap: 6px; }
+.proxy-hop-copy strong { overflow: hidden; max-width: 55%; color: #4d5669; font-size: 10px; font-weight: 550; text-overflow: ellipsis; white-space: nowrap; }
+.proxy-hop-copy > span { overflow: hidden; flex: 1; color: #969eae; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 8px; text-overflow: ellipsis; white-space: nowrap; }
+.proxy-hop-connector { display: flex; align-items: center; height: 13px; margin-left: 14px; color: #a2aabc; font-size: 9px; line-height: 1; }
+.proxy-hop-connector span { width: 1px; height: 13px; margin-right: 4px; background: #dfe3eb; }
+.proxy-line-diagnostic { overflow: hidden; padding: 5px 9px; border-top: 1px solid #f6dfe2; color: #ae4a55; background: #fff7f7; font-size: 8px; text-overflow: ellipsis; white-space: nowrap; }
+.proxy-check-time { padding: 6px 11px 8px; color: #a0a7b4; font-size: 8px; text-align: right; }
+.proxy-route-notice { margin: 8px 9px 0; padding: 7px 8px; border-radius: 5px; color: #8b672d; background: #fff8e9; font-size: 9px; }
+.proxy-route-notice.recovered { color: #237a5c; background: #edf8f3; }
+.proxy-advanced-details { margin: 8px 9px 0; border-top: 1px solid #e7eaf0; }
+.proxy-advanced-details summary { display: flex; align-items: center; justify-content: space-between; padding: 8px 1px 6px; color: #737d90; cursor: pointer; font-size: 9px; list-style: none; }
+.proxy-advanced-details summary::-webkit-details-marker { display: none; }
+.proxy-advanced-details summary::before { content: '›'; margin-right: 5px; color: #9aa2b2; transform: rotate(0deg); }
+.proxy-advanced-details[open] summary::before { transform: rotate(90deg); }
+.proxy-advanced-details summary span { margin-left: auto; color: #a0a7b4; font-size: 8px; }
+.proxy-route-detail-list { display: grid; gap: 4px; padding: 2px 0 7px; color: #9a6a30; font-size: 8px; }
+.proxy-resource-content { padding-bottom: 8px; }
+.proxy-resource-content p { margin: 0 0 6px; color: #939bab; font-size: 8px; }
+.proxy-resource-route { display: flex; align-items: center; gap: 5px; margin-top: 4px; }
+.proxy-resource-route > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.proxy-resource-editor { display: flex; gap: 5px; margin-top: 6px; }
+.profile-network input { box-sizing: border-box; flex: 1; min-width: 0; min-height: 26px; padding: 4px 6px; border: 1px solid #dfe2e9; border-radius: 5px; font-size: 9px; }
+.proxy-chain-actions { display: flex; gap: 6px; padding: 8px 9px 9px; }
+.proxy-chain-empty { padding: 12px; color: #929aaa; text-align: center; }
 .fingerprint-line { display: flex; align-items: center; gap: 5px; margin-top: 10px; color: #9ba1af; font-size: 9px; }
 .fingerprint-line span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .profile-site-select { width: 100%; height: 30px; margin-top: 10px; padding: 4px 8px; border: 1px solid #e0e3eb; border-radius: 6px; color: #677084; background: white; font-size: 10px; }
