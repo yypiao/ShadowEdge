@@ -66,6 +66,7 @@ export const IPC_ACCESS_RULES: Readonly<Record<IpcChannel, IpcAccessRule>> = {
   'profile:launch': resource('profile:launch'),
   'profile:getProxyStatus': resource('profile:read'),
   'profile:checkProxyChain': resource('profile:read'),
+  'profile:checkProxyChainMany': resource('profile:read'),
   'profile:restorePrimaryProxy': resource('profile:write'),
   'profile:listProxyResourceRoutes': resource('profile:read'),
   'profile:upsertProxyResourceRoute': resource('profile:write'),

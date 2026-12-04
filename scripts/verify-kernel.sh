@@ -22,7 +22,8 @@ echo "binary version: $VER"
 PORT=19315
 read -r LAUNCH_TOKEN LAUNCH_KEK < <(node --input-type=module -e \
   "import { createKernelLaunchAuthorization } from '$REPO_ROOT/packages/kernel/dist/launch-token.js'; const a = createKernelLaunchAuthorization('verify-kernel'); console.log(a.token + ' ' + a.kekHex);")
-SHADOWEDGE_LAUNCH_KEK="$LAUNCH_KEK" "$BIN" --headless=new --disable-gpu --remote-debugging-port=$PORT \
+# 与 Patchright 默认参数一致，避免自检触发 macOS Keychain 的 Safe Storage 授权弹窗。
+SHADOWEDGE_LAUNCH_KEK="$LAUNCH_KEK" "$BIN" --headless=new --disable-gpu --use-mock-keychain --remote-debugging-port=$PORT \
   --shadowedge-launch-token="$LAUNCH_TOKEN" \
   --user-data-dir="$(mktemp -d /tmp/se-kernel-verify.XXXXXX)" about:blank &
 KPID=$!

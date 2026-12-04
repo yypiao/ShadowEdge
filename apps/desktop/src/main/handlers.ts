@@ -161,6 +161,28 @@ async function settleSequential<Input, Output>(
   return results;
 }
 
+async function settleConcurrent<Input, Output>(
+  items: Input[],
+  operation: (item: Input) => Promise<Output>,
+  concurrency: number,
+): Promise<Array<Result<Output, ErrorPayload>>> {
+  const results: Array<Result<Output, ErrorPayload>> = [];
+  let nextIndex = 0;
+  const worker = async () => {
+    while (nextIndex < items.length) {
+      const index = nextIndex++;
+      try {
+        results[index] = ok(await operation(items[index]!));
+      } catch (error) {
+        results[index] = err(toErrorPayload(error));
+      }
+    }
+  };
+  // 每个环境内部仍串行检查主备；环境间小并发避免批量检测耗时随数量线性增长。
+  await Promise.all(Array.from({ length: Math.min(concurrency, items.length) }, () => worker()));
+  return results;
+}
+
 export async function resolveDesktopProxy(
   deps: HandlerDeps,
   proxyId: Uuid,
@@ -942,18 +964,38 @@ export function createHandlers(deps: HandlerDeps): Handlers {
           return health;
         }
       };
-      // 主备串行强制实时检查，避免慢出口与并发外站请求互相抢占超时预算。
-      const primary = profile.proxyId ? await inspect(profile.proxyId, profile.proxyUpstreamId) : undefined;
-      const backup = profile.backupProxyId ? await inspect(profile.backupProxyId, profile.backupProxyUpstreamId) : undefined;
+      const upstreamResults = new Map<Uuid, ProxyHealth>();
+      const inspectUpstream = async (upstreamId: Uuid | undefined) => {
+        if (!upstreamId) return undefined;
+        const existing = upstreamResults.get(upstreamId);
+        if (existing) return existing;
+        const upstreamHealth = await inspect(upstreamId);
+        upstreamResults.set(upstreamId, upstreamHealth);
+        return upstreamHealth;
+      };
+      // 主备完整链路仍串行；各自前置自检与完整链路并行，不缩短任何网络超时。
+      const primaryRequest = profile.proxyId ? inspect(profile.proxyId, profile.proxyUpstreamId) : undefined;
+      const primaryUpstreamRequest = inspectUpstream(profile.proxyUpstreamId);
+      const primary = primaryRequest ? await primaryRequest : undefined;
+      const primaryUpstream = await primaryUpstreamRequest;
+      const backupRequest = profile.backupProxyId ? inspect(profile.backupProxyId, profile.backupProxyUpstreamId) : undefined;
+      const backupUpstreamRequest = inspectUpstream(profile.backupProxyUpstreamId);
+      const backup = backupRequest ? await backupRequest : undefined;
+      const backupUpstream = await backupUpstreamRequest;
       return {
         profileId,
         checkedAt: new Date().toISOString(),
         route,
         primary,
         backup,
+        primaryUpstream,
+        backupUpstream,
         restartRequired: kernel.isActive(profileId) && route.active !== 'primary',
       };
     },
+
+    'profile:checkProxyChainMany': async ({ profileIds }) =>
+      settleConcurrent(profileIds, (id) => handlers['profile:checkProxyChain'](id), 3),
 
     'profile:restorePrimaryProxy': async (profileId) => {
       const profile = requireProfile(profileId);

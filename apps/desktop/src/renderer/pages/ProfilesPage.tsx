@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { DragEvent, KeyboardEvent } from 'react';
-import type { BrowserProfile, ErrorPayload, PlatformPolicy, Result } from '@shadowedge/core';
+import type { BrowserProfile, ErrorPayload, PlatformPolicy, ProfileProxyChainStatus, Result } from '@shadowedge/core';
 import { LOCAL_BACKUP_PROXY_ID } from '@shadowedge/core/proxy';
 import { Icon } from '../components/Icon.js';
 import { ProfileInstanceIcon } from '../components/ProfileAppearanceEditor.js';
@@ -25,6 +25,8 @@ interface BatchFeedback {
   successCount: number;
   failures: Array<{ name: string; message: string }>;
   note?: string;
+  heading?: string;
+  warning?: boolean;
 }
 
 function batchFailures<T>(
@@ -42,7 +44,9 @@ export function ProfilesPage() {
   const [creating, setCreating] = useState(false);
   const [kernels, setKernels] = useState<Record<string, string | undefined>>({});
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
-  const [batchBusy, setBatchBusy] = useState<'launch' | 'close' | null>(null);
+  const [batchBusy, setBatchBusy] = useState<'launch' | 'close' | 'check' | null>(null);
+  const [chainResults, setChainResults] = useState<Record<string, ProfileProxyChainStatus>>({});
+  const [checkingIds, setCheckingIds] = useState<Set<string>>(new Set());
   const [pendingLaunches, setPendingLaunches] = useState<Set<string>>(new Set());
   const [editing, setEditing] = useState<{ profile: BrowserProfile; focusFingerprint: boolean } | null>(null);
   const [batchEditing, setBatchEditing] = useState(false);
@@ -237,6 +241,11 @@ export function ProfilesPage() {
   const closeTargets = selectedProfiles.filter(
     (profile) => profile.status === 'running' || profile.status === 'launching',
   );
+  const checkTargets = selectedProfiles.filter((profile) => profile.proxyId || profile.backupProxyId);
+
+  const recordChainResult = (result: ProfileProxyChainStatus) => {
+    setChainResults((current) => ({ ...current, [result.profileId]: result }));
+  };
 
   const saveOrder = async (next: BrowserProfile[]) => {
     if (orderSavingRef.current) return;
@@ -376,6 +385,48 @@ export function ProfilesPage() {
     }
   };
 
+  const checkSelected = async () => {
+    if (checkTargets.length === 0 || batchBusy) return;
+    setBatchBusy('check');
+    setCheckingIds(new Set(checkTargets.map((profile) => profile.id)));
+    try {
+      const results = await window.shadowedge.api['profile:checkProxyChainMany']({
+        profileIds: checkTargets.map((profile) => profile.id),
+      });
+      const checked: ProfileProxyChainStatus[] = [];
+      for (const result of results) {
+        if (!result.ok) continue;
+        checked.push(result.value);
+        recordChainResult(result.value);
+      }
+      const unhealthy = checked.filter((chain) =>
+        [chain.primary, chain.backup, chain.primaryUpstream, chain.backupUpstream]
+          .some((health) => health?.reachable === false));
+      const failures = batchFailures(results, checkTargets);
+      const unhealthyNames = checked.flatMap((chain) => {
+        if (!unhealthy.includes(chain)) return [];
+        return [checkTargets.find((profile) => profile.id === chain.profileId)?.name ?? chain.profileId];
+      });
+      setBatchFeedback({
+        title: '批量线路检测',
+        successCount: checked.length,
+        failures,
+        heading: `批量线路检测：完成 ${checked.length} 个，线路异常 ${unhealthy.length} 个，检测失败 ${failures.length} 个`,
+        warning: unhealthy.length > 0 || failures.length > 0,
+        note: unhealthyNames.length > 0 ? `请查看：${unhealthyNames.slice(0, 5).join('、')}${unhealthyNames.length > 5 ? ' 等' : ''}` : undefined,
+      });
+      useStore.getState().toast(
+        unhealthy.length > 0 || failures.length > 0 ? 'warn' : 'info',
+        `批量线路检测完成：${checked.length} 个环境，${unhealthy.length} 个存在不可用线路`,
+      );
+    } catch (error) {
+      toastError(error);
+    } finally {
+      setCheckingIds(new Set());
+      setBatchBusy(null);
+    }
+  };
+
   const toggleSelected = (profileId: string) => {
     setSelectedIds((current) => {
       const next = new Set(current);
@@ -472,10 +523,10 @@ export function ProfilesPage() {
         ) : (
           <>
             {batchFeedback && (
-              <div className={`batch-feedback${batchFeedback.failures.length > 0 || batchFeedback.note ? ' warning' : ''}`} role="status" aria-live="polite">
+              <div className={`batch-feedback${(batchFeedback.warning ?? (batchFeedback.failures.length > 0 || Boolean(batchFeedback.note))) ? ' warning' : ''}`} role="status" aria-live="polite">
                 <div className="batch-feedback-heading">
-                  <Icon name={batchFeedback.failures.length > 0 || batchFeedback.note ? 'alert' : 'check'} size={17} />
-                  <strong>{batchFeedback.title}：成功 {batchFeedback.successCount} 个，失败 {batchFeedback.failures.length} 个</strong>
+                  <Icon name={(batchFeedback.warning ?? (batchFeedback.failures.length > 0 || Boolean(batchFeedback.note))) ? 'alert' : 'check'} size={17} />
+                  <strong>{batchFeedback.heading ?? `${batchFeedback.title}：成功 ${batchFeedback.successCount} 个，失败 ${batchFeedback.failures.length} 个`}</strong>
                   <button type="button" aria-label="关闭批量操作结果" onClick={() => setBatchFeedback(null)}>关闭</button>
                 </div>
                 {batchFeedback.note && <p>{batchFeedback.note}</p>}
@@ -497,6 +548,11 @@ export function ProfilesPage() {
               <div className="selection-actions">
                 <button type="button" className="button small" disabled={selectedProfiles.length === 0 || batchBusy !== null} onClick={() => setBatchEditing(true)}>
                   <Icon name="pencil" size={12} />{`批量编辑${selectedProfiles.length > 0 ? ` (${selectedProfiles.length})` : ''}`}
+                </button>
+                <button type="button" className="button small" disabled={checkTargets.length === 0 || batchBusy !== null}
+                  title={checkTargets.length === 0 ? '请选择已配置代理的环境' : '分别检测主备线路及其前置节点'}
+                  onClick={() => void checkSelected()}>
+                  <Icon name="activity" size={12} />{batchBusy === 'check' ? '批量检测中…' : `批量检测${checkTargets.length > 0 ? ` (${checkTargets.length})` : ''}`}
                 </button>
                 <button type="button" className="button small success" disabled={launchTargets.length === 0 || batchBusy !== null} onClick={() => void launchSelected()}>
                   <Icon name="play" size={12} />{batchBusy === 'launch' ? '批量启动中…' : `批量启动${launchTargets.length > 0 ? ` (${launchTargets.length})` : ''}`}
@@ -570,7 +626,9 @@ export function ProfilesPage() {
                       <div className="profile-route">{routePresentation?.label && <span>{routePresentation.tone === 'warning' ? '⚠ ' : ''}{routePresentation.label}</span>}</div>
 
                       <div className="profile-network">
-                        <ProxyChainPanel profile={profile} proxies={proxies} health={proxyHealth} route={route} onRestart={() => restart(profile.id)} />
+                        <ProxyChainPanel profile={profile} proxies={proxies} health={proxyHealth} route={route}
+                          chainResult={chainResults[profile.id]} checking={checkingIds.has(profile.id)}
+                          onChecked={recordChainResult} onRestart={() => restart(profile.id)} />
                       </div>
                       <div className="fingerprint-line" title={profile.fingerprint.userAgent}>
                         <Icon name="shield" size={11} />

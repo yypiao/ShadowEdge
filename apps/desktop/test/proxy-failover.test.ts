@@ -156,10 +156,14 @@ describe('主备代理配置与持久化', () => {
     expect(proxies.get('backup')?.upstreamId).toBeUndefined();
 
     healthChecks.length = 0;
-    await handlers['profile:checkProxyChain'](created.id);
+    const chain = await handlers['profile:checkProxyChain'](created.id);
+    expect(chain.primaryUpstream?.proxyId).toBe('primary-upstream');
+    expect(chain.backupUpstream?.proxyId).toBe('backup-upstream');
     expect(healthChecks).toEqual([
       { proxyId: 'primary', forceRefresh: true, upstreamId: 'primary-upstream' },
+      { proxyId: 'primary-upstream', forceRefresh: true },
       { proxyId: 'backup', forceRefresh: true, upstreamId: 'backup-upstream' },
+      { proxyId: 'backup-upstream', forceRefresh: true },
     ]);
     await expect(handlers['proxy:delete']('primary-upstream')).rejects.toMatchObject({ code: 'E_PROXY_IN_USE' });
     await expect(handlers['proxy:delete']('backup-upstream')).rejects.toMatchObject({ code: 'E_PROXY_IN_USE' });
@@ -292,7 +296,9 @@ describe('主备代理配置与持久化', () => {
     expect(chain.backup?.proxyId).toBe('backup');
     expect(healthChecks).toEqual([
       { proxyId: LOCAL_BACKUP_PROXY_ID, forceRefresh: true, upstreamId: 'primary-upstream' },
+      { proxyId: 'primary-upstream', forceRefresh: true },
       { proxyId: 'backup', forceRefresh: true, upstreamId: 'backup-upstream' },
+      { proxyId: 'backup-upstream', forceRefresh: true },
     ]);
   });
 
@@ -309,11 +315,33 @@ describe('主备代理配置与持久化', () => {
     });
     expect(proxies.get(LOCAL_BACKUP_PROXY_ID)).toBeUndefined();
     healthChecks.length = 0;
-    await handlers['profile:checkProxyChain'](created.id);
+    const chain = await handlers['profile:checkProxyChain'](created.id);
+    expect(chain.primaryUpstream?.proxyId).toBe(LOCAL_BACKUP_PROXY_ID);
+    expect(chain.backupUpstream).toEqual(chain.primaryUpstream);
     expect(healthChecks).toEqual([
       { proxyId: 'primary', forceRefresh: true, upstreamId: LOCAL_BACKUP_PROXY_ID },
+      { proxyId: LOCAL_BACKUP_PROXY_ID, forceRefresh: true },
       { proxyId: 'backup', forceRefresh: true, upstreamId: LOCAL_BACKUP_PROXY_ID },
     ]);
+  });
+
+  it('批量线路检测保持结果顺序，单个环境失败不会中断整批', async () => {
+    await handlers['proxy:upsert'](proxy('primary'));
+    const first = await handlers['profile:create']({
+      name: 'batch-check-first', fingerprintSeed: 'batch-check-first', proxyId: 'primary',
+    });
+    const second = await handlers['profile:create']({
+      name: 'batch-check-second', fingerprintSeed: 'batch-check-second', proxyId: 'primary',
+    });
+    healthChecks.length = 0;
+    const results = await handlers['profile:checkProxyChainMany']({
+      profileIds: [first.id, 'missing-profile', second.id],
+    });
+    expect(results.map((result) => result.ok)).toEqual([true, false, true]);
+    expect(results[0]).toMatchObject({ ok: true, value: { profileId: first.id } });
+    expect(results[1]).toMatchObject({ ok: false, error: { code: 'E_PROFILE_NOT_FOUND' } });
+    expect(results[2]).toMatchObject({ ok: true, value: { profileId: second.id } });
+    expect(healthChecks.filter((item) => item.proxyId === 'primary')).toHaveLength(2);
   });
 
   it('migration 13 为旧环境补主备字段且不改变原代理', async () => {

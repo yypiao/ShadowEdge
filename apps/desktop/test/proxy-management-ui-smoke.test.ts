@@ -78,19 +78,39 @@ describe.skipIf(!SMOKE)('Electron 主备代理管理 UI', () => {
       await page.getByRole('button', { name: '保存修改', exact: true }).click();
       await page.locator('article').filter({ hasText: '备用：backup-proxy' }).waitFor();
       const routedProfile = page.locator('article').filter({ hasText: 'proxy-ui-profile' });
+      await routedProfile.locator('summary').filter({ hasText: '固定资源分流' }).click();
       await routedProfile.getByLabel('固定备用资源主机名', { exact: true }).fill('CDN.Example.COM.');
       await routedProfile.getByRole('button', { name: '添加固定备用', exact: true }).click();
       await routedProfile.getByText('cdn.example.com:443 · 手动确认', { exact: true }).waitFor();
       const profileCard = page.locator('article').filter({ hasText: 'proxy-ui-profile' });
-      await profileCard.getByText('主：main-proxy · local-proxy → 127.0.*.*:18080 · 尚未检查', { exact: true }).waitFor();
-      await profileCard.getByText('备：backup-proxy · local-proxy → 127.0.*.*:18081 · 尚未检查', { exact: true }).waitFor();
-      await profileCard.getByRole('button', { name: '检查完整链路', exact: true }).waitFor();
+      const primaryLine = profileCard.locator('.proxy-line-card[data-kind="primary"]');
+      const backupLine = profileCard.locator('.proxy-line-card[data-kind="backup"]');
+      await primaryLine.getByText('主线路', { exact: true }).waitFor();
+      await primaryLine.getByText('前置', { exact: true }).waitFor();
+      await primaryLine.getByText('local-proxy', { exact: true }).waitFor();
+      await primaryLine.getByText('main-proxy', { exact: true }).waitFor();
+      await primaryLine.getByText('127.0.*.*:18080', { exact: true }).waitFor();
+      await backupLine.getByText('备用线路', { exact: true }).waitFor();
+      await backupLine.getByText('local-proxy', { exact: true }).waitFor();
+      await backupLine.getByText('127.0.*.*:18081', { exact: true }).waitFor();
+      await profileCard.getByRole('button', { name: '检测线路', exact: true }).waitFor();
+      await page.getByLabel('全选环境').check();
+      await page.getByRole('button', { name: '批量检测 (1)', exact: true }).click();
+      await page.getByText('批量线路检测：完成 1 个，线路异常 1 个，检测失败 0 个', { exact: true })
+        .waitFor({ timeout: 150000 });
+      await primaryLine.getByText('链路不可用', { exact: true }).waitFor();
+      await backupLine.getByText('链路不可用', { exact: true }).waitFor();
+      await primaryLine.getByText('不可用', { exact: true }).waitFor();
+      await backupLine.getByText('不可用', { exact: true }).waitFor();
+      await page.getByLabel('全选环境').uncheck();
 
       await page.getByRole('button', { name: '编辑', exact: true }).click();
       await page.getByLabel('编辑备用代理', { exact: true }).selectOption(LOCAL_BACKUP_PROXY_ID);
       await page.getByRole('button', { name: '保存修改', exact: true }).click();
       await profileCard.getByText('备用：本地代理', { exact: false }).waitFor();
-      await profileCard.getByText('备：本地代理 · local-proxy → 系统自动发现 · 尚未检查', { exact: true }).waitFor();
+      await backupLine.getByText('本地代理', { exact: true }).first().waitFor();
+      await backupLine.getByText('local-proxy', { exact: true }).waitFor();
+      await backupLine.getByText('系统自动发现', { exact: true }).last().waitFor();
       await page.getByRole('button', { name: '编辑', exact: true }).click();
       expect(await page.getByLabel('编辑备用代理', { exact: true }).inputValue()).toBe(LOCAL_BACKUP_PROXY_ID);
       await page.getByLabel('编辑备用代理', { exact: true }).selectOption({ label: 'backup-proxy · 127.0.0.1:18081' });
@@ -173,6 +193,7 @@ describe.skipIf(!SMOKE)('Electron 主备代理管理 UI', () => {
       page = await electronApp.firstWindow();
       await page.getByRole('button', { name: '环境管理', exact: true }).click();
       const reopenedProfile = page.locator('article').filter({ hasText: 'proxy-ui-profile' });
+      await reopenedProfile.locator('summary').filter({ hasText: '固定资源分流' }).click();
       await reopenedProfile.getByText('cdn.example.com:443 · 手动确认', { exact: true }).waitFor();
       await electronApp.close();
       electronApp = undefined;
@@ -180,5 +201,5 @@ describe.skipIf(!SMOKE)('Electron 主备代理管理 UI', () => {
       await electronApp?.close().catch(() => undefined);
       rmSync(dir, { recursive: true, force: true });
     }
-  }, 120000);
+  }, 240000);
 });

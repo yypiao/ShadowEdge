@@ -157,6 +157,9 @@ export interface IpcApi {
   'profile:launch': (options: LaunchOptions) => LaunchResult;
   'profile:getProxyStatus': (profileId: Uuid) => ProfileProxyStatus;
   'profile:checkProxyChain': (profileId: Uuid) => ProfileProxyChainStatus;
+  'profile:checkProxyChainMany': (input: {
+    profileIds: Uuid[];
+  }) => Array<Result<ProfileProxyChainStatus, ErrorPayload>>;
   /** 用户明确操作且主链路实时健康后，仅让后续新连接切回主代理。 */
   'profile:restorePrimaryProxy': (profileId: Uuid) => ProfileProxyStatus;
   'profile:listProxyResourceRoutes': (profileId: Uuid) => ProxyResourceRoute[];
@@ -349,6 +352,7 @@ export const IPC_CHANNELS: IpcChannel[] = [
   'profile:launch',
   'profile:getProxyStatus',
   'profile:checkProxyChain',
+  'profile:checkProxyChainMany',
   'profile:restorePrimaryProxy',
   'profile:listProxyResourceRoutes',
   'profile:upsertProxyResourceRoute',

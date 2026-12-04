@@ -301,6 +301,9 @@ export interface ProfileProxyChainStatus {
   route: ProfileProxyStatus;
   primary?: ProxyHealth;
   backup?: ProxyHealth;
+  /** 前置节点自身的直连探测；主/备出口结果仍表示包含前置的完整链路。 */
+  primaryUpstream?: ProxyHealth;
+  backupUpstream?: ProxyHealth;
   /** 仅新连接可手动切回；若要让既有连接也全部重建，则仍需重启。 */
   restartRequired: boolean;
 }
