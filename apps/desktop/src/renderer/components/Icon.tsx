@@ -3,7 +3,7 @@ import type { ReactNode } from 'react';
 export type IconName =
   | 'activity' | 'alert' | 'check' | 'chevron' | 'cpu' | 'download'
   | 'folder' | 'globe' | 'grip' | 'key' | 'layers' | 'more' | 'pencil' | 'play'
-  | 'plus' | 'search' | 'settings' | 'shield' | 'square' | 'trash'
+  | 'plus' | 'search' | 'settings' | 'shield' | 'square' | 'table' | 'trash'
   | 'upload' | 'workflow' | 'scroll' | 'users';
 
 const paths: Record<IconName, ReactNode> = {
@@ -26,6 +26,7 @@ const paths: Record<IconName, ReactNode> = {
   settings: <><circle cx="12" cy="12" r="3" /><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1-2.8 2.8-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.6v.2h-4V21a1.7 1.7 0 0 0-1-1.6 1.7 1.7 0 0 0-1.9.3l-.1.1L4.2 17l.1-.1a1.7 1.7 0 0 0 .3-1.9A1.7 1.7 0 0 0 3 14H2.8v-4H3a1.7 1.7 0 0 0 1.6-1 1.7 1.7 0 0 0-.3-1.9L4.2 7 7 4.2l.1.1a1.7 1.7 0 0 0 1.9.3A1.7 1.7 0 0 0 10 3v-.2h4V3a1.7 1.7 0 0 0 1 1.6 1.7 1.7 0 0 0 1.9-.3l.1-.1L19.8 7l-.1.1a1.7 1.7 0 0 0-.3 1.9 1.7 1.7 0 0 0 1.6 1h.2v4H21a1.7 1.7 0 0 0-1.6 1Z" /></>,
   shield: <><path d="M12 3 20 6v5c0 5-3.4 8.4-8 10-4.6-1.6-8-5-8-10V6Z" /><path d="m8.5 12 2.2 2.2 4.8-5" /></>,
   square: <rect x="7" y="7" width="10" height="10" rx="2" />,
+  table: <><rect x="3" y="4" width="18" height="16" rx="2" /><path d="M3 9h18M9 9v11" /></>,
   trash: <><path d="M4 7h16M9 3h6l1 4H8Zm-2 4 1 14h8l1-14M10 11v6m4-6v6" /></>,
   upload: <><path d="M12 16V4m-4 4 4-4 4 4" /><path d="M5 15v5h14v-5" /></>,
   workflow: <><rect x="3" y="3" width="6" height="6" rx="1.5" /><rect x="15" y="15" width="6" height="6" rx="1.5" /><path d="M9 6h5a4 4 0 0 1 4 4v5m-9-6v3a3 3 0 0 0 3 3h3" /></>,

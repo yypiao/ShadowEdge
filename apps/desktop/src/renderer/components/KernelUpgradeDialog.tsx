@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { BrowserProfile, KernelDistributionStatus } from '@shadowedge/core';
 import { toastError, useStore } from '../store.js';
+import { useDialogFocus } from './useDialogFocus.js';
 
 interface Props {
   source: BrowserProfile;
@@ -15,6 +16,7 @@ export function KernelUpgradeDialog({ source, onClose, onChanged }: Props) {
   const [cloneId, setCloneId] = useState('');
   const [confirmed, setConfirmed] = useState(false);
   const [busy, setBusy] = useState(false);
+  const dialogRef = useDialogFocus<HTMLDivElement>(onClose, busy);
   const clones = profiles.filter((profile) => profile.kernelUpgradeSourceId === source.id);
 
   useEffect(() => {
@@ -69,8 +71,8 @@ export function KernelUpgradeDialog({ source, onClose, onChanged }: Props) {
   };
 
   return (
-    <div className="dialog-backdrop" style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.4)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 100 }} onClick={onClose}>
-      <div className="dialog-panel" role="dialog" aria-modal="true" aria-label="内核升级" onClick={(event) => event.stopPropagation()} style={{ width: 500, padding: 24, borderRadius: 12, background: '#fff' }}>
+    <div className="dialog-backdrop" style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.4)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 100 }} onClick={() => { if (!busy) onClose(); }}>
+      <div ref={dialogRef} className="dialog-panel" role="dialog" aria-modal="true" aria-label="内核升级" onClick={(event) => event.stopPropagation()} style={{ width: 500, padding: 24, borderRadius: 12, background: '#fff' }}>
         <h3 style={{ marginTop: 0 }}>内核升级灰度 · {source.name}</h3>
         <p style={{ color: '#666', fontSize: 12, lineHeight: 1.6 }}>
           当前固定版本：<strong>{source.kernelVersion ?? '开发路径模式'}</strong>。安装或全局激活新版不会改变此环境。

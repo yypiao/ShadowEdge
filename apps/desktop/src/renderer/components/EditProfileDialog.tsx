@@ -7,6 +7,7 @@ import { toastError, useStore } from '../store.js';
 import { ProxySelect } from './ProxySelect.js';
 import { UpstreamProxySelect } from './UpstreamProxySelect.js';
 import { useClashVergeNodes } from './useClashVergeNodes.js';
+import { useDialogFocus } from './useDialogFocus.js';
 import { ProfileAppearanceEditor } from './ProfileAppearanceEditor.js';
 
 interface Props {
@@ -39,6 +40,7 @@ export function EditProfileDialog({ profile, onClose, onSaved, focusFingerprint 
   const [geoBusy, setGeoBusy] = useState(false);
   const [busy, setBusy] = useState(false);
   const hasPrimaryProxy = proxyId !== '' && proxyId !== DIRECT_PROXY_ID;
+  const dialogRef = useDialogFocus<HTMLFormElement>(onClose, busy);
 
   const applyProxyEnvironment = async () => {
     if (!hasPrimaryProxy) return;
@@ -110,8 +112,8 @@ export function EditProfileDialog({ profile, onClose, onSaved, focusFingerprint 
   const label: React.CSSProperties = { display: 'block', fontSize: 12, marginTop: 14 };
 
   return (
-    <div className="dialog-backdrop" style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.4)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 100 }} onClick={onClose}>
-      <form className="dialog-panel" role="dialog" aria-modal="true" onSubmit={(event) => { event.preventDefault(); void submit(); }} onClick={(event) => event.stopPropagation()} style={{ width: 520, maxHeight: '85vh', overflow: 'auto', padding: 24, borderRadius: 12, background: '#fff' }}>
+    <div className="dialog-backdrop" style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.4)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 100 }} onClick={() => { if (!busy) onClose(); }}>
+      <form ref={dialogRef} className="dialog-panel" role="dialog" aria-modal="true" aria-label="编辑环境" onSubmit={(event) => { event.preventDefault(); void submit(); }} onClick={(event) => event.stopPropagation()} style={{ width: 520, maxHeight: '85vh', overflow: 'auto', padding: 24, borderRadius: 12, background: '#fff' }}>
         <h3 style={{ marginTop: 0 }}>编辑环境</h3>
         <label style={label}>环境名称
           <input aria-label="编辑环境名称" required style={input} value={name} onChange={(event) => setName(event.target.value)} />
@@ -129,9 +131,10 @@ export function EditProfileDialog({ profile, onClose, onSaved, focusFingerprint 
           <input aria-label="编辑环境标签" style={input} value={tags} onChange={(event) => setTags(event.target.value)} placeholder="重点, 美区, 已验证" />
         </label>
         <ProfileAppearanceEditor value={appearance} fallbackName={name.trim()} onChange={setAppearance} />
-        <label style={label}>主代理（下次启动生效）
+        <div style={label}>主代理（下次启动生效）
           <ProxySelect
             ariaLabel="编辑环境代理"
+            checkUpstreamId={proxyUpstreamId}
             style={input}
             value={proxyId}
             directValue={DIRECT_PROXY_ID}
@@ -153,18 +156,19 @@ export function EditProfileDialog({ profile, onClose, onSaved, focusFingerprint 
               }
             }}
           />
-        </label>
+        </div>
         {!hasPrimaryProxy && (
           <div style={{ marginTop: 5, fontSize: 11, color: '#1976d2' }}>
             直连可作为主线路，并允许保留备用代理；仅在主线路连接失败时切换。
           </div>
         )}
-        {hasPrimaryProxy && <label style={label}>主代理前置（可选，下次启动生效）
+        {hasPrimaryProxy && <div style={label}>主代理前置（可选，下次启动生效）
           <UpstreamProxySelect ariaLabel="编辑主代理前置" style={input} value={proxyUpstreamId} exitId={proxyId} proxies={proxies} clashNodes={clashNodes} clashLoading={clashLoading} onChange={setProxyUpstreamId} />
-        </label>}
-        <label style={label}>备用代理（下次启动生效）
+        </div>}
+        <div style={label}>备用代理（下次启动生效）
           <ProxySelect
             ariaLabel="编辑备用代理"
+            checkUpstreamId={backupProxyUpstreamId}
             style={input}
             value={backupProxyId}
             proxies={proxies}
@@ -178,10 +182,10 @@ export function EditProfileDialog({ profile, onClose, onSaved, focusFingerprint 
             directLabel="不配置备用代理"
             excludeId={proxyId}
           />
-        </label>
-        {backupProxyId && <label style={label}>备用代理前置（可选，下次启动生效）
+        </div>
+        {backupProxyId && <div style={label}>备用代理前置（可选，下次启动生效）
           <UpstreamProxySelect ariaLabel="编辑备用代理前置" style={input} value={backupProxyUpstreamId} exitId={backupProxyId} proxies={proxies} clashNodes={clashNodes} clashLoading={clashLoading} onChange={setBackupProxyUpstreamId} />
-        </label>}
+        </div>}
         {backupProxyId && <label style={{ display: 'block', marginTop: 10, fontSize: 12, color: '#475569' }}>
           <input type="checkbox" checked={autoFailover} onChange={(event) => setAutoFailover(event.target.checked)} /> 主代理无法连接时自动切换
           <div style={{ marginTop: 5, color: '#1976d2' }}>

@@ -1,9 +1,9 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { ProxyCredential, ProxyHealth } from '@shadowedge/core';
 import { Icon } from '../components/Icon.js';
 import { PageHeader } from '../components/PageHeader.js';
 import { ProxyEditorDialog } from '../components/ProxyEditorDialog.js';
-import { toastError, useStore } from '../store.js';
+import { errorMessage, toastError, useStore } from '../store.js';
 import { proxyTypeLabel } from '../components/proxy-display.js';
 
 const SOURCE_LABELS = { 'spamhaus-zen': 'Spamhaus ZEN', spamcop: 'SpamCop' } as const;
@@ -22,12 +22,27 @@ function riskText(health: ProxyHealth): string {
 }
 
 export function ProxiesPage() {
-  const { proxies, proxyHealth, setProxies } = useStore();
+  const { proxies, proxyHealth, setProxies, setProxyHealth } = useStore();
   const [importText, setImportText] = useState('');
   const [importing, setImporting] = useState(false);
   const [checking, setChecking] = useState<Record<string, boolean>>({});
+  const [checkErrors, setCheckErrors] = useState<Record<string, string>>({});
+  const [batchChecking, setBatchChecking] = useState(false);
+  const [batchProgress, setBatchProgress] = useState<{ done: number; total: number }>();
+  const batchPending = useRef<Set<string>>(new Set());
   const [copying, setCopying] = useState<Record<string, boolean>>({});
   const [editor, setEditor] = useState<ProxyCredential | 'new' | null>(null);
+
+  useEffect(() => window.shadowedge.on['proxy:health']((health) => {
+    if (!batchPending.current.delete(health.proxyId)) return;
+    setChecking((prev) => ({ ...prev, [health.proxyId]: false }));
+    setCheckErrors((prev) => {
+      const next = { ...prev };
+      delete next[health.proxyId];
+      return next;
+    });
+    setBatchProgress((prev) => prev ? { ...prev, done: Math.min(prev.total, prev.done + 1) } : prev);
+  }), []);
 
   const refresh = async () => { setProxies(await window.shadowedge.api['proxy:list'](undefined)); };
   const importBulk = async () => {
@@ -35,7 +50,7 @@ export function ProxiesPage() {
     setImporting(true);
     try {
       const saved = await window.shadowedge.api['proxy:importBulk']({ text: importText, format: 'line' });
-      useStore.getState().toast('info', `已导入 ${saved.length} 个代理`);
+      useStore.getState().toast('info', `已导入 ${saved.length} 个代理，可点击“全量检测”验证可用性`);
       setImportText('');
       await refresh();
     } catch (error) { toastError(error); }
@@ -43,9 +58,59 @@ export function ProxiesPage() {
   };
   const check = async (id: string) => {
     setChecking((prev) => ({ ...prev, [id]: true }));
-    try { await window.shadowedge.api['proxy:check'](id); }
-    catch (error) { toastError(error); }
+    setCheckErrors((prev) => {
+      const next = { ...prev };
+      delete next[id];
+      return next;
+    });
+    try {
+      const health = await window.shadowedge.api['proxy:check'](id);
+      setProxyHealth(health);
+    } catch (error) {
+      setCheckErrors((prev) => ({ ...prev, [id]: errorMessage(error) }));
+    }
     finally { setChecking((prev) => ({ ...prev, [id]: false })); }
+  };
+  const checkAll = async () => {
+    if (proxies.length === 0 || batchChecking) return;
+    const ids = proxies.map((proxy) => proxy.id);
+    setBatchChecking(true);
+    batchPending.current = new Set(ids);
+    setBatchProgress({ done: 0, total: ids.length });
+    setChecking((prev) => ({ ...prev, ...Object.fromEntries(ids.map((id) => [id, true])) }));
+    try {
+      const results = await window.shadowedge.api['proxy:checkMany']({ proxyIds: ids });
+      let available = 0;
+      let unavailable = 0;
+      let failed = 0;
+      const nextErrors: Record<string, string> = {};
+      for (const [index, result] of results.entries()) {
+        const id = ids[index]!;
+        if (result.ok) {
+          setProxyHealth(result.value);
+          if (result.value.reachable) available += 1;
+          else unavailable += 1;
+        } else {
+          failed += 1;
+          nextErrors[id] = result.error.message;
+        }
+      }
+      setCheckErrors(nextErrors);
+      const level = unavailable > 0 || failed > 0 ? 'warn' : 'info';
+      useStore.getState().toast(level,
+        `全量检测完成：可用 ${available}，不可用 ${unavailable}，检测失败 ${failed}`);
+    } catch (error) {
+      toastError(error);
+    } finally {
+      setChecking((prev) => {
+        const next = { ...prev };
+        for (const id of ids) delete next[id];
+        return next;
+      });
+      setBatchChecking(false);
+      batchPending.current.clear();
+      setBatchProgress(undefined);
+    }
   };
   const remove = async (proxy: ProxyCredential) => {
     if (!window.confirm(`确定删除代理「${proxy.label}」吗？`)) return;
@@ -62,14 +127,24 @@ export function ProxiesPage() {
     finally { setCopying((prev) => ({ ...prev, [proxy.id]: false })); }
   };
 
-  const healthyCount = Object.values(proxyHealth).filter((health) => health.reachable).length;
-  const riskyCount = Object.values(proxyHealth).filter((health) => health.risk?.status === 'high' || health.risk?.status === 'caution').length;
+  const currentHealth = proxies.flatMap((proxy) => proxyHealth[proxy.id] ? [proxyHealth[proxy.id]!] : []);
+  const healthyCount = currentHealth.filter((health) => health.reachable).length;
+  const riskyCount = currentHealth.filter((health) => health.risk?.status === 'high' || health.risk?.status === 'caution').length;
+  const anyChecking = batchChecking || Object.values(checking).some(Boolean);
 
   return (
     <div className="content-container">
       <PageHeader eyebrow="NETWORK RESOURCES" title="代理管理"
         description="统一管理网络出口、固定链路与备用线路，持续掌握连接质量和风险状态。"
-        actions={<button type="button" className="button primary" onClick={() => setEditor('new')}><Icon name="plus" size={15} />新建代理</button>} />
+        actions={<>
+          <button type="button" className="button" aria-label="全量检测全部代理" onClick={() => void checkAll()}
+            disabled={proxies.length === 0 || anyChecking}>
+            <Icon name="activity" size={15} />{batchChecking && batchProgress
+              ? `全量检测中… ${batchProgress.done}/${batchProgress.total}`
+              : '全量检测'}
+          </button>
+          <button type="button" className="button primary" onClick={() => setEditor('new')}><Icon name="plus" size={15} />新建代理</button>
+        </>} />
 
       <section className="stats-grid three" aria-label="代理概览">
         <div className="stat-card"><div className="stat-icon"><Icon name="globe" size={19} /></div><div><div className="stat-value">{proxies.length}</div><div className="stat-label">代理线路</div></div></div>
@@ -78,7 +153,7 @@ export function ProxiesPage() {
       </section>
 
       <section className="surface-card import-card">
-        <div className="section-heading"><div><h3 className="section-title">批量导入</h3><p className="section-description">每行一个代理，导入后可逐条进行健康检查。</p></div><Icon name="upload" size={18} /></div>
+        <div className="section-heading"><div><h3 className="section-title">批量导入</h3><p className="section-description">每行一个代理，导入后可点击“全量检测”验证全部线路。</p></div><Icon name="upload" size={18} /></div>
         <div className="import-body">
           <textarea className="textarea code-input" value={importText} onChange={(event) => setImportText(event.target.value)} rows={3}
             aria-label="批量导入代理" placeholder={'socks5://user:pass@1.2.3.4:1080\nhttp://5.6.7.8:8080'} />
@@ -87,9 +162,12 @@ export function ProxiesPage() {
       </section>
 
       <section className="resource-section">
-        <div className="section-heading external"><div><h3 className="section-title">代理线路</h3><p className="section-description">前置代理由每个环境独立配置</p></div><span className="count-badge">{proxies.length}</span></div>
+        <div className="section-heading external"><div><h3 className="section-title">代理线路</h3><p className="section-description">前置代理由每个环境独立配置</p></div><div className="proxy-section-summary">
+          {batchChecking && batchProgress && <span className="form-hint" role="status">已完成 {batchProgress.done}/{batchProgress.total} 条，结束后统一汇总…</span>}
+          <span className="count-badge">{proxies.length}</span>
+        </div></div>
         {proxies.length === 0 ? (
-          <div className="surface-card empty-state compact"><div className="empty-icon"><Icon name="globe" size={23} /></div><h3>暂无代理线路</h3><p>暂无代理。批量导入后可在此处做健康检查。</p></div>
+          <div className="surface-card empty-state compact"><div className="empty-icon"><Icon name="globe" size={23} /></div><h3>暂无代理线路</h3><p>新建或批量导入代理后，可在此处做全量检测。</p></div>
         ) : (
           <div className="proxy-list">{proxies.map((proxy) => {
             const health = proxyHealth[proxy.id];
@@ -103,7 +181,7 @@ export function ProxiesPage() {
                   </div>
                   <span className={`status-pill ${health ? health.reachable ? 'success' : 'danger' : ''}`}><span className="status-dot" />{health ? health.reachable ? '连接可用' : '连接异常' : '尚未检测'}</span>
                   <div className="proxy-actions">
-                    <button type="button" className="button small" onClick={() => void check(proxy.id)} disabled={checking[proxy.id]}><Icon name="activity" size={12} />{checking[proxy.id] ? '检测中…' : '健康检查'}</button>
+                    <button type="button" className="button small" aria-label={`全量检测 ${proxy.label}`} onClick={() => void check(proxy.id)} disabled={checking[proxy.id] || batchChecking}><Icon name="activity" size={12} />{checking[proxy.id] ? '检测中…' : health && !health.reachable ? '重新检测' : '全量检测'}</button>
                     {proxy.provider !== 'clash-verge' && <>
                       <button type="button" className="button small" disabled={copying[proxy.id]} onClick={() => void duplicate(proxy)}>{copying[proxy.id] ? '复制中…' : '复制'}</button>
                       <button type="button" className="button small" onClick={() => setEditor(proxy)}>编辑</button>
@@ -111,6 +189,9 @@ export function ProxiesPage() {
                     <button type="button" className="icon-button danger" aria-label="删除" title="删除代理" onClick={() => void remove(proxy)}><Icon name="trash" size={14} /></button>
                   </div>
                 </div>
+                {checkErrors[proxy.id] && <div className="health-details danger" role="alert">
+                  <div className="health-primary"><Icon name="alert" size={14} /><strong>检测失败</strong><span>{checkErrors[proxy.id]}</span></div>
+                </div>}
                 {health && <div className={`health-details ${health.reachable ? '' : 'danger'}`}>
                   {health.reachable ? <>
                     <div className="health-primary"><Icon name="check" size={14} /><strong>出口 {health.exitIp}</strong>{health.geo && <span>{health.geo.country} {health.geo.city ?? ''} · {health.geo.timezone ?? ''}</span>}</div>

@@ -53,7 +53,7 @@ describe.skipIf(!SMOKE)('Electron Clash Verge 节点选择 UI', () => {
       await page.getByRole('button', { name: '取消', exact: true }).click();
       await page.getByRole('button', { name: '代理', exact: true }).click();
       const card = page.locator('div').filter({ hasText: 'Clash · 美国 UI 节点' })
-        .filter({ has: page.getByRole('button', { name: '健康检查', exact: true }) }).last();
+        .filter({ has: page.getByRole('button', { name: /^全量检测 / }) }).last();
       await card.getByText('ss', { exact: true }).waitFor();
       await card.getByText('Clash Verge · 独立线路', { exact: true }).waitFor();
       expect(await card.innerText()).not.toContain('127.0.0.1:0');

@@ -40,6 +40,8 @@ import type {
   ProxyCredential,
   ProxyCredentialInput,
   ProxyHealth,
+  ProxyRouteCheckInput,
+  ProxyCheckManyInput,
   RpaRun,
   RpaRunInput,
   RpaSchedule,
@@ -248,6 +250,10 @@ export interface IpcApi {
   'proxy:revealSecret': (id: Uuid) => string | undefined;
   'proxy:delete': (id: Uuid) => void;
   'proxy:check': (id: Uuid) => ProxyHealth;
+  'proxy:checkMany': (input: ProxyCheckManyInput) => Array<Result<ProxyHealth, ErrorPayload>>;
+  'proxy:checkRoute': (input: ProxyRouteCheckInput) => ProxyHealth;
+  /** 检测表单中的临时连接参数，不保存代理；密码只经主进程解封/使用。 */
+  'proxy:checkDraft': (input: ProxyCredentialInput) => ProxyHealth;
   'proxy:importBulk': (input: { text: string; format: 'line' | 'csv' }) => ProxyCredential[];
   'clashVerge:listNodes': () => ClashVergeNode[];
   'clashVerge:selectNode': (nodeName: string) => ProxyCredential;
@@ -391,6 +397,9 @@ export const IPC_CHANNELS: IpcChannel[] = [
   'proxy:revealSecret',
   'proxy:delete',
   'proxy:check',
+  'proxy:checkMany',
+  'proxy:checkRoute',
+  'proxy:checkDraft',
   'proxy:importBulk',
   'clashVerge:listNodes',
   'clashVerge:selectNode',

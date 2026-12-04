@@ -42,6 +42,15 @@ describe('身份与配置绑定 IPC 契约', () => {
       'profile:deleteProxyResourceRoute',
     ]));
   });
+
+  it('代理配置支持全量、链路和未保存草稿检测', () => {
+    expect(IPC_CHANNELS).toEqual(expect.arrayContaining([
+      'proxy:check',
+      'proxy:checkMany',
+      'proxy:checkRoute',
+      'proxy:checkDraft',
+    ]));
+  });
 });
 
 describe('IPC 访问控制映射', () => {

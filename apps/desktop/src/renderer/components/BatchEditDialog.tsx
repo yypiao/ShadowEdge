@@ -3,6 +3,7 @@ import type {
   BrowserProfile, ErrorPayload, ProfileBatchUpdateInput, ProfileGroup, Result,
 } from '@shadowedge/core';
 import { toastError } from '../store.js';
+import { useDialogFocus } from './useDialogFocus.js';
 
 interface Props {
   profiles: BrowserProfile[];
@@ -20,6 +21,7 @@ export function BatchEditDialog({ profiles, groups, onClose, onSaved }: Props) {
   const [addTags, setAddTags] = useState('');
   const [removeTags, setRemoveTags] = useState('');
   const [busy, setBusy] = useState(false);
+  const dialogRef = useDialogFocus<HTMLFormElement>(onClose, busy);
   const hasChanges = groupSelection !== 'keep' || Boolean(addTags.trim()) || Boolean(removeTags.trim());
 
   const submit = async () => {
@@ -43,7 +45,7 @@ export function BatchEditDialog({ profiles, groups, onClose, onSaved }: Props) {
 
   return (
     <div className="dialog-backdrop batch-dialog-backdrop" onClick={() => { if (!busy) onClose(); }}>
-      <form className="dialog-panel batch-edit-dialog" role="dialog" aria-modal="true" aria-label="批量编辑环境"
+      <form ref={dialogRef} className="dialog-panel batch-edit-dialog" role="dialog" aria-modal="true" aria-label="批量编辑环境"
         onSubmit={(event) => { event.preventDefault(); void submit(); }} onClick={(event) => event.stopPropagation()}>
         <h3>批量编辑环境</h3>
         <p className="batch-edit-intro">已选择 {profiles.length} 个环境。未修改的项目保持原样，核心指纹与登录态不会变化。</p>

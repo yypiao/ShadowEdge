@@ -87,6 +87,8 @@ describe.skipIf(!SMOKE)('Electron 主备代理管理 UI', () => {
       const profileCard = page.locator('article').filter({ hasText: 'proxy-ui-profile' });
       const primaryLine = profileCard.locator('.proxy-line-card[data-kind="primary"]');
       const backupLine = profileCard.locator('.proxy-line-card[data-kind="backup"]');
+      await primaryLine.locator('summary').click();
+      await backupLine.locator('summary').click();
       await primaryLine.getByText('主线路', { exact: true }).waitFor();
       await primaryLine.getByText('前置', { exact: true }).waitFor();
       await primaryLine.getByText('local-proxy', { exact: true }).waitFor();
@@ -95,7 +97,7 @@ describe.skipIf(!SMOKE)('Electron 主备代理管理 UI', () => {
       await backupLine.getByText('备用线路', { exact: true }).waitFor();
       await backupLine.getByText('local-proxy', { exact: true }).waitFor();
       await backupLine.getByText('127.0.*.*:18081', { exact: true }).waitFor();
-      await profileCard.getByRole('button', { name: '检测线路', exact: true }).waitFor();
+      await profileCard.getByRole('button', { name: '全量检测线路', exact: true }).waitFor();
       await page.getByLabel('全选环境').check();
       await page.getByRole('button', { name: '批量检测 (1)', exact: true }).click();
       await page.getByText('批量线路检测：完成 1 个，线路异常 1 个，检测失败 0 个', { exact: true })

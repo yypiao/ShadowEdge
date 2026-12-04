@@ -1,8 +1,9 @@
 import { useState, type CSSProperties } from 'react';
 import type { ClashVergeNode, ProxyCredential } from '@shadowedge/core';
-import { LOCAL_BACKUP_PROXY_ID } from '@shadowedge/core/proxy';
+import { DIRECT_PROXY_ID, LOCAL_BACKUP_PROXY_ID } from '@shadowedge/core/proxy';
 import { toastError, useStore } from '../store.js';
 import { proxyOptionLabel } from './proxy-display.js';
+import { ProxyCheckControl } from './ProxyCheckControl.js';
 
 const CLASH_PREFIX = 'clash-verge-node:';
 
@@ -19,11 +20,13 @@ interface Props {
   directValue?: string;
   excludeId?: string;
   showProtocol?: boolean;
+  /** 出口代理已选择的前置；检测出口时按真实双跳链路探测。 */
+  checkUpstreamId?: string;
 }
 
 export function ProxySelect({
   ariaLabel, value, proxies, clashNodes, clashLoading, onChange, style,
-  directLabel = '不使用代理（直连）', directValue = '', excludeId, showProtocol = true,
+  directLabel = '不使用代理（直连）', directValue = '', excludeId, showProtocol = true, checkUpstreamId,
 }: Props) {
   const [busy, setBusy] = useState(false);
   const setProxies = useStore((state) => state.setProxies);
@@ -75,6 +78,17 @@ export function ProxySelect({
         </optgroup>
       </select>
       {busy && <div style={{ marginTop: 4, color: '#1976d2', fontSize: 11 }}>正在保存节点引用，不会复制订阅凭据…</div>}
+      {value && value !== DIRECT_PROXY_ID && value !== directValue && (
+        <ProxyCheckControl
+          ariaLabel={`全量检测${ariaLabel}`}
+          resetKey={`${value}\0${checkUpstreamId ?? ''}`}
+          disabled={busy}
+          check={() => window.shadowedge.api['proxy:checkRoute']({
+            proxyId: value,
+            upstreamId: checkUpstreamId || undefined,
+          })}
+        />
+      )}
     </>
   );
 }

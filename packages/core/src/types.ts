@@ -154,6 +154,16 @@ export interface ProxyHealth {
   error?: string;
 }
 
+/** 按环境中的实际主备/前置关系检测一条已保存线路。 */
+export interface ProxyRouteCheckInput {
+  proxyId: Uuid;
+  upstreamId?: Uuid;
+}
+
+export interface ProxyCheckManyInput {
+  proxyIds: Uuid[];
+}
+
 // ---------------------------------------------------------------------------
 // 浏览器环境（Profile）
 // ---------------------------------------------------------------------------

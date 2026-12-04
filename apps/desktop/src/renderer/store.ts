@@ -22,6 +22,7 @@ interface AppState {
   setGroups: (groups: ProfileGroup[]) => void;
   setProxies: (proxies: ProxyCredential[]) => void;
   setProxyHealth: (health: ProxyHealth) => void;
+  clearProxyHealth: (proxyId: string) => void;
   setProxyRoute: (status: ProfileProxyStatus) => void;
   toast: (level: Toast['level'], message: string) => void;
   dismissToast: (id: number) => void;
@@ -46,6 +47,11 @@ export const useStore = create<AppState>((set) => ({
   setProxies: (proxies) => set({ proxies }),
   setProxyHealth: (health) =>
     set((state) => ({ proxyHealth: { ...state.proxyHealth, [health.proxyId]: health } })),
+  clearProxyHealth: (proxyId) => set((state) => {
+    const next = { ...state.proxyHealth };
+    delete next[proxyId];
+    return { proxyHealth: next };
+  }),
   setProxyRoute: (status) =>
     set((state) => ({ proxyRoutes: { ...state.proxyRoutes, [status.profileId]: status } })),
   toast: (level, message) => {

@@ -160,8 +160,10 @@ export function ProxyChainPanel({
     <div className="proxy-chain-panel">
       <div className="proxy-chain-header">
         <div><Icon name="activity" size={13} /><strong>线路状态</strong><span>主代理优先</span></div>
-        <button type="button" className="proxy-check-button" disabled={disabled} onClick={() => void runCheck()}>
-          <Icon name="activity" size={11} />{busy === 'check' || checking ? '检测中…' : '检测线路'}
+        <button type="button" className="proxy-check-button" disabled={disabled}
+          title="完整检测主代理、备用代理及各自前置节点的连通性、出口与风险"
+          onClick={() => void runCheck()}>
+          <Icon name="activity" size={11} />{busy === 'check' || checking ? '检测中…' : '全量检测线路'}
         </button>
       </div>
 
@@ -177,32 +179,35 @@ export function ProxyChainPanel({
       </div>
       {result && <div className="proxy-check-time">检测完成于 {checkedTime(result.checkedAt)}</div>}
 
-      {primaryRecovered && (
-        <div className="proxy-route-notice recovered">主代理最近探测可用，可切回主线路；固定资源规则不会改变。</div>
-      )}
-      {activeRoute?.primaryRecovery && (
-        <div className="proxy-route-notice">
-          全局临时备用中：主代理已连续恢复 {activeRoute.primaryRecovery.consecutiveSuccesses} 次，达到 3 次后自动切回。
+      {primaryRecovered ? (
+        <div className="proxy-route-notice recovered">主线路已恢复，可切回主线路；固定资源规则不受影响。</div>
+      ) : primaryHealth?.reachable === false ? (
+        <div className="proxy-route-notice danger">
+          主线路检测异常，请检查代理或重新检测。{presentation?.label ? ` ${presentation.label}。` : ''}
         </div>
-      )}
-      {temporaryBackups.length > 0 && (
-        <div className="proxy-route-notice">
-          仅 {temporaryBackups.length} 个故障域名临时使用备用；2 秒后可重试主代理，连续 3 次成功后才切回。
-          {nextPrimaryRetry && ` 下次重试：${new Date(nextPrimaryRetry).toLocaleTimeString()}。`}
-        </div>
-      )}
+      ) : presentation?.label ? (
+        <div className={`proxy-route-notice ${presentation.tone}`}>{presentation.label}</div>
+      ) : null}
       {routeDetails.length > 0 && (
         <details className="proxy-advanced-details">
-          <summary>当前分流详情 <span>{routeDetails.length} 条</span></summary>
+          <summary>分流与重试详情 <span>{routeDetails.length} 条</span></summary>
           <div className="proxy-route-detail-list">
-            {routeDetails.slice(0, 4).map((item) => (
-              <div key={`${item.kind}-${item.scope}-${item.host ?? 'profile'}`}>
+            {activeRoute?.primaryRecovery && (
+              <div>主代理连续恢复 {activeRoute.primaryRecovery.consecutiveSuccesses} 次，达到 3 次后自动切回。</div>
+            )}
+            {nextPrimaryRetry && (
+              <div>最早下次重试主代理：{new Date(nextPrimaryRetry).toLocaleTimeString()}。</div>
+            )}
+            {hasTemporaryRoute && (
+              <div>临时故障会在冷却后重试主线路，连续 3 次成功后自动切回；固定资源规则单独保留。</div>
+            )}
+            {routeDetails.map((item) => (
+              <div key={`${item.kind}-${item.scope}-${item.host ?? 'profile'}-${item.port ?? 0}-${item.changedAt}`}>
                 {item.host ?? '整个环境'} · {item.kind === 'fixed-resource' ? '固定资源' : '临时故障'}
                 {item.reason ? ` · ${REASON_LABELS[item.reason]}` : ''}
                 {item.retryPrimaryAt ? ` · ${new Date(item.retryPrimaryAt).toLocaleTimeString()} 后优先重试主代理` : ''}
               </div>
             ))}
-            {routeDetails.length > 4 && <div>另有 {routeDetails.length - 4} 个目标使用备用路由</div>}
           </div>
         </details>
       )}

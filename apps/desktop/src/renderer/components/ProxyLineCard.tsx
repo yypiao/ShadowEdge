@@ -79,26 +79,32 @@ export function ProxyLineCard({
 
   return (
     <section className="proxy-line-card" data-kind={kind} aria-label={title}>
-      <div className="proxy-line-heading">
-        <div className="proxy-line-title">
-          <span className="proxy-line-marker" />
-          <strong>{title}</strong>
-          <span className="proxy-effective-badge">{effectiveLabel(kind, route)}</span>
+      <details className="proxy-line-disclosure">
+        <summary className="proxy-line-heading">
+          <span className="proxy-line-title">
+            <span className="proxy-line-marker" />
+            <strong>{title}</strong>
+            <span className="proxy-line-name" title={exitName}>{exitName}</span>
+            <span className="proxy-effective-badge">{effectiveLabel(kind, route)}</span>
+          </span>
+          <span className="proxy-line-status">
+            {direct
+              ? <span className="proxy-health-badge" data-state="unknown">直连</span>
+              : <HealthBadge health={health} checking={checking} chain />}
+            <span className="proxy-line-chevron" aria-hidden="true">›</span>
+          </span>
+        </summary>
+        <div className="proxy-hops">
+          {upstreamId && (
+            <>
+              <Hop label="前置" name={upstreamName} endpoint={upstreamEndpoint}
+                health={upstreamHealth} checking={checking} />
+              <div className="proxy-hop-connector" aria-hidden="true"><span />↓</div>
+            </>
+          )}
+          <Hop label="出口" name={exitName} endpoint={exitEndpoint} checking={checking} />
         </div>
-        {direct
-          ? <span className="proxy-health-badge" data-state="unknown">直连</span>
-          : <HealthBadge health={health} checking={checking} chain />}
-      </div>
-      <div className="proxy-hops">
-        {upstreamId && (
-          <>
-            <Hop label="前置" name={upstreamName} endpoint={upstreamEndpoint}
-              health={upstreamHealth} checking={checking} />
-            <div className="proxy-hop-connector" aria-hidden="true"><span />↓</div>
-          </>
-        )}
-        <Hop label="出口" name={exitName} endpoint={exitEndpoint} checking={checking} />
-      </div>
+      </details>
       {!direct && (upstreamMissing || health?.reachable === false || upstreamHealth?.reachable === false) && (
         <div className="proxy-line-diagnostic" title={health?.error ?? upstreamHealth?.error}>
           {upstreamMissing

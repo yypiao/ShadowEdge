@@ -241,6 +241,7 @@ export function CreateProfileDialog({ onClose, onCreated }: Props) {
         <span style={label}>主代理（默认宿主机直连）</span>
         <ProxySelect
           ariaLabel="主代理"
+          checkUpstreamId={proxyUpstreamId}
           style={input}
           value={proxyId}
           directValue={DIRECT_PROXY_ID}
@@ -279,6 +280,7 @@ export function CreateProfileDialog({ onClose, onCreated }: Props) {
         <span style={label}>备用代理（主代理无法连接时自动使用）</span>
         <ProxySelect
           ariaLabel="备用代理"
+          checkUpstreamId={backupProxyUpstreamId}
           style={input}
           value={backupProxyId}
           proxies={proxies}

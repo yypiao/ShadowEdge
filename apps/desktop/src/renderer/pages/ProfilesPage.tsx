@@ -9,16 +9,27 @@ import { KernelUpgradeDialog } from '../components/KernelUpgradeDialog.js';
 import { EditProfileDialog } from '../components/EditProfileDialog.js';
 import { BatchEditDialog } from '../components/BatchEditDialog.js';
 import { ProfileBackupDialog } from '../components/ProfileBackupDialog.js';
+import { ProfileTable } from '../components/ProfileTable.js';
 import { WorkspaceBackupDialog } from '../components/WorkspaceBackupDialog.js';
 import { LoginStateVersionsDialog } from '../components/LoginStateVersionsDialog.js';
 import { ProxyChainPanel } from '../components/ProxyChainPanel.js';
-import { presentProxyRoute } from '../components/proxy-route-presentation.js';
 import { toastError, useStore } from '../store.js';
 import { moveProfile, type ProfileDropPosition } from './profile-order.js';
 
 const STATUS_LABEL: Record<string, string> = {
   idle: '空闲', launching: '启动中', running: '运行中', error: '异常',
 };
+
+type ProfileLayout = 'cards' | 'table';
+const PROFILE_LAYOUT_KEY = 'shadowedge:profile-layout';
+
+function initialProfileLayout(): ProfileLayout {
+  try {
+    return window.localStorage.getItem(PROFILE_LAYOUT_KEY) === 'table' ? 'table' : 'cards';
+  } catch {
+    return 'cards';
+  }
+}
 
 interface BatchFeedback {
   title: string;
@@ -56,6 +67,7 @@ export function ProfilesPage() {
   const [groupFilter, setGroupFilter] = useState('');
   const [tagFilter, setTagFilter] = useState('');
   const [view, setView] = useState<'active' | 'trash'>('active');
+  const [layout, setLayout] = useState<ProfileLayout>(initialProfileLayout);
   const [trashProfiles, setTrashProfiles] = useState<BrowserProfile[]>([]);
   const [newGroupName, setNewGroupName] = useState('');
   const [policies, setPolicies] = useState<PlatformPolicy[]>([]);
@@ -82,6 +94,15 @@ export function ProfilesPage() {
     window.shadowedge.api['platformPolicy:list'](undefined)
       .then((catalog) => setPolicies(catalog.policies)).catch(toastError);
   }, []);
+
+  const changeLayout = (next: ProfileLayout) => {
+    setLayout(next);
+    try {
+      window.localStorage.setItem(PROFILE_LAYOUT_KEY, next);
+    } catch {
+      // 本地偏好无法持久化时，仅保留当前会话内的切换结果。
+    }
+  };
 
   const refresh = async () => {
     const request = ++profileRefreshRequest.current;
@@ -561,17 +582,46 @@ export function ProfilesPage() {
                   <Icon name="square" size={11} />{batchBusy === 'close' ? '批量停止中…' : `批量停止${closeTargets.length > 0 ? ` (${closeTargets.length})` : ''}`}
                 </button>
               </div>
-              {selectedProfiles.length === 0 && <span className="results-count">{orderSaving ? '正在保存顺序…' : `${visibleProfiles.length} 个环境 · 可拖动排序`}</span>}
+              <div className="selection-view-controls">
+                {selectedProfiles.length === 0 && <span className="results-count">{orderSaving ? '正在保存顺序…' : layout === 'table' ? `${visibleProfiles.length} 个环境 · 回卡片可拖动排序` : `${visibleProfiles.length} 个环境 · 可拖动排序`}</span>}
+                <div className="layout-switch" role="group" aria-label="环境列表显示方式">
+                  <button type="button" aria-pressed={layout === 'cards'} className={layout === 'cards' ? 'active' : ''}
+                    onClick={() => changeLayout('cards')}><Icon name="layers" size={12} />卡片</button>
+                  <button type="button" aria-pressed={layout === 'table'} className={layout === 'table' ? 'active' : ''}
+                    onClick={() => changeLayout('table')}><Icon name="table" size={12} />列表</button>
+                </div>
+              </div>
             </div>
 
             {visibleProfiles.length === 0 ? (
               <div className="empty-state"><div className="empty-icon"><Icon name="search" size={23} /></div><h3>未找到匹配的环境</h3><p>没有符合当前搜索或分组条件的环境。</p></div>
             ) : (
+              layout === 'table' ? (
+                <ProfileTable
+                  profiles={visibleProfiles}
+                  groups={groups}
+                  proxies={proxies}
+                  proxyHealth={proxyHealth}
+                  proxyRoutes={proxyRoutes}
+                  policies={policies}
+                  selectedIds={selectedIds}
+                  disabled={batchBusy !== null}
+                  pendingLaunches={pendingLaunches}
+                  onToggleSelected={toggleSelected}
+                  onLaunch={launch}
+                  onClose={close}
+                  onEdit={(profile) => setEditing({ profile, focusFingerprint: false })}
+                  onUpgrade={setUpgrading}
+                  onShowVersions={setStateVersions}
+                  onBackup={(profile) => setBackup({ mode: 'export', profileId: profile.id })}
+                  onDelete={(profile) => void remove(profile)}
+                  onSwitchSite={switchSite}
+                />
+              ) : (
               <div className="profile-list">
                 {visibleProfiles.map((profile) => {
                   const selected = selectedIds.has(profile.id);
                   const route = proxyRoutes[profile.id];
-                  const routePresentation = route ? presentProxyRoute(route, profile.proxyId ? proxyHealth[profile.proxyId] : undefined) : undefined;
                   const groupName = groups.find((group) => group.id === profile.groupId)?.name ?? '未分组';
                   const userTags = profile.tags.filter((tag) => tag.toLocaleLowerCase() !== profile.platformTag?.toLocaleLowerCase());
                   return (
@@ -613,9 +663,6 @@ export function ProfilesPage() {
                       <div className="profile-tags">
                         <span className="profile-tag accent">{profile.platformTag ?? '通用环境'}</span>
                         <span className="profile-tag"><Icon name="globe" size={10} />{proxyLabel(profile.proxyId) ?? '直连'}</span>
-                        <span className="profile-tag">固定内核：{profile.kernelVersion ?? '开发路径'}</span>
-                        {profile.kernelUpgradeSourceId && <span className="profile-tag">灰度克隆</span>}
-                        {kernels[profile.id] && <span className="profile-tag">实际驱动：{kernels[profile.id]}</span>}
                         {profile.backupProxyId && <span className="profile-tag">备用：{proxyLabel(profile.backupProxyId)}</span>}
                         {userTags.slice(0, 4).map((tag) => <span className="profile-tag user-tag" key={tag}>{tag}</span>)}
                         {userTags.length > 4 && (
@@ -623,8 +670,6 @@ export function ProfilesPage() {
                             aria-label={`还有 ${userTags.length - 4} 个标签：${userTags.slice(4).join('、')}`}>+{userTags.length - 4}</span>
                         )}
                       </div>
-                      <div className="profile-route">{routePresentation?.label && <span>{routePresentation.tone === 'warning' ? '⚠ ' : ''}{routePresentation.label}</span>}</div>
-
                       <div className="profile-network">
                         <ProxyChainPanel profile={profile} proxies={proxies} health={proxyHealth} route={route}
                           chainResult={chainResults[profile.id]} checking={checkingIds.has(profile.id)}
@@ -636,6 +681,15 @@ export function ProfilesPage() {
                         <button type="button" className="fingerprint-settings-link" aria-label={`调整指纹 ${profile.name}`}
                           title="修改时区、语言和地理位置" onClick={() => setEditing({ profile, focusFingerprint: true })}>调整指纹</button>
                       </div>
+                      <details className="profile-runtime-details">
+                        <summary>内核与运行详情</summary>
+                        <div className="profile-runtime-content">
+                          <span className="profile-tag">固定内核：{profile.kernelVersion ?? '开发路径'}</span>
+                          {profile.kernelUpgradeSourceId && <span className="profile-tag">灰度克隆</span>}
+                          {kernels[profile.id] && <span className="profile-tag">实际驱动：{kernels[profile.id]}</span>}
+                          <span className="profile-tag" title={profile.fingerprint.userAgent}>User-Agent：{profile.fingerprint.userAgent}</span>
+                        </div>
+                      </details>
 
                       {profile.platformTag && policies.some((policy) => policy.tag === profile.platformTag) && (
                         <select className="profile-site-select" aria-label={`切换站点 ${profile.name}`}
@@ -667,6 +721,7 @@ export function ProfilesPage() {
                   );
                 })}
               </div>
+              )
             )}
           </>
         )}

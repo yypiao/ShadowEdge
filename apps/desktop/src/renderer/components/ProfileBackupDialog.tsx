@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { toastError, useStore } from '../store.js';
+import { useDialogFocus } from './useDialogFocus.js';
 
 interface Props {
   mode: 'export' | 'import';
@@ -12,6 +13,7 @@ export function ProfileBackupDialog({ mode, profileId, onClose, onImported }: Pr
   const [passphrase, setPassphrase] = useState('');
   const [name, setName] = useState('');
   const [busy, setBusy] = useState(false);
+  const dialogRef = useDialogFocus<HTMLFormElement>(onClose, busy);
   const exporting = mode === 'export';
 
   const submit = async () => {
@@ -38,8 +40,8 @@ export function ProfileBackupDialog({ mode, profileId, onClose, onImported }: Pr
   };
 
   return (
-    <div className="dialog-backdrop" style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.4)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 100 }} onClick={onClose}>
-      <form className="dialog-panel" role="dialog" aria-modal="true" onSubmit={(event) => { event.preventDefault(); void submit(); }} onClick={(event) => event.stopPropagation()} style={{ width: 440, padding: 24, borderRadius: 12, background: '#fff' }}>
+    <div className="dialog-backdrop" style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.4)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 100 }} onClick={() => { if (!busy) onClose(); }}>
+      <form ref={dialogRef} className="dialog-panel" role="dialog" aria-modal="true" aria-label={exporting ? '导出加密环境备份' : '导入环境备份'} onSubmit={(event) => { event.preventDefault(); void submit(); }} onClick={(event) => event.stopPropagation()} style={{ width: 440, padding: 24, borderRadius: 12, background: '#fff' }}>
         <h3 style={{ marginTop: 0 }}>{exporting ? '导出加密环境备份' : '导入环境备份'}</h3>
         <p style={{ color: '#666', fontSize: 12, lineHeight: 1.6 }}>
           {exporting

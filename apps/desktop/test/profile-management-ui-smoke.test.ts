@@ -59,6 +59,9 @@ describe.skipIf(!SMOKE)('Electron 环境管理 UI', () => {
         .toBe('amazon-de');
       await page.getByText('站点配置已保存，下次启动生效', { exact: true }).waitFor();
 
+      const managementCard = page.locator('article').filter({ hasText: 'management-ui' });
+      await expect(managementCard.getByText('固定内核：开发路径', { exact: false })).toBeHidden();
+      await managementCard.locator('summary').filter({ hasText: '内核与运行详情' }).click();
       await page.getByText('固定内核：开发路径', { exact: false }).waitFor();
       await page.getByRole('button', { name: '内核升级', exact: true }).click();
       await page.getByText('内核升级灰度 · management-ui', { exact: true }).waitFor();

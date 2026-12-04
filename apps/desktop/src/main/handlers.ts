@@ -36,6 +36,7 @@ import {
   err,
   ok,
   ShadowEdgeError,
+  isShadowEdgeError,
   toErrorPayload,
 } from '@shadowedge/core';
 import {
@@ -413,6 +414,23 @@ export function createHandlers(deps: HandlerDeps): Handlers {
         await release?.();
       }
     }, forceRefresh, upstreamId);
+  };
+
+  /** 用户主动检测需要看到“不可用”结果；启动闸门等内部调用仍接收异常。 */
+  const checkSavedProxy = async (proxyId: Uuid, upstreamId?: Uuid): Promise<ProxyHealth> => {
+    try {
+      return await getProxyHealth(proxyId, true, upstreamId);
+    } catch (error) {
+      if (isShadowEdgeError(error) && error.code === 'E_PROXY_UNREACHABLE') {
+        return {
+          proxyId,
+          checkedAt: new Date().toISOString(),
+          reachable: false,
+          error: error.message,
+        };
+      }
+      throw error;
+    }
   };
 
   /** T9：显式 overrides 优先，缺省时由代理出口地理补齐时区/语言/坐标。 */
@@ -1554,9 +1572,55 @@ export function createHandlers(deps: HandlerDeps): Handlers {
     },
     'proxy:check': async (id) => {
       // 手动点检查强制重探；同代理的并发调用仍共享一个在途请求。
-      const health = await getProxyHealth(id, true);
+      const health = await checkSavedProxy(id);
       deps.emit('proxy:health', health);
       return health;
+    },
+    'proxy:checkMany': async ({ proxyIds }) => {
+      if (!Array.isArray(proxyIds) || proxyIds.some((id) => typeof id !== 'string' || !id)) {
+        throw new ShadowEdgeError('E_PROXY_INVALID', '批量检测的代理列表无效');
+      }
+      const ids = [...new Set(proxyIds)];
+      return settleConcurrent(ids, async (id) => {
+        const health = await checkSavedProxy(id);
+        deps.emit('proxy:health', health);
+        return health;
+      }, 3);
+    },
+    'proxy:checkRoute': async ({ proxyId, upstreamId }) => {
+      requireProfileUpstream(upstreamId, proxyId);
+      const health = await checkSavedProxy(proxyId, upstreamId);
+      // 带前置的结果属于特定环境链路，不能覆盖代理库中该出口的独立检测状态。
+      if (!upstreamId) deps.emit('proxy:health', health);
+      return health;
+    },
+    'proxy:checkDraft': async (input) => {
+      validateProxy(input);
+      if (input.provider === 'clash-verge') {
+        throw new ShadowEdgeError('E_PROXY_INVALID', 'Clash Verge 节点请添加后再检测');
+      }
+      const existing = deps.proxyRepo.get(input.id);
+      const password = input.password === undefined && existing
+        ? deps.proxyRepo.reveal(input.id)
+        : input.password;
+      const { password: _password, ...credential } = input;
+      try {
+        return await proxyManager.check({
+          ...credential,
+          orgId: existing?.orgId ?? 'local',
+          workspaceId: existing?.workspaceId,
+        }, password, { fallbackUpstream: resolveLocalUpstream() });
+      } catch (error) {
+        if (isShadowEdgeError(error) && error.code === 'E_PROXY_UNREACHABLE') {
+          return {
+            proxyId: input.id,
+            checkedAt: new Date().toISOString(),
+            reachable: false,
+            error: error.message,
+          };
+        }
+        throw error;
+      }
     },
     'proxy:importBulk': async ({ text, format }) => {
       const parsed = proxyManager.importBulk(text, format);
