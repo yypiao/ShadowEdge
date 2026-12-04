@@ -146,6 +146,16 @@ pnpm probe -- --seed demo --proxy os1 --label manual  # 手动跑全量探针
 夜间探针回归见 `.github/workflows/probe-nightly.yml`；UA 素材目录的版本化规则见
 `packages/fingerprint/catalog/README.md`。
 
+### macOS Keychain / Safe Storage 启动注意事项
+
+> **不要把 `--use-mock-keychain` 当成无用的测试参数删除，也不要在未做兼容迁移时切换 Chromium 的 OSCrypt 密钥后端。**
+
+ShadowEdge 的 Chromium 业务启动当前经由 Patchright / ChromiumCdp，`patchright-core` 的默认启动参数包含 `--use-mock-keychain`。这与紫鸟的处理方式一致：绕过 macOS Keychain 对 “Chromium Safe Storage” 的访问授权，避免内核更新或 ad-hoc 重签名后反复要求输入登录密码。手工直接启动 Chromium 做 CDP / 内核冒烟时也必须显式带上该参数，否则仍可能弹窗；`scripts/verify-kernel.sh` 已补上。升级或替换 Patchright 后必须复核这一默认行为；如果默认参数不再包含它，应在 `packages/kernel/src/drivers/patchright.ts` 的 `buildLaunchConfig()` 中显式补齐并添加测试。
+
+同一个 `user-data-dir` 中的 Chromium Cookies、Login Data 与 OSCrypt 密钥后端绑定。在 mock keychain 和系统 Keychain 之间切换、修改 Safe Storage 的服务名或账号名、删除相关密钥，都可能导致已有的 `v10` 加密数据无法解密，进而使店铺环境掉登录。不要为了消除弹窗删除 “Chromium Safe Storage” 钥匙串项；先检查对应 Chromium 进程是否漏传了 `--use-mock-keychain`。
+
+安全边界：mock keychain 使用公开的固定密码，作用是避免系统 Keychain 授权打扰，**不等于强离线加密**，也不能替代 `@shadowedge/crypto`。ShadowEdge 自己保存的代理密码、账号凭据等仍必须按 `AGENTS.md` 做信封加密和日志脱敏。若未来改为由 ShadowEdge 本地 KEK 派生每机随机的 OSCrypt 密钥，必须先设计存量 Cookies / Login Data 的兼容与迁移方案，并通过真实环境升级验证，不能直接切换。
+
 ## 文档
 
 - `docs/ARCHITECTURE.md` — 分层架构、模块边界、数据流

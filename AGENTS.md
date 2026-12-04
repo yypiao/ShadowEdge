@@ -69,3 +69,4 @@ pnpm typecheck && pnpm test
 - 不要重构与当前任务无关的代码。
 - 不要修改 `.gitignore` 来提交本应忽略的文件。
 - 不要在未被要求时改动 CI 配置或版本号。
+- 修改 Chromium 启动参数、OSCrypt/Keychain 或 Cookies 持久化前，必须阅读 `README.md` 的「macOS Keychain / Safe Storage 启动注意事项」；不得随意删除 `--use-mock-keychain` 或切换密钥后端。
