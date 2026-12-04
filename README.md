@@ -121,7 +121,7 @@ chmod +x .start.sh
 ./.start.sh stop     # 停止服务
 ```
 
-脚本通过 `nohup` 保持服务运行，PID 和日志保存在已忽略的 `data/server/`。重启服务器后需要重新执行 `./.start.sh`；公网部署应在服务前增加 HTTPS 反向代理，不要直接暴露明文 HTTP。
+macOS 使用 `launchd` 在用户登录后自动启动，并在服务异常退出时自动恢复；其他环境通过 `nohup` 保持运行，重启后需要重新执行 `./.start.sh`。PID 和日志保存在已忽略的 `data/server/`。公网部署应在服务前增加 HTTPS 反向代理，不要直接暴露明文 HTTP。
 
 1. 在仓库根目录 `.env` 配置 MySQL `DATABASE_URL` 和至少 32 位随机 `JWT_SECRET`；需要邮件验证/找回密码时再配置 `SMTP_URL`。
 2. 执行 `pnpm dev:server`，首次启动会自动执行 MySQL migration。

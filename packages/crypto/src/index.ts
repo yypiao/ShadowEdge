@@ -121,6 +121,16 @@ export interface DevicePublicKey { kty: 'OKP'; crv: 'X25519'; x: string }
 export interface DevicePrivateKey extends DevicePublicKey { d: string }
 export interface DeviceKeyPair { publicKey: DevicePublicKey; privateKey: DevicePrivateKey }
 
+export function parseDevicePublicKey(serialized: string): DevicePublicKey {
+  const value: unknown = JSON.parse(serialized);
+  if (typeof value !== 'object' || value === null) throw new Error('设备公钥格式无效');
+  const key = value as Record<string, unknown>;
+  if (key.kty !== 'OKP' || key.crv !== 'X25519' || typeof key.x !== 'string' || !key.x) {
+    throw new Error('设备公钥格式无效');
+  }
+  return { kty: 'OKP', crv: 'X25519', x: key.x };
+}
+
 function publicKey(value: DevicePublicKey): ReturnType<typeof createPublicKey> {
   return createPublicKey({ key: { kty: value.kty, crv: value.crv, x: value.x }, format: 'jwk' });
 }
