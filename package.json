@@ -42,7 +42,6 @@
     "tsx": "^4.19.2",
     "typescript": "^5.7.2",
     "typescript-eslint": "^8.72.1",
-    "vitest": "^5.0.5",
-    "mysql2": "^3.24.6"
+    "vitest": "^5.0.5"
   }
 }

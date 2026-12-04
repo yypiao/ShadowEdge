@@ -38,7 +38,7 @@ export function AccountSyncPanel() {
   const submit = () => run(async () => {
     if (mode === 'login') {
       const loggedIn = await window.shadowedge.api['auth:login']({ email, password });
-      setSession(loggedIn); setMessage('登录成功，账号数据已纳入自动同步。');
+      setSession(loggedIn); setMessage('登录成功，账号状态已恢复；配置会在后台自动同步。');
     } else if (mode === 'register') {
       const result = await window.shadowedge.api['auth:register']({ email, displayName, password });
       setMessage(result.verificationRequired ? '注册已受理，请查收验证码。' : '注册已受理。如果这是新账号，现在可以登录。');

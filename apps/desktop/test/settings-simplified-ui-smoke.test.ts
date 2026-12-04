@@ -118,6 +118,7 @@ describe.skipIf(!UI_SMOKE)('设置页普通用户信息简化', () => {
       for (const text of FORBIDDEN_TEXT) expect(body).not.toContain(text);
       expect(body).toContain(EMAIL);
       expect(body).toContain('尚未完成首次同步');
+      expect(body).toContain('登录成功，账号状态已恢复；配置会在后台自动同步。');
       if (artifactDir) await page.screenshot({ path: join(artifactDir, '03-settings-logged-in-1440.png') });
 
       await resizeWindow(electronApp, 1080, 680);
