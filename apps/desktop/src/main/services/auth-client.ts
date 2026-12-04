@@ -9,6 +9,9 @@ import type { SecureJsonStore } from './secure-store.js';
 
 interface StoredAuth { session: AuthSessionInfo; accessToken: string; refreshToken: string }
 
+// 公网隧道冷启动和跨网 TLS 握手可能超过 10 秒；后台同步会继续重试。
+const REQUEST_TIMEOUT_MS = 20_000;
+
 export function normalizeAuthServerUrl(value: string): string {
   let url: URL;
   try {
@@ -155,7 +158,7 @@ export class AuthClient {
     const url = new URL(path, this.baseUrl);
     for (const [key, value] of Object.entries(options.query ?? {})) url.searchParams.set(key, value);
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 10_000);
+    const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
     try {
       const response = await fetch(url, {
         method: options.method ?? 'GET',

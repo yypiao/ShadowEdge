@@ -354,14 +354,9 @@ input[type="checkbox"] { width: 14px; height: 14px; margin: 0; border-radius: 4p
 .sync-stats strong { color: #414b5e; font-size: 17px; }
 .sync-stats span, .sync-meta { color: #969eae; font-size: 9px; }
 .sync-session .inline-actions { margin-top: 15px; }
-.recovery-key { margin-top: 14px; padding: 13px; border: 1px solid #f0dfbd; border-radius: 8px; background: #fff9ee; }
-.recovery-key strong { color: #8c672f; font-size: 11px; }
-.recovery-key code { display: block; margin-top: 9px; color: #715c3d; font-size: 10px; user-select: all; overflow-wrap: anywhere; }
-.recovery-key p { margin: 9px 0 0; color: #a07942; font-size: 9px; }
 .restore-panel { margin-top: 16px; padding-top: 14px; border-top: 1px solid #edeef3; }
 .restore-panel summary { color: #687387; cursor: pointer; font-size: 10px; }
 .restore-panel p { color: #929aaa; font-size: 10px; line-height: 1.6; }
-.restore-panel .input { width: 100%; }
 
 /* Automation studio */
 .recording-card { display: flex; gap: 14px; margin-bottom: 16px; padding: 17px 19px; border-color: #e1e5f6; background: #fafaff; }

@@ -3,7 +3,7 @@ import { ShadowEdgeError } from '@shadowedge/core';
 import type {
   ConfigurationBinding, ConfigurationResourcePayload, LocalConfigurationBindingView,
   PersonalSyncStatus, SyncNowResult, SyncObject, SyncObjectInput,
-  SyncDeviceState, SyncRecoveryKeyResult, SyncRestoreInput, SyncRestoreResult, SyncResourceType, Uuid,
+  SyncDeviceState, SyncRestoreInput, SyncRestoreResult, SyncResourceType, Uuid,
 } from '@shadowedge/core';
 import { hashSyncManifest, sealSyncObject, unsealSyncObject } from '@shadowedge/sync';
 import type { AuthClient } from './auth-client.js';
@@ -30,8 +30,7 @@ const META_STAGING = 'personal_sync_staging';
 const META_CHANGE_SEQ = 'personal_sync_change_seq';
 const META_LAST_SYNC = 'personal_sync_last_sync';
 const META_LAST_ERROR = 'personal_sync_last_error';
-const META_KEY_MODE = 'personal_sync_key_mode';
-const META_KEY_STATUS = 'personal_sync_key_status';
+const META_LAST_ERROR_KIND = 'personal_sync_last_error_kind';
 const resourceKey = (type: SyncResourceType, id: string): string => `${type}:${id}`;
 
 export class PersonalSyncService {
@@ -52,16 +51,20 @@ export class PersonalSyncService {
   async getStatus(): Promise<PersonalSyncStatus> {
     const binding = this.binding();
     const workspaceId = this.deps.auth.getSession()?.workspace.id;
+    const lastError = this.meta(META_LAST_ERROR);
+    const lastErrorKind = lastError
+      ? this.meta(META_LAST_ERROR_KIND) === 'action' ? 'action' : 'network'
+      : undefined;
     return {
       localWorkspaceId: this.deps.localWorkspaceId,
-      connection: this.conflictKeys().size > 0 ? 'conflict' : this.meta(META_LAST_ERROR) ? 'offline' : binding && workspaceId ? 'ready' : 'local-only',
+      connection: this.conflictKeys().size > 0 ? 'conflict' : lastError
+        ? lastErrorKind === 'action' ? 'error' : 'offline'
+        : binding && workspaceId ? 'ready' : 'local-only',
       binding, bindingView: this.getBindingView(),
-      keyStatus: workspaceId && this.deps.keys.hasWorkspaceKey(workspaceId) ? 'ready' : this.cachedKeyStatus() ?? (!binding ? 'not-initialized' : 'recovery-required'),
-      keyMode: this.cachedKeyMode(),
+      keyStatus: workspaceId && this.deps.keys.hasWorkspaceKey(workspaceId) ? 'ready' : 'not-initialized',
       latestChangeSeq: this.changeSeq(), pendingResources: this.pendingResources().length,
       conflictCount: this.conflictKeys().size,
-      recoveryKeyAvailable: workspaceId ? this.hasRecoveryKey(workspaceId) : false,
-      lastSyncedAt: this.meta(META_LAST_SYNC), lastError: this.meta(META_LAST_ERROR),
+      lastSyncedAt: this.meta(META_LAST_SYNC), lastError, lastErrorKind,
     };
   }
 
@@ -76,7 +79,7 @@ export class PersonalSyncService {
       if (existing?.status === 'bound' && !existing.unboundAt) {
         return this.syncNowExclusive();
       }
-      const state = await this.ensureDeviceKey(session.workspace.id, true);
+      const state = await this.ensureDeviceKey(session.workspace.id);
       const resources = this.deps.transfer.list();
       const previousStaging = this.staging();
       if (state.latestChangeSeq > 0 && !previousStaging) {
@@ -123,12 +126,12 @@ export class PersonalSyncService {
       };
   }
 
-  /** 首次登录已有账号时按资源合并；同一资源的双向修改才进入冲突队列。 */
+  /** 首次登录已有账号时合并不同资源；同一资源以云端版本为准。 */
   private async joinAccountWorkspace(latestChangeSeq: number): Promise<SyncNowResult> {
     const session = this.requireSession();
     const pulledObjects = await this.pullAll(0);
     const latest = [...this.latestObjects(pulledObjects).values()];
-    const pulled = await this.pullChanges(0, false, pulledObjects);
+    const pulled = await this.pullChanges(0, pulledObjects);
     const idempotencyKey = this.meta(META_IDEMPOTENCY) ?? randomUUID();
     const manifestHash = hashSyncManifest(latest);
     this.setMeta(META_IDEMPOTENCY, idempotencyKey);
@@ -158,7 +161,10 @@ export class PersonalSyncService {
       if (!binding || binding.id !== bindingId) throw new ShadowEdgeError('E_CONFIGURATION_BIND_NOT_FOUND', '当前工作区绑定不存在');
       await this.deps.auth.authorized(`/v1/personal-sync/bindings/${bindingId}`, { method: 'DELETE' });
       this.deps.db.transaction(() => {
-        this.deps.db.db.prepare('DELETE FROM meta WHERE key IN (?,?,?,?,?)').run(META_BINDING, META_IDEMPOTENCY, META_STAGING, META_CHANGE_SEQ, META_LAST_SYNC);
+        this.deps.db.db.prepare('DELETE FROM meta WHERE key IN (?,?,?,?,?,?,?)').run(
+          META_BINDING, META_IDEMPOTENCY, META_STAGING, META_CHANGE_SEQ, META_LAST_SYNC,
+          META_LAST_ERROR, META_LAST_ERROR_KIND,
+        );
         this.deps.db.db.prepare('DELETE FROM sync_resource_state').run();
         this.deps.db.db.prepare('DELETE FROM sync_conflicts').run();
       });
@@ -167,7 +173,7 @@ export class PersonalSyncService {
     });
   }
 
-  async syncNow(): Promise<SyncNowResult> { return this.exclusive(() => this.syncNowExclusive()) }
+  async syncNow(): Promise<SyncNowResult> { return this.exclusive(() => this.syncNowExclusive()); }
 
   async syncAfterLogin(): Promise<SyncNowResult> {
     try { return await this.syncNow(); }
@@ -176,12 +182,12 @@ export class PersonalSyncService {
 
   private async syncNowExclusive(): Promise<SyncNowResult> {
     const session = this.requireSession();
-    if (!this.binding()) {
-      return this.bindExclusive();
-    }
     try {
-      await this.ensureDeviceKey(session.workspace.id, false);
-      const pulled = await this.pullChanges(this.changeSeq(), false);
+      if (!this.binding()) return await this.bindExclusive();
+      await this.ensureDeviceKey(session.workspace.id);
+      // 旧版本可能留下未解决冲突；从头重放一次，确保云端版本能够覆盖本地。
+      const after = this.conflictKeys().size > 0 ? 0 : this.changeSeq();
+      const pulled = await this.pullChanges(after);
       const pushed = await this.pushChanges();
       this.markSuccess();
       this.deps.onChanged?.();
@@ -195,14 +201,6 @@ export class PersonalSyncService {
     }
   }
 
-  async getRecoveryKey(): Promise<SyncRecoveryKeyResult> {
-    const session = this.requireSession();
-    return {
-      recoveryKey: this.deps.keys.recoveryKey(session.workspace.id),
-      warning: '请离线保存。恢复密钥可解开全部云端配置，它不是登录密码，也不要发送给其他人。',
-    };
-  }
-
   async restore(input: SyncRestoreInput): Promise<SyncRestoreResult> {
     return this.exclusive(async () => {
       const session = this.requireSession();
@@ -210,12 +208,11 @@ export class PersonalSyncService {
       if (this.deps.transfer.list().length > 0 && !input.replaceLocal) {
         throw new ShadowEdgeError('E_SYNC_CONFLICT', '本地与云端均有配置。请备份后明确选择替换本地，系统不会自动合并或清空');
       }
-      let state = await this.ensureDeviceKey(session.workspace.id, false, input.recoveryKey);
+      const state = await this.ensureDeviceKey(session.workspace.id);
       if (state.latestChangeSeq === 0) throw new ShadowEdgeError('E_SYNC_NOT_FOUND', '云端暂无已发布配置，本地数据未被修改');
       const pulled = await this.pullAll(0);
       const latest = this.latestObjects(pulled);
       const resources: ConfigurationResourcePayload[] = [];
-      const crypto = this.deps.keys.crypto(session.workspace.id);
       for (const object of latest.values()) {
         if (object.deleted) continue;
         resources.push(this.decrypt(object));
@@ -242,68 +239,34 @@ export class PersonalSyncService {
     });
   }
 
-  private async ensureDeviceKey(workspaceId: Uuid, allowInitialize: boolean, recoveryKey?: string): Promise<SyncDeviceState> {
+  private async ensureDeviceKey(workspaceId: Uuid): Promise<SyncDeviceState> {
     let state = await this.deps.auth.authorized<SyncDeviceState>('/v1/personal-sync/state');
-    this.cacheDeviceState(state);
-    if (state.keyMode === 'account') {
-      if (state.keyStatus === 'ready' && this.deps.keys.hasWorkspaceKey(workspaceId)) return state;
-      state = await this.deps.auth.authorized<SyncDeviceState>('/v1/personal-sync/devices/current', {
-        method: 'PUT', body: { publicKey: this.deps.keys.registrationForExisting(workspaceId).publicKey },
-      });
-      this.cacheDeviceState(state);
-      if (!state.wrappedWorkspaceKey) throw new ShadowEdgeError('E_SYNC_KEY_REQUIRED', '账号服务未返回当前设备的同步授权');
-      this.deps.keys.acceptDeviceWrappedKey(workspaceId, state.wrappedWorkspaceKey);
-      return state;
+    if (state.keyStatus === 'ready' && this.deps.keys.hasWorkspaceKey(workspaceId)) return state;
+    const registration = this.deps.keys.registrationForExisting(workspaceId);
+    state = await this.deps.auth.authorized<SyncDeviceState>('/v1/personal-sync/devices/current', {
+      method: 'PUT', body: registration,
+    });
+    if (!state.wrappedWorkspaceKey) {
+      throw new ShadowEdgeError('E_SYNC_KEY_REQUIRED', '账号服务未返回当前设备的同步授权，请重置旧版测试工作区后重试');
     }
-    if (state.keyStatus === 'not-initialized') {
-      if (!allowInitialize && state.latestChangeSeq > 0) throw new ShadowEdgeError('E_SYNC_KEY_REQUIRED', '请使用恢复密钥授权当前设备');
-      state = await this.deps.auth.authorized<SyncDeviceState>('/v1/personal-sync/devices/current', {
-        method: 'PUT', body: this.deps.keys.initialize(workspaceId),
-      });
-      this.cacheDeviceState(state);
-    }
-    if (state.keyStatus === 'recovery-required') {
-      if (this.deps.keys.hasWorkspaceKey(workspaceId)) {
-        state = await this.deps.auth.authorized<SyncDeviceState>('/v1/personal-sync/devices/current', {
-          method: 'PUT', body: this.deps.keys.registrationForExisting(workspaceId),
-        });
-        this.cacheDeviceState(state);
-      } else {
-        if (!state.recoveryWrappedKey) throw new ShadowEdgeError('E_SYNC_KEY_REQUIRED', '云端恢复密钥数据不存在');
-        const registration = this.deps.keys.authorizeWithRecovery(workspaceId, state.recoveryWrappedKey, recoveryKey);
-        state = await this.deps.auth.authorized<SyncDeviceState>('/v1/personal-sync/devices/current', { method: 'PUT', body: registration });
-        this.cacheDeviceState(state);
-      }
-    }
+    this.deps.keys.acceptDeviceWrappedKey(workspaceId, state.wrappedWorkspaceKey);
     return state;
   }
 
-  private async pullChanges(after: number, restoring: boolean, loadedObjects?: SyncObject[]): Promise<number> {
+  private async pullChanges(after: number, loadedObjects?: SyncObject[]): Promise<number> {
     const objects = loadedObjects ?? await this.pullAll(after);
-    if (objects.length === 0) return 0;
+    if (objects.length === 0) {
+      this.deps.db.db.prepare('DELETE FROM sync_conflicts').run();
+      return 0;
+    }
     const latest = this.latestObjects(objects);
-    const current = new Map(this.deps.transfer.list().map((resource) => [resourceKey(resource.resourceType, resource.resourceId), resource]));
     const states = this.resourceStates();
-    const conflicts = this.conflictKeys();
     const accepted: SyncObject[] = [];
     for (const [key, object] of latest) {
       const state = states.get(key);
-      const local = current.get(key);
-      const locallyChanged = local
-        ? !state || state.content_hash !== configurationContentHash(local)
-        : Boolean(state && !state.deleted && state.content_hash);
       if (state && object.revision <= state.revision) continue;
-      const deletionAlreadyApplied = object.deleted && !local;
-      const sameValueAlreadyApplied = !object.deleted && local !== undefined && (() => {
-        const remote = this.decrypt(object);
-        return remote.resourceType === local.resourceType && remote.resourceId === local.resourceId &&
-          configurationContentHash(remote) === configurationContentHash(local);
-      })();
-      if (locallyChanged && !restoring && !deletionAlreadyApplied && !sameValueAlreadyApplied) {
-        this.deps.db.db.prepare('INSERT OR REPLACE INTO sync_conflicts (resource_type,resource_id,remote_object,detected_at) VALUES (?,?,?,?)')
-          .run(object.resourceType, object.resourceId, JSON.stringify(object), new Date().toISOString());
-        conflicts.add(key);
-      } else accepted.push(object);
+      // 开发阶段采用云端优先：较新的云端 revision 直接覆盖本地未上传修改。
+      accepted.push(object);
     }
     if (accepted.some((object) => !object.deleted) && (await this.deps.activeProfileIds()).length > 0) {
       throw new ShadowEdgeError('E_PROFILE_BUSY', '云端有配置更新，请先停止全部环境再应用');
@@ -321,8 +284,9 @@ export class PersonalSyncService {
         const local = afterApply.get(key);
         this.saveResourceState(object.resourceType, object.resourceId, object.revision, local ? configurationContentHash(local) : '',
           local ? this.locator(local) : states.get(key)?.locator ?? this.routeLocator(objects, object), object.deleted);
-        this.deps.db.db.prepare('DELETE FROM sync_conflicts WHERE resource_type=? AND resource_id=?').run(object.resourceType, object.resourceId);
       }
+      // 未被接受的冲突记录只可能是已过期的共同基线，不再阻塞后续上传。
+      this.deps.db.db.prepare('DELETE FROM sync_conflicts').run();
       this.setMeta(META_CHANGE_SEQ, String(objects.at(-1)?.changeSeq ?? after));
     });
     return accepted.length;
@@ -360,17 +324,15 @@ export class PersonalSyncService {
     const current = this.deps.transfer.list();
     const currentMap = new Map(current.map((resource) => [resourceKey(resource.resourceType, resource.resourceId), resource]));
     const states = this.resourceStates();
-    const conflicts = this.conflictKeys();
     const pending: Array<{ resource: { resourceType: SyncResourceType; resourceId: Uuid; value: unknown }; state: ResourceState; deleted: boolean }> = [];
     for (const [key, resource] of currentMap) {
       const state = states.get(key);
-      if (conflicts.has(key)) continue;
       if (!state || state.content_hash !== configurationContentHash(resource) || state.deleted) {
         pending.push({ resource, state: state ?? emptyState(resource), deleted: false });
       }
     }
     for (const [key, state] of states) {
-      if (!currentMap.has(key) && !state.deleted && !conflicts.has(key)) {
+      if (!currentMap.has(key) && !state.deleted) {
         const resource = state.locator && state.resource_type === 'proxy-resource-route'
           ? { resourceType: state.resource_type, resourceId: state.resource_id, value: JSON.parse(state.locator) as unknown }
           : { resourceType: state.resource_type, resourceId: state.resource_id, value: null };
@@ -497,22 +459,12 @@ export class PersonalSyncService {
   private changeSeq(): number { return Number(this.meta(META_CHANGE_SEQ) ?? 0) }
   private markSuccess(): void {
     this.setMeta(META_LAST_SYNC, new Date().toISOString());
-    this.deps.db.db.prepare('DELETE FROM meta WHERE key=?').run(META_LAST_ERROR);
+    this.deps.db.db.prepare('DELETE FROM meta WHERE key IN (?,?)').run(META_LAST_ERROR, META_LAST_ERROR_KIND);
   }
-  private markError(error: unknown): void { this.setMeta(META_LAST_ERROR, error instanceof Error ? error.message : String(error)) }
-  private hasRecoveryKey(workspaceId: Uuid): boolean { try { this.deps.keys.recoveryKey(workspaceId); return true; } catch { return false; } }
-  private cacheDeviceState(state: SyncDeviceState): void {
-    // 旧服务端没有 keyMode 字段，只可能执行原 recovery 流程。
-    this.setMeta(META_KEY_MODE, state.keyMode ?? 'recovery');
-    this.setMeta(META_KEY_STATUS, state.keyStatus);
-  }
-  private cachedKeyMode(): PersonalSyncStatus['keyMode'] {
-    const value = this.meta(META_KEY_MODE);
-    return value === 'account' || value === 'recovery' ? value : undefined;
-  }
-  private cachedKeyStatus(): PersonalSyncStatus['keyStatus'] | undefined {
-    const value = this.meta(META_KEY_STATUS);
-    return value === 'ready' || value === 'recovery-required' || value === 'not-initialized' ? value : undefined;
+  private markError(error: unknown): void {
+    this.setMeta(META_LAST_ERROR, error instanceof Error ? error.message : String(error));
+    const network = error instanceof ShadowEdgeError && error.code === 'E_AUTH_SERVICE_UNAVAILABLE';
+    this.setMeta(META_LAST_ERROR_KIND, network ? 'network' : 'action');
   }
   private exclusive<T>(operation: () => Promise<T>): Promise<T> {
     const result = this.operation.then(operation, operation);

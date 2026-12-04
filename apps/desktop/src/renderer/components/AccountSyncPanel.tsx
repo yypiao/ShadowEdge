@@ -18,8 +18,6 @@ export function AccountSyncPanel() {
   const [resetToken, setResetToken] = useState('');
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
-  const [recoveryKey, setRecoveryKey] = useState('');
-  const [restoreKey, setRestoreKey] = useState('');
   const [replaceLocal, setReplaceLocal] = useState(false);
 
   const refresh = useCallback(async () => {
@@ -72,14 +70,23 @@ export function AccountSyncPanel() {
 
   const sync = () => run(async () => {
     const result = await window.shadowedge.api['sync:now'](undefined);
-    setMessage(`同步完成：上传 ${result.pushed} 项，下载 ${result.pulled} 项${result.conflicts ? `，保留 ${result.conflicts} 项冲突` : ''}。`);
+    setMessage(`同步完成：上传 ${result.pushed} 项，下载 ${result.pulled} 项；同一项配置以云端版本为准。`);
   });
 
   const restore = () => run(async () => {
-    const result = await window.shadowedge.api['sync:restore']({ recoveryKey: restoreKey.trim() || undefined, replaceLocal });
+    const result = await window.shadowedge.api['sync:restore']({ replaceLocal });
     setMessage(`已从云端恢复 ${result.restored} 项配置。`);
     setReplaceLocal(false);
   });
+
+  const connection = status?.connection ?? 'local-only';
+  const connectionLabel = connection === 'ready' ? '同步可用'
+    : connection === 'conflict' ? '有需要处理的冲突'
+      : connection === 'offline' ? '离线（本地功能可用）'
+        : connection === 'error' ? '需要处理同步授权'
+          : '仅本地';
+  const connectionClass = connection === 'ready' ? 'success'
+    : connection === 'error' ? 'danger' : 'warning';
 
   return (
     <div className="surface-card settings-card account-sync-card">
@@ -109,13 +116,14 @@ export function AccountSyncPanel() {
         </div>
       ) : (
         <div className="sync-session">
-          <div className="sync-account"><div className="workspace-avatar">{session.user.email.slice(0, 1).toUpperCase()}</div><strong>{session.user.email}</strong><span className={`status-pill ${status?.connection === 'ready' ? 'success' : 'warning'}`}>{status?.connection === 'ready' ? '同步可用' : status?.connection === 'conflict' ? '有需要处理的冲突' : status?.connection === 'offline' ? '离线（本地功能可用）' : '仅本地'}</span><button type="button" className="button small" disabled={busy} onClick={() => void run(async () => { await window.shadowedge.api['auth:logout'](undefined); setSession(undefined); })}>退出登录</button></div>
+          <div className="sync-account"><div className="workspace-avatar">{session.user.email.slice(0, 1).toUpperCase()}</div><strong>{session.user.email}</strong><span className={`status-pill ${connectionClass}`}>{connectionLabel}</span><button type="button" className="button small" disabled={busy} onClick={() => void run(async () => { await window.shadowedge.api['auth:logout'](undefined); setSession(undefined); })}>退出登录</button></div>
           <div className="sync-stats"><div><strong>{status?.bindingView?.resourceCounts.profiles ?? 0}</strong><span>环境</span></div><div><strong>{status?.bindingView?.resourceCounts.proxies ?? 0}</strong><span>代理</span></div><div><strong>{status?.pendingResources ?? 0}</strong><span>待上传</span></div><div><strong>{status?.conflictCount ?? 0}</strong><span>冲突</span></div></div>
           <div className="sync-meta">变更序列 {status?.latestChangeSeq ?? 0}{status?.lastSyncedAt && ` · 最近同步 ${new Date(status.lastSyncedAt).toLocaleString()}`}</div>
           {status?.lastError && <p role="alert" className="form-message warning">{status.lastError}</p>}
           {status?.bindingView?.blockers.includes('bound-to-other-user') && <p role="alert" className="form-message danger">本地缓存仍属于另一个账号，当前账号不会读取或覆盖它。</p>}
           <div className="inline-actions"><button type="button" className="button primary" disabled={busy} onClick={() => void sync()}>立即同步</button></div>
-          {(status?.keyMode === 'recovery' || status?.recoveryKeyAvailable) && <details className="restore-panel"><summary>旧版加密工作区与灾难恢复</summary><p>仅用于兼容旧版端到端加密数据。普通账号登录和新设备同步不需要恢复密钥。</p>{status.recoveryKeyAvailable && <button type="button" className="button" disabled={busy} onClick={() => void run(async () => { const result = await window.shadowedge.api['sync:getRecoveryKey'](undefined); setRecoveryKey(result.recoveryKey); })}>备份恢复密钥</button>}{recoveryKey && <div className="recovery-key"><strong>请离线备份恢复密钥</strong><code>{recoveryKey}</code><p>它只用于旧版加密工作区的最高级别灾难恢复，不是登录密码。</p></div>}<input className="input" aria-label="恢复密钥" value={restoreKey} onChange={(event) => setRestoreKey(event.target.value)} placeholder="旧版加密工作区恢复密钥；本机已授权时可留空" /><label className="check-setting"><input type="checkbox" checked={replaceLocal} onChange={(event) => setReplaceLocal(event.target.checked)} /><span>我已备份，并确认用云端配置替换当前本地缓存</span></label><button type="button" className="button danger" disabled={busy || !replaceLocal} onClick={() => void restore()}>恢复旧版云端数据</button></details>}
+          <p className="form-hint">自动同步时，同一项配置的云端新版本会覆盖本地未上传修改；本地独有配置仍会上传，不会自动删除。</p>
+          <details className="restore-panel"><summary>用云端配置替换本机</summary><p>仅在本机数据需要重置时使用。请先停止全部环境；替换后，当前本地配置会被云端版本覆盖。</p><label className="check-setting"><input type="checkbox" checked={replaceLocal} onChange={(event) => setReplaceLocal(event.target.checked)} /><span>我确认用云端配置替换当前本地数据</span></label><button type="button" className="button danger" disabled={busy || !replaceLocal} onClick={() => void restore()}>从云端恢复并替换本机</button></details>
         </div>
       )}
       {message && <p role="status" className="form-message success">{message}</p>}

@@ -58,7 +58,7 @@ import type {
   LocalConfigurationBindingView,
 } from './identity.js';
 import type {
-  PersonalSyncStatus, SyncNowResult, SyncRecoveryKeyResult, SyncRestoreInput, SyncRestoreResult,
+  PersonalSyncStatus, SyncNowResult, SyncRestoreInput, SyncRestoreResult,
 } from './personal-sync.js';
 import type { ErrorPayload } from './errors.js';
 import type { Result } from './result.js';
@@ -92,7 +92,6 @@ export interface IpcApi {
 
   'sync:getStatus': () => PersonalSyncStatus;
   'sync:now': () => SyncNowResult;
-  'sync:getRecoveryKey': () => SyncRecoveryKeyResult;
   'sync:restore': (input: SyncRestoreInput) => SyncRestoreResult;
 
   'profile:list': (query?: { groupId?: Uuid; keyword?: string; tag?: string; view?: 'active' | 'trash' }) => BrowserProfile[];
@@ -233,7 +232,6 @@ export const IPC_CHANNELS: IpcChannel[] = [
   'configurationBinding:retry',
   'sync:getStatus',
   'sync:now',
-  'sync:getRecoveryKey',
   'sync:restore',
   'profile:list',
   'profile:get',

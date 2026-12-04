@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { EnvelopeCrypto, generateDeviceKeyPair, generateRecoveryKey, generateWorkspaceKey, wrapWorkspaceKeyForDevice, wrapWorkspaceKeyForRecovery, unwrapWorkspaceKeyForDevice } from '../packages/crypto/dist/index.js';
+import { EnvelopeCrypto, generateDeviceKeyPair, unwrapWorkspaceKeyForDevice } from '../packages/crypto/dist/index.js';
 import { hashSyncManifest, sealSyncObject, unsealSyncObject } from '../packages/sync/dist/index.js';
 import { readFileSync } from 'node:fs';
 import mysql from 'mysql2/promise';
@@ -11,7 +11,6 @@ for (const line of readFileSync(new URL('../.env', import.meta.url), 'utf8').spl
 }
 if (!process.env.DATABASE_URL) throw new Error('DATABASE_URL 未配置');
 const base = process.env.SMOKE_BASE_URL ?? 'http://127.0.0.1:8787';
-const accountMode = process.env.SMOKE_ACCOUNT_MODE === '1';
 const email = `smoke-${randomUUID()}@example.com`;
 const password = randomUUID();
 async function request(path, { method = 'GET', body, token } = {}) {
@@ -31,21 +30,11 @@ try {
   userId = grant.session.user.id;
   const workspaceId = grant.session.workspace.id;
   const device = generateDeviceKeyPair();
-  let workspaceKey;
-  if (accountMode) {
-    const registration = await request('/v1/personal-sync/devices/current', { method: 'PUT', token: grant.accessToken, body: {
-      publicKey: JSON.stringify(device.publicKey),
-    } });
-    if (registration.keyMode !== 'account' || !registration.wrappedWorkspaceKey) throw new Error('account key registration failed');
-    workspaceKey = unwrapWorkspaceKeyForDevice(registration.wrappedWorkspaceKey, device.privateKey);
-  } else {
-    workspaceKey = generateWorkspaceKey();
-    const recoveryKey = generateRecoveryKey();
-    await request('/v1/personal-sync/devices/current', { method: 'PUT', token: grant.accessToken, body: {
-      publicKey: JSON.stringify(device.publicKey), wrappedWorkspaceKey: wrapWorkspaceKeyForDevice(workspaceKey, device.publicKey),
-      recoveryWrappedKey: wrapWorkspaceKeyForRecovery(workspaceKey, recoveryKey, workspaceId), recoveryKeyHint: 'smoke',
-    } });
-  }
+  const registration = await request('/v1/personal-sync/devices/current', { method: 'PUT', token: grant.accessToken, body: {
+    publicKey: JSON.stringify(device.publicKey),
+  } });
+  if (!registration.wrappedWorkspaceKey) throw new Error('account key registration failed');
+  const workspaceKey = unwrapWorkspaceKeyForDevice(registration.wrappedWorkspaceKey, device.privateKey);
   const crypto = new EnvelopeCrypto(workspaceKey);
   const secret = `ShadowEdge Smoke Secret ${randomUUID()}`;
   const object = sealSyncObject(crypto, workspaceId, 'profile', randomUUID(), 1, { name: ' smoke-only ', secret });
@@ -76,7 +65,7 @@ try {
   if (Number(leaks[0].count) !== 0) throw new Error('plaintext leaked');
   const [keyLeaks] = await pool.query('SELECT COUNT(*) AS count FROM sync_workspace_state WHERE workspace_id=? AND managed_workspace_key LIKE ?', [workspaceId, `%${workspaceKey}%`]);
   if (Number(keyLeaks[0].count) !== 0) throw new Error('workspace key stored in plaintext');
-  console.log(`SMOKE_OK mode=${accountMode ? 'account' : 'recovery'} auth+rotation+reuse-revocation+binding+encrypted snapshot+pull; plaintext leaks=0`);
+  console.log('SMOKE_OK mode=account auth+rotation+reuse-revocation+binding+encrypted snapshot+pull; plaintext leaks=0');
 } finally {
   if (userId) {
     await pool.execute('DELETE o FROM sync_objects o JOIN personal_workspaces w ON w.id=o.workspace_id WHERE w.owner_user_id=?', [userId]);
