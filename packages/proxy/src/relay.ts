@@ -1,6 +1,6 @@
 import { createServer, connect as netConnect, type Server, type Socket } from 'node:net';
 import { ShadowEdgeError } from '@shadowedge/core';
-import { createTunnelConnector, type TunnelTarget, type UpstreamHop } from './tunnel.js';
+import { connectDirect, createTunnelConnector, type TunnelTarget, type UpstreamHop } from './tunnel.js';
 
 /**
  * 本地代理中继网关（T8）。
@@ -105,19 +105,21 @@ function readHead(socket: Socket): Promise<ParsedHead> {
 }
 
 export async function startRelay(
-  proxy: RelayProxy,
+  proxy?: RelayProxy,
   options: RelayOptions = {},
 ): Promise<RelayHandle> {
   const timeoutMs = options.timeoutMs ?? 30000;
 
-  const tunnel = createTunnelConnector(
-    { ...proxy },
-    {
-      timeoutMs,
-      upstream: options.upstream,
-      fallbackUpstream: options.fallbackUpstream,
-    },
-  );
+  const tunnel = proxy
+    ? createTunnelConnector(
+      { ...proxy },
+      {
+        timeoutMs,
+        upstream: options.upstream,
+        fallbackUpstream: options.fallbackUpstream,
+      },
+    )
+    : undefined;
   const openUpstream = (target: TunnelTarget): Promise<Socket> =>
     isDirectHost(target.host)
       ? new Promise((resolve, reject) => {
@@ -127,7 +129,7 @@ export async function startRelay(
         })
       : options.tunnel
         ? options.tunnel(target)
-        : tunnel(target);
+        : tunnel ? tunnel(target) : connectDirect(target, { timeoutMs });
 
   const clients = new Set<Socket>();
   const upstreams = new Set<Socket>();

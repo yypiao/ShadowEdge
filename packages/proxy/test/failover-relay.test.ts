@@ -199,6 +199,27 @@ async function setup(
 }
 
 describe('主备代理自动故障分流', () => {
+  it('直连主线路失败时可切换到备用代理', async () => {
+    const web = webServer();
+    cleanup.push(web);
+    await listen(web);
+    const backup = httpProxy('allow', () => netConnect(portOf(web), '127.0.0.1'));
+    cleanup.push(backup.server);
+    await listen(backup.server);
+    const relay = await startFailoverRelay(undefined, {
+      profileId: 'direct-primary',
+      backupProxyId: 'backup',
+      backup: { proxy: { protocol: 'http', host: '127.0.0.1', port: backup.port() } },
+      timeoutMs: 1500,
+    });
+    cleanup.push(relay);
+
+    const targetPort = portOf(web);
+    expect(await request(relay.port, 'missing.invalid', targetPort)).toContain('ok');
+    expect(backup.targets).toEqual([`missing.invalid:${targetPort}`]);
+    expect(relay.getStatus()).toMatchObject({ active: 'partial-backup' });
+  });
+
   it('主代理和备用代理分别经过各自的固定前置链路', async () => {
     const web = webServer();
     cleanup.push(web);

@@ -4,6 +4,8 @@ import { isAbsolute, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   createConsoleLogger,
+  DIRECT_PROXY_ID,
+  LOCAL_BACKUP_PROXY_ID,
   ShadowEdgeError,
   CURRENT_PLATFORM_POLICY_CATALOG_VERSION,
   LEGACY_PLATFORM_POLICY_CATALOG_VERSION,
@@ -339,5 +341,25 @@ describe('环境分组、编辑与删除', () => {
     expect(edited.name).toBe('site-switch');
     expect(edited.platformTag).toBe('amazon');
     expect(edited.fingerprint).toEqual(before);
+  });
+
+  it('新建环境默认直连并带本机备用，显式纯直连不会被默认值覆盖', async () => {
+    const defaults = await handlers['profile:create']({ name: 'default-host-network' });
+    expect(defaults.proxyId).toBeUndefined();
+    expect(defaults.backupProxyId).toBe(LOCAL_BACKUP_PROXY_ID);
+    expect(defaults.proxyFailover).toEqual({ enabled: true });
+
+    const direct = await handlers['profile:create']({
+      name: 'explicit-direct', proxyId: DIRECT_PROXY_ID, backupProxyId: '',
+    });
+    expect(direct.proxyId).toBeUndefined();
+    expect(direct.backupProxyId).toBeUndefined();
+
+    const updated = await handlers['profile:update']({
+      id: defaults.id, patch: { proxyId: DIRECT_PROXY_ID },
+    });
+    expect(updated.proxyId).toBeUndefined();
+    expect(updated.proxyUpstreamId).toBeUndefined();
+    expect(updated.backupProxyId).toBe(LOCAL_BACKUP_PROXY_ID);
   });
 });

@@ -5,7 +5,12 @@ import type { ProfileAppearance } from '@shadowedge/core/profile-appearance';
 import { ProxySelect } from './ProxySelect.js';
 import { UpstreamProxySelect } from './UpstreamProxySelect.js';
 import { useClashVergeNodes } from './useClashVergeNodes.js';
-import { LOCAL_BACKUP_PROXY_ID } from '@shadowedge/core/proxy';
+import {
+  DEFAULT_PROFILE_BACKUP_PROXY_ID,
+  DEFAULT_PROFILE_PROXY_ID,
+  DIRECT_PROXY_ID,
+  LOCAL_BACKUP_PROXY_ID,
+} from '@shadowedge/core/proxy';
 import { toastError, useStore } from '../store.js';
 import { ProfileAppearanceEditor } from './ProfileAppearanceEditor.js';
 
@@ -33,9 +38,9 @@ export function CreateProfileDialog({ onClose, onCreated }: Props) {
   const [catalogVersion, setCatalogVersion] = useState('');
   const [siteId, setSiteId] = useState('');
   const [fpPlatform, setFpPlatform] = useState<FpPlatform>('host');
-  const [proxyId, setProxyId] = useState('');
+  const [proxyId, setProxyId] = useState(DEFAULT_PROFILE_PROXY_ID);
   const [proxyUpstreamId, setProxyUpstreamId] = useState('');
-  const [backupProxyId, setBackupProxyId] = useState('');
+  const [backupProxyId, setBackupProxyId] = useState(DEFAULT_PROFILE_BACKUP_PROXY_ID);
   const [backupProxyUpstreamId, setBackupProxyUpstreamId] = useState('');
   const [autoFailover, setAutoFailover] = useState(true);
   const [groupId, setGroupId] = useState('');
@@ -46,6 +51,9 @@ export function CreateProfileDialog({ onClose, onCreated }: Props) {
   const [preview, setPreview] = useState<FingerprintProfile | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const selectedSite = policies.find((policy) => policy.tag === platformTag)?.sites.find((item) => item.id === siteId);
+  const hasPrimaryProxy = proxyId !== '' && proxyId !== DIRECT_PROXY_ID;
+  const isDirectPrimary = !hasPrimaryProxy;
+  const geoProxyId = hasPrimaryProxy ? proxyId : undefined;
 
   useEffect(() => {
     window.shadowedge.api['platformPolicy:list'](undefined).then((catalog) => {
@@ -60,17 +68,17 @@ export function CreateProfileDialog({ onClose, onCreated }: Props) {
     setPreview(null);
     window.shadowedge.api['fingerprint:preview']({
         seed,
-        proxyId: proxyId || undefined,
+        proxyId: geoProxyId,
         proxyUpstreamId: proxyUpstreamId || undefined,
         platform: fpPlatform,
-        overrides: selectedSite && !proxyId
+        overrides: selectedSite && !geoProxyId
           ? { languages: [...selectedSite.languages], timezone: selectedSite.timezone }
           : undefined,
       })
       .then((fp) => { if (!cancelled) setPreview(fp); })
       .catch(toastError);
     return () => { cancelled = true; };
-  }, [seed, proxyId, proxyUpstreamId, fpPlatform, selectedSite?.id]);
+  }, [seed, geoProxyId, proxyUpstreamId, fpPlatform, selectedSite?.id]);
 
   const submit = useCallback(async () => {
     if (!name.trim()) {
@@ -87,9 +95,10 @@ export function CreateProfileDialog({ onClose, onCreated }: Props) {
         appearance,
         platformTag: platformTag === '通用' ? undefined : platformTag,
         platformSiteId: selectedSite?.id,
-        proxyId: proxyId || undefined,
+        proxyId: proxyId || DIRECT_PROXY_ID,
         proxyUpstreamId: proxyUpstreamId || undefined,
-        backupProxyId: backupProxyId || undefined,
+        // 空字符串是创建输入中的“明确不配置备用”；省略字段则会使用默认本机备用。
+        backupProxyId,
         backupProxyUpstreamId: backupProxyUpstreamId || undefined,
         proxyFailover: { enabled: autoFailover },
         groupId: groupId || undefined,
@@ -97,7 +106,7 @@ export function CreateProfileDialog({ onClose, onCreated }: Props) {
         startupUrls: startupUrls.split('\n').map((url) => url.trim()).filter(Boolean),
         notes: notes.trim() || undefined,
         platform: fpPlatform,
-        overrides: selectedSite && !proxyId
+        overrides: selectedSite && !geoProxyId
           ? { languages: [...selectedSite.languages], timezone: selectedSite.timezone }
           : undefined,
       };
@@ -229,11 +238,12 @@ export function CreateProfileDialog({ onClose, onCreated }: Props) {
           {FP_PLATFORMS.map((p) => <option key={p.value} value={p.value}>{p.label}</option>)}
         </select>
 
-        <span style={label}>主代理（可选）</span>
+        <span style={label}>主代理（默认宿主机直连）</span>
         <ProxySelect
           ariaLabel="主代理"
           style={input}
           value={proxyId}
+          directValue={DIRECT_PROXY_ID}
           proxies={proxies}
           clashNodes={clashNodes}
           clashLoading={clashLoading}
@@ -244,19 +254,24 @@ export function CreateProfileDialog({ onClose, onCreated }: Props) {
               setBackupProxyId('');
               setBackupProxyUpstreamId('');
             }
-            if (!id) {
+            if (!id || id === DIRECT_PROXY_ID) {
               setProxyUpstreamId('');
-              setBackupProxyId('');
-              setBackupProxyUpstreamId('');
             }
           }}
         />
-        {proxyId && (
+        {hasPrimaryProxy && (
           <div style={{ fontSize: 11, color: '#1976d2', marginTop: 4 }}>
-            已选择代理：指纹的时区 / 语言 / 地理坐标将自动跟随出口（预览加载约需数秒）
+            {proxyId === LOCAL_BACKUP_PROXY_ID
+              ? '默认线路：自动发现本机 HTTP/SOCKS 系统代理；未发现时尝试 127.0.0.1:7897。'
+              : '已选择代理：指纹的时区 / 语言 / 地理坐标将自动跟随出口（预览加载约需数秒）'}
           </div>
         )}
-        {proxyId && <>
+        {isDirectPrimary && (
+          <div style={{ fontSize: 11, color: '#1976d2', marginTop: 4 }}>
+            优先使用宿主机直连；配置本机备用后，仅在直连失败时切换到系统代理，不使用自定义代理出口。
+          </div>
+        )}
+        {hasPrimaryProxy && <>
           <span style={label}>主代理前置（可选）</span>
           <UpstreamProxySelect ariaLabel="主代理前置" style={input} value={proxyUpstreamId} exitId={proxyId} proxies={proxies} clashNodes={clashNodes} clashLoading={clashLoading} onChange={setProxyUpstreamId} />
         </>}
@@ -276,6 +291,11 @@ export function CreateProfileDialog({ onClose, onCreated }: Props) {
           directLabel="不配置备用代理"
           excludeId={proxyId}
         />
+        {isDirectPrimary && backupProxyId === LOCAL_BACKUP_PROXY_ID && (
+          <div style={{ marginTop: 5, fontSize: 11, color: '#6b7280' }}>
+            直连是主线路，本地代理只负责故障接管；两者都不需要在代理库中填写凭据。
+          </div>
+        )}
         {backupProxyId && <>
           <span style={label}>备用代理前置（可选）</span>
           <UpstreamProxySelect ariaLabel="备用代理前置" style={input} value={backupProxyUpstreamId} exitId={backupProxyId} proxies={proxies} clashNodes={clashNodes} clashLoading={clashLoading} onChange={setBackupProxyUpstreamId} />

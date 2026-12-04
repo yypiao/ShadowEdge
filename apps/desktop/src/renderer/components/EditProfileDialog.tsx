@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { resolveProfileAppearance } from '@shadowedge/core/profile-appearance';
 import type { BrowserProfile } from '@shadowedge/core';
 import type { ProfileAppearance } from '@shadowedge/core/profile-appearance';
-import { LOCAL_BACKUP_PROXY_ID } from '@shadowedge/core/proxy';
+import { DIRECT_PROXY_ID, LOCAL_BACKUP_PROXY_ID } from '@shadowedge/core/proxy';
 import { toastError, useStore } from '../store.js';
 import { ProxySelect } from './ProxySelect.js';
 import { UpstreamProxySelect } from './UpstreamProxySelect.js';
@@ -22,7 +22,7 @@ export function EditProfileDialog({ profile, onClose, onSaved, focusFingerprint 
   const [name, setName] = useState(profile.name);
   const [appearance, setAppearance] = useState<ProfileAppearance>(resolveProfileAppearance(profile));
   const [platformTag, setPlatformTag] = useState(profile.platformTag ?? '');
-  const [proxyId, setProxyId] = useState(profile.proxyId ?? '');
+  const [proxyId, setProxyId] = useState(profile.proxyId ?? DIRECT_PROXY_ID);
   const [proxyUpstreamId, setProxyUpstreamId] = useState(profile.proxyUpstreamId ?? '');
   const [backupProxyId, setBackupProxyId] = useState(profile.backupProxyId ?? '');
   const [backupProxyUpstreamId, setBackupProxyUpstreamId] = useState(profile.backupProxyUpstreamId ?? '');
@@ -38,9 +38,10 @@ export function EditProfileDialog({ profile, onClose, onSaved, focusFingerprint 
   const [accuracy, setAccuracy] = useState(String(profile.fingerprint.geolocation?.accuracy ?? 50));
   const [geoBusy, setGeoBusy] = useState(false);
   const [busy, setBusy] = useState(false);
+  const hasPrimaryProxy = proxyId !== '' && proxyId !== DIRECT_PROXY_ID;
 
   const applyProxyEnvironment = async () => {
-    if (!proxyId) return;
+    if (!hasPrimaryProxy) return;
     setGeoBusy(true);
     try {
       const suggestion = await window.shadowedge.api['fingerprint:resolveProxyOverrides']({
@@ -75,7 +76,7 @@ export function EditProfileDialog({ profile, onClose, onSaved, focusFingerprint 
           name: name.trim(),
           appearance,
           platformTag: platformTag.trim() || undefined,
-          proxyId: proxyId || undefined,
+          proxyId: proxyId || DIRECT_PROXY_ID,
           proxyUpstreamId: proxyUpstreamId || undefined,
           backupProxyId: backupProxyId || undefined,
           backupProxyUpstreamId: backupProxyUpstreamId || undefined,
@@ -133,6 +134,7 @@ export function EditProfileDialog({ profile, onClose, onSaved, focusFingerprint 
             ariaLabel="编辑环境代理"
             style={input}
             value={proxyId}
+            directValue={DIRECT_PROXY_ID}
             proxies={proxies}
             clashNodes={clashNodes}
             clashLoading={clashLoading}
@@ -146,13 +148,18 @@ export function EditProfileDialog({ profile, onClose, onSaved, focusFingerprint 
               }
               if (!id) {
                 setProxyUpstreamId('');
-                setBackupProxyId('');
-                setBackupProxyUpstreamId('');
+              } else if (id === DIRECT_PROXY_ID) {
+                setProxyUpstreamId('');
               }
             }}
           />
         </label>
-        {proxyId && <label style={label}>主代理前置（可选，下次启动生效）
+        {!hasPrimaryProxy && (
+          <div style={{ marginTop: 5, fontSize: 11, color: '#1976d2' }}>
+            直连可作为主线路，并允许保留备用代理；仅在主线路连接失败时切换。
+          </div>
+        )}
+        {hasPrimaryProxy && <label style={label}>主代理前置（可选，下次启动生效）
           <UpstreamProxySelect ariaLabel="编辑主代理前置" style={input} value={proxyUpstreamId} exitId={proxyId} proxies={proxies} clashNodes={clashNodes} clashLoading={clashLoading} onChange={setProxyUpstreamId} />
         </label>}
         <label style={label}>备用代理（下次启动生效）
@@ -169,7 +176,7 @@ export function EditProfileDialog({ profile, onClose, onSaved, focusFingerprint 
               if (!id || id === backupProxyUpstreamId) setBackupProxyUpstreamId('');
             }}
             directLabel="不配置备用代理"
-              excludeId={proxyId}
+            excludeId={proxyId}
           />
         </label>
         {backupProxyId && <label style={label}>备用代理前置（可选，下次启动生效）
@@ -189,7 +196,7 @@ export function EditProfileDialog({ profile, onClose, onSaved, focusFingerprint 
               <h4>指纹环境</h4>
               <p>修正出口与浏览器的地理一致性，下次启动生效。</p>
             </div>
-            <button type="button" disabled={!proxyId || geoBusy || busy} onClick={() => void applyProxyEnvironment()}>
+            <button type="button" disabled={!hasPrimaryProxy || geoBusy || busy} onClick={() => void applyProxyEnvironment()}>
               {geoBusy ? '读取出口中…' : '跟随主代理出口'}
             </button>
           </div>

@@ -50,6 +50,7 @@ TikTok 等场景默认全部使用主代理。只有已确认需要备用能力�
 ```
 
 - 同一个出口节点可被多个环境复用，并在不同环境搭配不同前置；主、备前置也可以不同。
+- 新建环境（含批量创建）默认使用“宿主机直连主线路 + 本地代理备用线路”：`DEFAULT_PROFILE_PROXY_ID` 为 `DIRECT_PROXY_ID`，直连在 `BrowserProfile.proxyId` 中仍持久化为空；直连失败时才经 `LOCAL_BACKUP_PROXY_ID` 自动发现本机 HTTP/SOCKS 系统代理。显式传 `backupProxyId: ''` 可创建纯直连环境；已有环境不会被迁移。直连与自定义主代理都可以保留备用线路。
 - 普通主代理、普通备用代理及内置本地备用均支持前置。显式前置使用固定双跳；未配置时才使用“出口直连优先、系统自动本地链路旁路兜底”。
 - `BrowserProfile.proxyUpstreamId` 和 `backupProxyUpstreamId` 是唯一的新配置来源。`ProxyCredential.upstreamId` 已废弃，只用于迁移旧数据，`proxy:upsert` 会拒绝新的节点级前置。
 - 启动、主备健康检查、手动切回和后台恢复探测都使用对应环境前置。健康缓存按“出口 ID + 前置 ID”隔离，避免同一出口在不同环境间串用结果。

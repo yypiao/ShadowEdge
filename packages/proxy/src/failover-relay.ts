@@ -10,7 +10,7 @@ import type {
 import { probeConnection } from './connection-preflight.js';
 import { startRelay, type RelayHandle, type RelayProxy } from './relay.js';
 import { normalizeProxyTarget } from './resource-routes.js';
-import { createTunnelConnector, type TunnelTarget, type UpstreamHop } from './tunnel.js';
+import { connectDirect, createTunnelConnector, type TunnelTarget, type UpstreamHop } from './tunnel.js';
 
 interface FailoverRoute {
   proxy: RelayProxy;
@@ -40,7 +40,8 @@ const DEFAULT_TIMING: FailoverRelayTiming = {
 
 export interface FailoverRelayOptions {
   profileId: Uuid;
-  primaryProxyId: Uuid;
+  /** undefined 表示主线路为宿主机直连。 */
+  primaryProxyId?: Uuid;
   backupProxyId: Uuid;
   backup: FailoverRoute;
   upstream?: UpstreamHop;
@@ -115,7 +116,7 @@ const targetFromKey = (key: string): ReturnType<typeof normalizeProxyTarget> => 
 
 /** 固定资源分流与临时故障熔断共用中继，但状态、学习和恢复边界完全分离。 */
 export async function startFailoverRelay(
-  primary: RelayProxy,
+  primary: RelayProxy | undefined,
   options: FailoverRelayOptions,
 ): Promise<FailoverRelayHandle> {
   const timeoutMs = options.timeoutMs ?? 10000;
@@ -411,9 +412,11 @@ export async function startFailoverRelay(
   }
 
   const connectors = {
-    primary: createTunnelConnector({ ...primary }, {
-      timeoutMs, upstream: options.upstream, fallbackUpstream: options.fallbackUpstream,
-    }),
+    primary: primary
+      ? createTunnelConnector({ ...primary }, {
+        timeoutMs, upstream: options.upstream, fallbackUpstream: options.fallbackUpstream,
+      })
+      : (target: TunnelTarget) => connectDirect(target, { timeoutMs }),
     backup: createTunnelConnector({ ...options.backup.proxy }, {
       timeoutMs, upstream: options.backup.upstream, fallbackUpstream: options.backup.fallbackUpstream,
     }),

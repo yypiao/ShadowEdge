@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { describe, expect, it } from 'vitest';
-import { LOCAL_BACKUP_PROXY_ID } from '@shadowedge/core';
+import { DEFAULT_PROFILE_PROXY_ID, LOCAL_BACKUP_PROXY_ID } from '@shadowedge/core';
 import { _electron, type ElectronApplication, type Page } from 'patchright';
 
 const executablePath = process.env.SHADOWEDGE_KERNEL_EXECUTABLE;
@@ -61,6 +61,8 @@ describe.skipIf(!SMOKE)('Electron 主备代理管理 UI', () => {
 
       await page.getByRole('button', { name: '环境管理', exact: true }).click();
       await page.getByRole('button', { name: '+ 新建 / 批量创建' }).click();
+      expect(await page.getByLabel('主代理', { exact: true }).inputValue()).toBe(DEFAULT_PROFILE_PROXY_ID);
+      expect(await page.getByLabel('备用代理', { exact: true }).inputValue()).toBe(LOCAL_BACKUP_PROXY_ID);
       await page.getByPlaceholder('例如：美区亚马逊-01').fill('proxy-ui-profile');
       await page.getByRole('button', { name: '创建环境', exact: true }).click();
       await page.locator('article').filter({ hasText: 'proxy-ui-profile' }).waitFor();

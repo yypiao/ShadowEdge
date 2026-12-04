@@ -30,6 +30,7 @@ import type {
 import {
   CURRENT_FINGERPRINT_INJECTION_VERSION,
   CURRENT_PLATFORM_POLICY_CATALOG_VERSION,
+  DIRECT_PROXY_ID,
   LOCAL_BACKUP_PROXY_ID,
   STARTUP_IP_CHECK_URL,
   err,
@@ -436,6 +437,22 @@ export function createHandlers(deps: HandlerDeps): Handlers {
     return { ...deriveGeoOverrides(health.geo), ...overrides };
   };
 
+  /** 新建与预览不能因为所选本机代理暂不可用而阻断；启动闸门仍会强制复核。 */
+  const geoFollowForPreviewOrCreate = async (
+    proxyId: Uuid | undefined,
+    overrides: Partial<FingerprintProfile> | undefined,
+    upstreamId?: Uuid,
+  ) => {
+    try {
+      return await geoFollowOverrides(proxyId, overrides, 3000, upstreamId);
+    } catch (error) {
+      if (error instanceof ShadowEdgeError && error.code === 'E_PROXY_UNREACHABLE') {
+        return overrides;
+      }
+      throw error;
+    }
+  };
+
   const requireProfile = (id: Uuid): BrowserProfile => {
     const profile = deps.profileRepo.get(id);
     if (!profile) throw new ShadowEdgeError('E_PROFILE_NOT_FOUND', `环境 ${id} 不存在`);
@@ -460,7 +477,8 @@ export function createHandlers(deps: HandlerDeps): Handlers {
       (!clash && input.externalRef !== undefined)) {
       throw new ShadowEdgeError('E_PROXY_INVALID', '代理提供方或外部节点引用无效');
     }
-    if (!input.id || input.id === LOCAL_BACKUP_PROXY_ID || !input.label.trim() || input.label.length > 120 ||
+    if (!input.id || input.id === LOCAL_BACKUP_PROXY_ID || input.id === DIRECT_PROXY_ID ||
+      !input.label.trim() || input.label.length > 120 ||
       !input.host.trim() || /\s/.test(input.host) || !Number.isInteger(input.port) ||
       (clash
         ? input.protocol !== 'http' || input.host !== '127.0.0.1' || input.port !== 0 ||
@@ -680,9 +698,6 @@ export function createHandlers(deps: HandlerDeps): Handlers {
       if ((input.proxyUpstreamId && !input.proxyId) || (input.backupProxyUpstreamId && !input.backupProxyId)) {
         throw new ShadowEdgeError('E_PROFILE_INVALID', '前置代理必须跟随对应的主代理或备用代理配置');
       }
-      if (input.backupProxyId && !input.proxyId) {
-        throw new ShadowEdgeError('E_PROFILE_INVALID', '配置备用代理前必须先选择主代理');
-      }
       if (input.backupProxyId && input.backupProxyId === input.proxyId) {
         throw new ShadowEdgeError('E_PROFILE_INVALID', '主代理与备用代理不能相同');
       }
@@ -697,7 +712,7 @@ export function createHandlers(deps: HandlerDeps): Handlers {
       const id = randomUUID() as Uuid;
       const kernelVersion = defaultKernelVersion();
       const seed = input.fingerprintSeed ?? randomUUID();
-      const overrides = await geoFollowOverrides(input.proxyId, input.overrides, undefined, input.proxyUpstreamId);
+      const overrides = await geoFollowForPreviewOrCreate(input.proxyId, input.overrides, input.proxyUpstreamId);
       const profile: BrowserProfile = {
         id,
         orgId: 'local',
@@ -798,9 +813,6 @@ export function createHandlers(deps: HandlerDeps): Handlers {
       if (!updated.backupProxyId) updated.backupProxyUpstreamId = undefined;
       requireProfileUpstream(updated.proxyUpstreamId, updated.proxyId);
       requireProfileUpstream(updated.backupProxyUpstreamId, updated.backupProxyId);
-      if (updated.backupProxyId && !updated.proxyId) {
-        throw new ShadowEdgeError('E_PROFILE_INVALID', '配置备用代理前必须先选择主代理');
-      }
       if (updated.backupProxyId && updated.backupProxyId === updated.proxyId) {
         throw new ShadowEdgeError('E_PROFILE_INVALID', '主代理与备用代理不能相同');
       }
@@ -1002,16 +1014,18 @@ export function createHandlers(deps: HandlerDeps): Handlers {
       if (!kernel.isActive(profileId)) {
         throw new ShadowEdgeError('E_PROFILE_NOT_RUNNING', '环境未在运行，无需切回代理');
       }
-      if (!profile.proxyId) {
+      if (!profile.proxyId && !profile.backupProxyId) {
         throw new ShadowEdgeError('E_PROFILE_INVALID', '环境未配置主代理');
       }
       // 每次点击都绕过健康缓存；后台“已恢复”事件只用于展示，不能代替本次操作确认。
-      const health = await getProxyHealth(profile.proxyId, true, profile.proxyUpstreamId);
-      deps.emit('proxy:health', health);
-      if (!health.reachable) {
-        throw new ShadowEdgeError('E_PROXY_UNREACHABLE', '主代理完整链路仍不可用，已保持当前路由', {
-          retryable: true,
-        });
+      if (profile.proxyId) {
+        const health = await getProxyHealth(profile.proxyId, true, profile.proxyUpstreamId);
+        deps.emit('proxy:health', health);
+        if (!health.reachable) {
+          throw new ShadowEdgeError('E_PROXY_UNREACHABLE', '主代理完整链路仍不可用，已保持当前路由', {
+            retryable: true,
+          });
+        }
       }
       const restored = kernel.restorePrimaryProxy(profileId);
       deps.audit.record('profile:restorePrimaryProxy', 'profile', profileId);
@@ -1123,7 +1137,7 @@ export function createHandlers(deps: HandlerDeps): Handlers {
                   forceInitialNavigation: true,
                   timeoutMs: 10000,
                   beforeNavigate: async (page, url, index) => {
-                    if (index !== 0 || url !== ipCheckUrl || !profile.proxyId) return;
+                    if (index !== 0 || url !== ipCheckUrl || (!profile.proxyId && !profile.backupProxyId)) return;
                     try {
                       // 代理锁定后仍显式设置 proxy，保持启动出口检查的语义明确。
                       await kernel.setTabProxyMode(profile.id, page, 'proxy');
@@ -1436,7 +1450,7 @@ export function createHandlers(deps: HandlerDeps): Handlers {
       generateFingerprint({
         seed,
         platform: platform ?? 'host',
-        overrides: await geoFollowOverrides(proxyId, overrides, undefined, proxyUpstreamId),
+        overrides: await geoFollowForPreviewOrCreate(proxyId, overrides, proxyUpstreamId),
         catalogVersion: CURRENT_CATALOG_VERSION,
       }),
 

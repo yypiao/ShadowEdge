@@ -15,13 +15,15 @@ interface Props {
   onChange: (proxyId: string) => void;
   style: CSSProperties;
   directLabel?: string;
+  /** 主代理用显式 direct sentinel，避免空值与“未选择”混淆。 */
+  directValue?: string;
   excludeId?: string;
   showProtocol?: boolean;
 }
 
 export function ProxySelect({
   ariaLabel, value, proxies, clashNodes, clashLoading, onChange, style,
-  directLabel = '不使用代理（直连）', excludeId, showProtocol = true,
+  directLabel = '不使用代理（直连）', directValue = '', excludeId, showProtocol = true,
 }: Props) {
   const [busy, setBusy] = useState(false);
   const setProxies = useStore((state) => state.setProxies);
@@ -55,7 +57,7 @@ export function ProxySelect({
         disabled={busy}
         onChange={(event) => { void change(event.target.value); }}
       >
-        <option value="">{directLabel}</option>
+        <option value={directValue}>{directLabel}</option>
         {excludeId !== LOCAL_BACKUP_PROXY_ID && (
           <option value={LOCAL_BACKUP_PROXY_ID}>本地代理（系统自动发现）</option>
         )}
