@@ -176,6 +176,18 @@ ShadowEdge 的 Chromium 业务启动当前经由 Patchright / ChromiumCdp，`pat
 
 安全边界：mock keychain 使用公开的固定密码，作用是避免系统 Keychain 授权打扰，**不等于强离线加密**，也不能替代 `@shadowedge/crypto`。ShadowEdge 自己保存的代理密码、账号凭据等仍必须按 `AGENTS.md` 做信封加密和日志脱敏。若未来改为由 ShadowEdge 本地 KEK 派生每机随机的 OSCrypt 密钥，必须先设计存量 Cookies / Login Data 的兼容与迁移方案，并通过真实环境升级验证，不能直接切换。
 
+## 手动重启 Electron 客户端
+
+根目录的 `./start.sh` 默认调用 `./restart.sh`：先构建当前代码，再关闭当前工作区旧的 Electron 及其管理的 Chromium，最后后台启动桌面客户端。它只启动客户端，不会自动打开某个环境；在环境列表中点击“启动”即可。
+
+```bash
+./start.sh                 # 构建、关闭旧实例并重启
+./start.sh --no-build      # 跳过构建，直接重启
+./start.sh --foreground    # 前台运行，便于直接查看输出
+```
+
+运行日志保存在 `data/logs/electron.log`，后台进程 PID 保存在 `data/desktop/electron.pid`。这里的 `./start.sh` 是桌面端脚本；`./.start.sh` 仍是 Go 服务端脚本，两者互不影响。
+
 ## 文档
 
 - `docs/ARCHITECTURE.md` — 分层架构、模块边界、数据流
