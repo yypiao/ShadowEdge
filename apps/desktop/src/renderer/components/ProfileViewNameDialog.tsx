@@ -37,7 +37,7 @@ export function ProfileViewNameDialog({ views, initialName = '', renameViewId, o
         aria-label={renaming ? '重命名常用视图' : '保存常用筛选视图'}
         onSubmit={(event) => { event.preventDefault(); submit(); }} onClick={(event) => event.stopPropagation()}>
         <h3>{renaming ? '重命名常用视图' : '保存常用筛选视图'}</h3>
-        <p className="profile-view-dialog-intro">视图会保存当前关键词、分组、标签、星标条件和排序方式。</p>
+        <p className="profile-view-dialog-intro">视图会保存当前关键词、分组、标签、星标条件、排序方式和列表显示列。</p>
         <label className="profile-view-name-field">视图名称
           <input data-dialog-initial-focus autoFocus value={name} maxLength={30} placeholder="例如：美区重点店铺"
             onChange={(event) => { setName(event.target.value); setError(null); }}

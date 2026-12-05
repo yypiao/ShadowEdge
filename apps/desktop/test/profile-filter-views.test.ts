@@ -11,6 +11,7 @@ import {
   type ProfileFilters,
   type SavedProfileView,
 } from '../src/renderer/pages/profile-filter-views.js';
+import { defaultProfileColumns } from '../src/renderer/pages/profile-table-preferences.js';
 
 const filters: ProfileFilters = {
   keyword: 'Amazon',
@@ -25,6 +26,7 @@ function view(overrides: Partial<SavedProfileView> = {}): SavedProfileView {
     name: '美区 Amazon 星标',
     filters,
     sortMode: 'recent',
+    columns: defaultProfileColumns(),
     ...overrides,
   };
 }
@@ -38,11 +40,17 @@ describe('常用环境筛选视图', () => {
     expect(hasProfileFilters({ ...EMPTY_PROFILE_FILTERS, favoritesOnly: true })).toBe(true);
     expect(hasSavableProfileView(EMPTY_PROFILE_FILTERS, 'manual')).toBe(false);
     expect(hasSavableProfileView(EMPTY_PROFILE_FILTERS, 'name')).toBe(true);
+    expect(hasSavableProfileView(EMPTY_PROFILE_FILTERS, 'manual', {
+      ...defaultProfileColumns(), route: false,
+    })).toBe(true);
 
     const saved = view();
     expect(matchesSavedProfileView(saved, filters, 'recent')).toBe(true);
     expect(matchesSavedProfileView(saved, { ...filters, keyword: 'eBay' }, 'recent')).toBe(false);
     expect(matchesSavedProfileView(saved, filters, 'manual')).toBe(false);
+    expect(matchesSavedProfileView(saved, filters, 'recent', {
+      ...defaultProfileColumns(), status: false,
+    })).toBe(false);
   });
 
   it('校验名称长度、非法控制字符和重复名称，重命名时排除自身', () => {
@@ -63,6 +71,18 @@ describe('常用环境筛选视图', () => {
     expect(decoded.invalid).toBe(false);
     expect(decoded.views).toHaveLength(2);
     expect(decoded.views[1]).toMatchObject({ name: '仅星标', sortMode: 'manual' });
+  });
+
+  it('旧视图缺少列配置时显示全部可选列，损坏的列配置不会进入列表', () => {
+    const legacy = { ...view(), columns: undefined };
+    const decoded = decodeSavedProfileViews(JSON.stringify([legacy]));
+    expect(decoded.invalid).toBe(false);
+    expect(decoded.views[0]?.columns).toEqual(defaultProfileColumns());
+
+    const invalid = decodeSavedProfileViews(JSON.stringify([
+      view({ columns: { ...defaultProfileColumns(), route: 'yes' } }),
+    ]));
+    expect(invalid.views).toEqual([]);
   });
 
   it('损坏 JSON、重复 ID/名称和异常字段不会让整个视图列表失效', () => {

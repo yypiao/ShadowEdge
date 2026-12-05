@@ -1,4 +1,11 @@
 import { parseProfileSortMode, type ProfileSortMode } from './profile-view-preferences.js';
+import {
+  defaultProfileColumns,
+  hasNonDefaultProfileColumns,
+  parseProfileColumns,
+  sameProfileColumns,
+  type ProfileColumnPreferences,
+} from './profile-table-preferences.js';
 
 export const PROFILE_SAVED_VIEWS_KEY = 'shadowedge:profile-saved-views';
 export const MAX_SAVED_PROFILE_VIEWS = 20;
@@ -16,6 +23,7 @@ export interface SavedProfileView {
   name: string;
   filters: ProfileFilters;
   sortMode: ProfileSortMode;
+  columns: ProfileColumnPreferences;
 }
 
 export type SavedViewsStorageIssue = 'unavailable' | 'invalid' | null;
@@ -60,12 +68,15 @@ function parseView(value: unknown): SavedProfileView | null {
   if (!name || Array.from(name).length > MAX_PROFILE_VIEW_NAME_LENGTH || /\p{Cc}/u.test(name)) return null;
   const filters = parseFilters(value.filters);
   if (!filters) return null;
+  const columns = parseProfileColumns(value.columns);
+  if (!columns) return null;
   if (value.sortMode !== undefined && value.sortMode !== null && typeof value.sortMode !== 'string') return null;
   return {
     id,
     name,
     filters,
     sortMode: parseProfileSortMode(typeof value.sortMode === 'string' ? value.sortMode : null),
+    columns,
   };
 }
 
@@ -121,8 +132,13 @@ export function hasProfileFilters(filters: ProfileFilters): boolean {
   return Boolean(filters.keyword.trim() || filters.groupId || filters.tag || filters.favoritesOnly);
 }
 
-export function hasSavableProfileView(filters: ProfileFilters, sortMode: ProfileSortMode): boolean {
-  return hasProfileFilters(filters) || sortMode !== 'manual';
+export function hasSavableProfileView(
+  filters: ProfileFilters,
+  sortMode: ProfileSortMode,
+  columns: ProfileColumnPreferences = defaultProfileColumns(),
+): boolean {
+  return hasProfileFilters(filters) || sortMode !== 'manual' ||
+    hasNonDefaultProfileColumns(columns);
 }
 
 export function sameProfileFilters(left: ProfileFilters, right: ProfileFilters): boolean {
@@ -134,8 +150,10 @@ export function matchesSavedProfileView(
   view: SavedProfileView,
   filters: ProfileFilters,
   sortMode: ProfileSortMode,
+  columns: ProfileColumnPreferences = defaultProfileColumns(),
 ): boolean {
-  return view.sortMode === sortMode && sameProfileFilters(view.filters, filters);
+  return view.sortMode === sortMode && sameProfileFilters(view.filters, filters) &&
+    sameProfileColumns(view.columns, columns);
 }
 
 export function validateProfileViewName(

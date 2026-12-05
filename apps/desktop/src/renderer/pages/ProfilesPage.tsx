@@ -10,6 +10,9 @@ import { EditProfileDialog } from '../components/EditProfileDialog.js';
 import { BatchEditDialog } from '../components/BatchEditDialog.js';
 import { ProfileBackupDialog } from '../components/ProfileBackupDialog.js';
 import { ProfileTable } from '../components/ProfileTable.js';
+import { ProfilePagination } from '../components/ProfilePagination.js';
+import { ProfileSelectionBar } from '../components/ProfileSelectionBar.js';
+import { ProfileColumnSettingsDialog } from '../components/ProfileColumnSettingsDialog.js';
 import { ProfileViewBar } from '../components/ProfileViewBar.js';
 import { ProfileViewNameDialog } from '../components/ProfileViewNameDialog.js';
 import { WorkspaceBackupDialog } from '../components/WorkspaceBackupDialog.js';
@@ -25,6 +28,14 @@ import {
   EMPTY_PROFILE_FILTERS, MAX_SAVED_PROFILE_VIEWS, loadSavedProfileViews, persistSavedProfileViews,
   type ProfileFilters, type SavedProfileView,
 } from './profile-filter-views.js';
+import {
+  initialProfileColumns, persistProfileColumns,
+  type ProfileColumnPreferences,
+} from './profile-table-preferences.js';
+import {
+  initialProfilePageSize, paginateProfiles, persistProfilePageSize,
+  type ProfilePageSize,
+} from './profile-pagination.js';
 
 const STATUS_LABEL: Record<string, string> = {
   idle: '空闲', launching: '启动中', running: '运行中', error: '异常',
@@ -51,7 +62,7 @@ interface BatchFeedback {
 }
 
 type ViewNameDialogState =
-  | { mode: 'create'; filters: ProfileFilters; sortMode: ProfileSortMode }
+  | { mode: 'create'; filters: ProfileFilters; sortMode: ProfileSortMode; columns: ProfileColumnPreferences }
   | { mode: 'rename'; viewId: string };
 
 function batchFailures<T>(
@@ -84,6 +95,10 @@ export function ProfilesPage() {
   const [view, setView] = useState<'active' | 'trash'>('active');
   const [layout, setLayout] = useState<ProfileLayout>(initialProfileLayout);
   const [sortMode, setSortMode] = useState<ProfileSortMode>(initialProfileSortMode);
+  const [columns, setColumns] = useState<ProfileColumnPreferences>(initialProfileColumns);
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState<ProfilePageSize>(initialProfilePageSize);
+  const [columnSettingsOpen, setColumnSettingsOpen] = useState(false);
   const [savedViewsState, setSavedViewsState] = useState(loadSavedProfileViews);
   const [viewNameDialog, setViewNameDialog] = useState<ViewNameDialogState | null>(null);
   const [favoritePending, setFavoritePending] = useState<Set<string>>(new Set());
@@ -126,11 +141,25 @@ export function ProfilesPage() {
 
   const changeSortMode = (next: ProfileSortMode) => {
     setSortMode(next);
+    setPage(1);
     try {
       window.localStorage.setItem(PROFILE_SORT_STORAGE_KEY, next);
     } catch {
       // 本地偏好无法持久化时，仅保留当前会话内的排序结果。
     }
+  };
+
+  const changeColumns = (next: ProfileColumnPreferences) => {
+    setColumns(next);
+    if (!persistProfileColumns(next)) {
+      useStore.getState().toast('warn', '本地存储不可用，列设置仅保留在本次会话');
+    }
+  };
+
+  const changePageSize = (next: ProfilePageSize) => {
+    setPageSize(next);
+    setPage(1);
+    persistProfilePageSize(next);
   };
 
   const commitSavedViews = (next: SavedProfileView[]) => {
@@ -168,6 +197,8 @@ export function ProfilesPage() {
       setTagFilter('');
       setKeyword('');
       setFavoritesOnly(false);
+      setPage(1);
+      setSelectedIds(new Set());
       await refreshTrash();
     } catch (error) {
       toastError(error);
@@ -181,6 +212,8 @@ export function ProfilesPage() {
     setGroupFilter(EMPTY_PROFILE_FILTERS.groupId);
     setTagFilter(EMPTY_PROFILE_FILTERS.tag);
     setFavoritesOnly(EMPTY_PROFILE_FILTERS.favoritesOnly);
+    setPage(1);
+    setSelectedIds(new Set());
   };
 
   const applySavedView = (view: SavedProfileView) => {
@@ -189,6 +222,9 @@ export function ProfilesPage() {
     setTagFilter(view.filters.tag);
     setFavoritesOnly(view.filters.favoritesOnly);
     changeSortMode(view.sortMode);
+    changeColumns(view.columns);
+    setPage(1);
+    setSelectedIds(new Set());
   };
 
   const submitViewName = (name: string) => {
@@ -201,6 +237,7 @@ export function ProfilesPage() {
         name,
         filters: { ...viewNameDialog.filters },
         sortMode: viewNameDialog.sortMode,
+        columns: { ...viewNameDialog.columns },
       };
       commitSavedViews([...views, view]);
       useStore.getState().toast('info', `已保存视图「${name}」`);
@@ -260,6 +297,8 @@ export function ProfilesPage() {
       setGroups(await window.shadowedge.api['profileGroup:list'](undefined));
       setProfiles(await window.shadowedge.api['profile:list'](undefined));
       setGroupFilter('');
+      setPage(1);
+      setSelectedIds(new Set());
     } catch (error) {
       toastError(error);
     }
@@ -361,11 +400,16 @@ export function ProfilesPage() {
     profiles.filter((profile) => matchesFilters(profile) && (!favoritesOnly || profile.favorite)),
     sortMode,
   );
+  const pagination = paginateProfiles(visibleProfiles, page, pageSize);
+  const pageProfiles = pagination.items;
   const visibleTrashProfiles = trashProfiles.filter(matchesFilters);
   const favoriteCount = profiles.filter((profile) => profile.favorite).length;
   const availableTags = [...new Set([...profiles, ...trashProfiles].flatMap((profile) => profile.tags))]
     .sort((left, right) => left.localeCompare(right, 'zh-CN'));
   const selectedProfiles = visibleProfiles.filter((profile) => selectedIds.has(profile.id));
+  const pageSelectedProfiles = pageProfiles.filter((profile) => selectedIds.has(profile.id));
+  const allPageSelected = pageProfiles.length > 0 && pageSelectedProfiles.length === pageProfiles.length;
+  const somePageSelected = pageSelectedProfiles.length > 0;
   const launchTargets = selectedProfiles.filter(
     (profile) => profile.status !== 'running' && profile.status !== 'launching',
   );
@@ -373,6 +417,10 @@ export function ProfilesPage() {
     (profile) => profile.status === 'running' || profile.status === 'launching',
   );
   const checkTargets = selectedProfiles.filter((profile) => profile.proxyId || profile.backupProxyId);
+
+  useEffect(() => {
+    setPage((current) => current === pagination.page ? current : pagination.page);
+  }, [pagination.page]);
 
   const recordChainResult = (result: ProfileProxyChainStatus) => {
     setChainResults((current) => ({ ...current, [result.profileId]: result }));
@@ -408,7 +456,7 @@ export function ProfilesPage() {
     event.preventDefault();
     if (sortMode !== 'manual' || orderSavingRef.current || batchBusy !== null) return;
     const all = useStore.getState().profiles;
-    const visible = all.filter(matchesFilters);
+    const visible = visibleProfiles;
     const index = visible.findIndex((profile) => profile.id === profileId);
     if (index < 0 || visible.length < 2) return;
     let targetId: string | undefined;
@@ -567,6 +615,21 @@ export function ProfilesPage() {
     });
   };
 
+  const toggleCurrentPageSelected = () => {
+    setSelectedIds((current) => {
+      const next = new Set(current);
+      for (const profile of pageProfiles) {
+        if (allPageSelected) next.delete(profile.id);
+        else next.add(profile.id);
+      }
+      return next;
+    });
+  };
+
+  const selectAllVisible = () => {
+    setSelectedIds(new Set(visibleProfiles.map((profile) => profile.id)));
+  };
+
   const proxyLabel = (proxyId?: string) => proxyId === LOCAL_BACKUP_PROXY_ID
     ? '本地代理' : proxies.find((p) => p.id === proxyId)?.label;
 
@@ -605,16 +668,16 @@ export function ProfilesPage() {
 
       <section className="profile-panel" aria-label="环境列表">
         <div className="profile-view-tabs" aria-label="环境视图">
-          <button type="button" className={view === 'active' ? 'active' : ''} onClick={() => { setView('active'); setSelectedIds(new Set()); }}>正常环境</button>
-          <button type="button" className={view === 'trash' ? 'active' : ''} onClick={() => { setView('trash'); setSelectedIds(new Set()); void refreshTrash(); }}>回收站 ({trashProfiles.length})</button>
+          <button type="button" className={view === 'active' ? 'active' : ''} onClick={() => { setView('active'); setSelectedIds(new Set()); setPage(1); }}>正常环境</button>
+          <button type="button" className={view === 'trash' ? 'active' : ''} onClick={() => { setView('trash'); setSelectedIds(new Set()); setPage(1); void refreshTrash(); }}>回收站 ({trashProfiles.length})</button>
         </div>
         <div className="profile-toolbar">
-          <div className="search-field"><Icon name="search" size={15} /><input className="input" aria-label="搜索环境" maxLength={200} placeholder="搜索名称或标签…" value={keyword} onChange={(event) => setKeyword(event.target.value)} /></div>
-          <select className="select toolbar-select" aria-label="按分组筛选" value={groupFilter} onChange={(event) => setGroupFilter(event.target.value)}>
+          <div className="search-field"><Icon name="search" size={15} /><input className="input" aria-label="搜索环境" maxLength={200} placeholder="搜索名称或标签…" value={keyword} onChange={(event) => { setKeyword(event.target.value); setPage(1); setSelectedIds(new Set()); }} /></div>
+          <select className="select toolbar-select" aria-label="按分组筛选" value={groupFilter} onChange={(event) => { setGroupFilter(event.target.value); setPage(1); setSelectedIds(new Set()); }}>
             <option value="">全部分组</option>
             {groups.map((group) => <option key={group.id} value={group.id}>{group.name}</option>)}
           </select>
-          <select className="select toolbar-select" aria-label="按标签筛选" value={tagFilter} onChange={(event) => setTagFilter(event.target.value)}>
+          <select className="select toolbar-select" aria-label="按标签筛选" value={tagFilter} onChange={(event) => { setTagFilter(event.target.value); setPage(1); setSelectedIds(new Set()); }}>
             <option value="">全部标签</option>
             {availableTags.map((tag) => <option key={tag} value={tag}>{tag}</option>)}
           </select>
@@ -636,12 +699,19 @@ export function ProfilesPage() {
           <ProfileViewBar
             filters={filters}
             sortMode={sortMode}
+            columns={columns}
             views={savedViewsState.views}
             storageIssue={savedViewsState.issue}
             favoriteCount={favoriteCount}
-            onToggleFavorites={() => setFavoritesOnly((current) => !current)}
+            onToggleFavorites={() => {
+              setFavoritesOnly((current) => !current);
+              setPage(1);
+              setSelectedIds(new Set());
+            }}
             onClearFilters={clearFilters}
-            onSaveNew={() => setViewNameDialog({ mode: 'create', filters: { ...filters }, sortMode })}
+            onSaveNew={() => setViewNameDialog({
+              mode: 'create', filters: { ...filters }, sortMode, columns: { ...columns },
+            })}
             onApply={applySavedView}
             onRename={(view) => setViewNameDialog({ mode: 'rename', viewId: view.id })}
             onDelete={(view) => deleteSavedView(view)}
@@ -691,39 +761,29 @@ export function ProfilesPage() {
                 {batchFeedback.failures.length > 5 && <p>另有 {batchFeedback.failures.length - 5} 个失败项，请缩小选择范围后重试。</p>}
               </div>
             )}
-            <div className="selection-bar">
-              <label className="check-label">
-                <input aria-label="全选环境" type="checkbox" checked={visibleProfiles.length > 0 && selectedProfiles.length === visibleProfiles.length}
-                  onChange={() => setSelectedIds(selectedProfiles.length === visibleProfiles.length ? new Set() : new Set(visibleProfiles.map((profile) => profile.id)))} />
-                全选
-              </label>
-              <span className="selection-count">已选 {selectedProfiles.length} 项</span>
-              <div className="selection-actions">
-                <button type="button" className="button small" disabled={selectedProfiles.length === 0 || batchBusy !== null} onClick={() => setBatchEditing(true)}>
-                  <Icon name="pencil" size={12} />{`批量编辑${selectedProfiles.length > 0 ? ` (${selectedProfiles.length})` : ''}`}
-                </button>
-                <button type="button" className="button small" disabled={checkTargets.length === 0 || batchBusy !== null}
-                  title={checkTargets.length === 0 ? '请选择已配置代理的环境' : '分别检测主备线路及其前置节点'}
-                  onClick={() => void checkSelected()}>
-                  <Icon name="activity" size={12} />{batchBusy === 'check' ? '批量检测中…' : `批量检测${checkTargets.length > 0 ? ` (${checkTargets.length})` : ''}`}
-                </button>
-                <button type="button" className="button small success" disabled={launchTargets.length === 0 || batchBusy !== null} onClick={() => void launchSelected()}>
-                  <Icon name="play" size={12} />{batchBusy === 'launch' ? '批量启动中…' : `批量启动${launchTargets.length > 0 ? ` (${launchTargets.length})` : ''}`}
-                </button>
-                <button type="button" className="button small danger" disabled={closeTargets.length === 0 || batchBusy !== null} onClick={() => void closeSelected()}>
-                  <Icon name="square" size={11} />{batchBusy === 'close' ? '批量停止中…' : `批量停止${closeTargets.length > 0 ? ` (${closeTargets.length})` : ''}`}
-                </button>
-              </div>
-              <div className="selection-view-controls">
-                {selectedProfiles.length === 0 && <span className="results-count">{orderSaving ? '正在保存顺序…' : sortMode !== 'manual' ? `${visibleProfiles.length} 个环境 · ${PROFILE_SORT_LABELS[sortMode]}，手动顺序未改变` : layout === 'table' ? `${visibleProfiles.length} 个环境 · 回卡片可拖动排序` : `${visibleProfiles.length} 个环境 · 可拖动排序`}</span>}
-                <div className="layout-switch" role="group" aria-label="环境列表显示方式">
-                  <button type="button" aria-pressed={layout === 'cards'} className={layout === 'cards' ? 'active' : ''}
-                    onClick={() => changeLayout('cards')}><Icon name="layers" size={12} />卡片</button>
-                  <button type="button" aria-pressed={layout === 'table'} className={layout === 'table' ? 'active' : ''}
-                    onClick={() => changeLayout('table')}><Icon name="table" size={12} />列表</button>
-                </div>
-              </div>
-            </div>
+            <ProfileSelectionBar
+              visibleCount={visibleProfiles.length}
+              pageItemCount={pageProfiles.length}
+              selectedCount={selectedProfiles.length}
+              launchCount={launchTargets.length}
+              closeCount={closeTargets.length}
+              checkCount={checkTargets.length}
+              allPageSelected={allPageSelected}
+              somePageSelected={somePageSelected}
+              orderSaving={orderSaving}
+              sortMode={sortMode}
+              layout={layout}
+              batchBusy={batchBusy}
+              onToggleCurrentPage={toggleCurrentPageSelected}
+              onSelectAllVisible={selectAllVisible}
+              onClearSelection={() => setSelectedIds(new Set())}
+              onBatchEdit={() => setBatchEditing(true)}
+              onCheckSelected={() => void checkSelected()}
+              onLaunchSelected={() => void launchSelected()}
+              onCloseSelected={() => void closeSelected()}
+              onLayoutChange={changeLayout}
+              onColumnSettings={() => setColumnSettingsOpen(true)}
+            />
 
             {visibleProfiles.length === 0 ? (
               <div className="empty-state">
@@ -737,14 +797,16 @@ export function ProfilesPage() {
                 )}
               </div>
             ) : (
-              layout === 'table' ? (
+              <>
+              {layout === 'table' ? (
                 <ProfileTable
-                  profiles={visibleProfiles}
+                  profiles={pageProfiles}
                   groups={groups}
                   proxies={proxies}
                   proxyHealth={proxyHealth}
                   proxyRoutes={proxyRoutes}
                   policies={policies}
+                  columns={columns}
                   selectedIds={selectedIds}
                   disabled={batchBusy !== null}
                   pendingLaunches={pendingLaunches}
@@ -762,7 +824,7 @@ export function ProfilesPage() {
                 />
               ) : (
               <div className="profile-list">
-                {visibleProfiles.map((profile) => {
+                {pageProfiles.map((profile) => {
                   const selected = selectedIds.has(profile.id);
                   const route = proxyRoutes[profile.id];
                   const groupName = groups.find((group) => group.id === profile.groupId)?.name ?? '未分组';
@@ -781,9 +843,9 @@ export function ProfilesPage() {
                           className="profile-drag-handle"
                           aria-label={`调整顺序 ${profile.name}`}
                           title={sortMode === 'manual' ? '拖动排序；也可用方向键、Home、End 调整' : '当前为视图排序；切回手动排序后可调整显示顺序'}
-                          draggable={sortMode === 'manual' && !orderSaving && batchBusy === null && visibleProfiles.length > 1}
-                          aria-disabled={sortMode !== 'manual' || orderSaving || batchBusy !== null || visibleProfiles.length < 2}
-                          disabled={sortMode !== 'manual' || batchBusy !== null || visibleProfiles.length < 2}
+                          draggable={sortMode === 'manual' && !orderSaving && batchBusy === null && pageProfiles.length > 1}
+                          aria-disabled={sortMode !== 'manual' || orderSaving || batchBusy !== null || pageProfiles.length < 2}
+                          disabled={sortMode !== 'manual' || batchBusy !== null || pageProfiles.length < 2}
                           onKeyDown={(event) => moveByKeyboard(event, profile.id)}
                           onDragStart={(event) => {
                             setDraggedId(profile.id);
@@ -871,13 +933,31 @@ export function ProfilesPage() {
                   );
                 })}
               </div>
-              )
+              )}
+              <ProfilePagination
+                total={pagination.total}
+                page={pagination.page}
+                pageCount={pagination.pageCount}
+                start={pagination.start}
+                end={pagination.end}
+                pageSize={pageSize}
+                onPageChange={setPage}
+                onPageSizeChange={changePageSize}
+              />
+              </>
             )}
           </>
         )}
       </section>
 
       {creating && <CreateProfileDialog onClose={() => setCreating(false)} onCreated={() => { setCreating(false); void refresh(); }} />}
+      {columnSettingsOpen && (
+        <ProfileColumnSettingsDialog
+          columns={columns}
+          onClose={() => setColumnSettingsOpen(false)}
+          onApply={(next) => { changeColumns(next); setColumnSettingsOpen(false); }}
+        />
+      )}
       {viewNameDialog && (
         <ProfileViewNameDialog
           views={savedViewsState.views}

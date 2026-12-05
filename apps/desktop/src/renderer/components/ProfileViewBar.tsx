@@ -9,10 +9,12 @@ import {
   type SavedViewsStorageIssue,
 } from '../pages/profile-filter-views.js';
 import type { ProfileSortMode } from '../pages/profile-view-preferences.js';
+import type { ProfileColumnPreferences } from '../pages/profile-table-preferences.js';
 
 interface Props {
   filters: ProfileFilters;
   sortMode: ProfileSortMode;
+  columns: ProfileColumnPreferences;
   views: SavedProfileView[];
   storageIssue: SavedViewsStorageIssue;
   favoriteCount: number;
@@ -25,18 +27,18 @@ interface Props {
 }
 
 export function ProfileViewBar({
-  filters, sortMode, views, storageIssue, favoriteCount,
+  filters, sortMode, columns, views, storageIssue, favoriteCount,
   onToggleFavorites, onClearFilters, onSaveNew, onApply, onRename, onDelete,
 }: Props) {
-  const activeView = views.find((view) => matchesSavedProfileView(view, filters, sortMode));
+  const activeView = views.find((view) => matchesSavedProfileView(view, filters, sortMode, columns));
   const filtering = hasProfileFilters(filters);
-  const savable = hasSavableProfileView(filters, sortMode);
+  const savable = hasSavableProfileView(filters, sortMode, columns);
   const atLimit = views.length >= MAX_SAVED_PROFILE_VIEWS;
   const saveDisabled = !savable || activeView !== undefined || atLimit;
   const saveTitle = atLimit
     ? `最多保存 ${MAX_SAVED_PROFILE_VIEWS} 个视图，请先删除不再使用的视图`
-    : activeView ? '当前筛选和排序已保存为视图'
-      : !savable ? '先设置筛选条件或选择非手动排序' : '将当前筛选和排序保存为常用视图';
+    : activeView ? '当前筛选、排序和显示列已保存为视图'
+      : !savable ? '先设置筛选条件、非手动排序或非默认显示列' : '将当前筛选、排序和显示列保存为常用视图';
 
   return (
     <div className="profile-view-bar" aria-label="常用环境视图">

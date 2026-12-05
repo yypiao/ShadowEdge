@@ -4,6 +4,7 @@ import type {
 import { LOCAL_BACKUP_PROXY_ID } from '@shadowedge/core/proxy';
 import { Icon } from './Icon.js';
 import { ProfileInstanceIcon } from './ProfileAppearanceEditor.js';
+import type { ProfileColumnPreferences } from '../pages/profile-table-preferences.js';
 
 const STATUS_LABEL: Record<BrowserProfile['status'], string> = {
   idle: '空闲',
@@ -19,6 +20,7 @@ interface ProfileTableProps {
   proxyHealth: Record<string, ProxyHealth>;
   proxyRoutes: Record<string, ProfileProxyStatus>;
   policies: PlatformPolicy[];
+  columns: ProfileColumnPreferences;
   selectedIds: Set<string>;
   disabled: boolean;
   pendingLaunches: Set<string>;
@@ -57,7 +59,7 @@ function routeSummary(
 }
 
 export function ProfileTable({
-  profiles, groups, proxies, proxyHealth, proxyRoutes, policies, selectedIds, disabled, pendingLaunches,
+  profiles, groups, proxies, proxyHealth, proxyRoutes, policies, columns, selectedIds, disabled, pendingLaunches,
   favoritePending, onToggleSelected, onToggleFavorite, onLaunch, onClose, onEdit, onUpgrade, onShowVersions, onBackup,
   onDelete, onSwitchSite,
 }: ProfileTableProps) {
@@ -68,16 +70,17 @@ export function ProfileTable({
 
   return (
     <div className="table-scroll profile-table-scroll">
-      <table className="data-table profile-data-table" aria-label="环境列表">
+      <table className="data-table profile-data-table" aria-label="环境列表"
+        data-optional-columns={Object.values(columns).filter(Boolean).length}>
         <caption className="sr-only">当前排序下的浏览器环境</caption>
         <thead>
           <tr>
             <th className="col-check" scope="col"><span className="sr-only">选择</span></th>
             <th scope="col">环境</th>
-            <th scope="col">平台 / 分组</th>
-            <th scope="col">线路</th>
-            <th scope="col">状态</th>
-            <th scope="col">最近使用</th>
+            {columns.platform && <th scope="col" data-profile-column="platform">平台 / 分组</th>}
+            {columns.route && <th scope="col" data-profile-column="route">线路</th>}
+            {columns.status && <th scope="col" data-profile-column="status">状态</th>}
+            {columns.lastUsed && <th scope="col" data-profile-column="lastUsed">最近使用</th>}
             <th scope="col">操作</th>
           </tr>
         </thead>
@@ -115,7 +118,7 @@ export function ProfileTable({
                     </button>
                   </div>
                 </td>
-                <td>
+                {columns.platform && <td data-profile-column="platform">
                   <span className="profile-table-platform">{profile.platformTag ?? '通用环境'}</span>
                   <small className="profile-table-secondary">{groupName}</small>
                   {profile.platformTag && policy && (
@@ -125,8 +128,8 @@ export function ProfileTable({
                       {policy.sites.map((site) => <option key={site.id} value={site.id}>{site.label}</option>)}
                     </select>
                   )}
-                </td>
-                <td>
+                </td>}
+                {columns.route && <td data-profile-column="route">
                   {profile.proxyId ? (
                     <>
                       <span className="profile-table-proxy" title={proxyLabel(profile.proxyId) ?? '未知线路'}>
@@ -143,11 +146,11 @@ export function ProfileTable({
                       备用：{proxyLabel(profile.backupProxyId) ?? '未知线路'}
                     </small>
                   )}
-                </td>
-                <td>
+                </td>}
+                {columns.status && <td data-profile-column="status">
                   <span className="status-badge" data-status={profile.status}>● {checking ? '检查链路中' : STATUS_LABEL[profile.status]}</span>
-                </td>
-                <td className="profile-table-time">{formatLastUsed(profile.lastUsedAt)}</td>
+                </td>}
+                {columns.lastUsed && <td className="profile-table-time" data-profile-column="lastUsed">{formatLastUsed(profile.lastUsedAt)}</td>}
                 <td>
                   <div className="profile-table-actions">
                     {running ? (
