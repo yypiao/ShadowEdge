@@ -15,6 +15,10 @@ import { LoginStateVersionsDialog } from '../components/LoginStateVersionsDialog
 import { ProxyChainPanel } from '../components/ProxyChainPanel.js';
 import { toastError, useStore } from '../store.js';
 import { moveProfile, type ProfileDropPosition } from './profile-order.js';
+import {
+  initialProfileSortMode, parseProfileSortMode, PROFILE_SORT_LABELS, PROFILE_SORT_MODES,
+  PROFILE_SORT_STORAGE_KEY, sortProfiles, type ProfileSortMode,
+} from './profile-view-preferences.js';
 
 const STATUS_LABEL: Record<string, string> = {
   idle: '空闲', launching: '启动中', running: '运行中', error: '异常',
@@ -68,6 +72,7 @@ export function ProfilesPage() {
   const [tagFilter, setTagFilter] = useState('');
   const [view, setView] = useState<'active' | 'trash'>('active');
   const [layout, setLayout] = useState<ProfileLayout>(initialProfileLayout);
+  const [sortMode, setSortMode] = useState<ProfileSortMode>(initialProfileSortMode);
   const [trashProfiles, setTrashProfiles] = useState<BrowserProfile[]>([]);
   const [newGroupName, setNewGroupName] = useState('');
   const [policies, setPolicies] = useState<PlatformPolicy[]>([]);
@@ -101,6 +106,15 @@ export function ProfilesPage() {
       window.localStorage.setItem(PROFILE_LAYOUT_KEY, next);
     } catch {
       // 本地偏好无法持久化时，仅保留当前会话内的切换结果。
+    }
+  };
+
+  const changeSortMode = (next: ProfileSortMode) => {
+    setSortMode(next);
+    try {
+      window.localStorage.setItem(PROFILE_SORT_STORAGE_KEY, next);
+    } catch {
+      // 本地偏好无法持久化时，仅保留当前会话内的排序结果。
     }
   };
 
@@ -251,7 +265,7 @@ export function ProfilesPage() {
     (!tagFilter || profile.tags.includes(tagFilter)) &&
     (!normalizedKeyword || profile.name.toLowerCase().includes(normalizedKeyword) ||
       profile.tags.some((tag) => tag.toLowerCase().includes(normalizedKeyword)));
-  const visibleProfiles = profiles.filter(matchesFilters);
+  const visibleProfiles = sortProfiles(profiles.filter(matchesFilters), sortMode);
   const visibleTrashProfiles = trashProfiles.filter(matchesFilters);
   const availableTags = [...new Set([...profiles, ...trashProfiles].flatMap((profile) => profile.tags))]
     .sort((left, right) => left.localeCompare(right, 'zh-CN'));
@@ -296,7 +310,7 @@ export function ProfilesPage() {
     const supportedKeys = ['ArrowLeft', 'ArrowUp', 'ArrowRight', 'ArrowDown', 'Home', 'End'];
     if (!supportedKeys.includes(event.key)) return;
     event.preventDefault();
-    if (orderSavingRef.current || batchBusy !== null) return;
+    if (sortMode !== 'manual' || orderSavingRef.current || batchBusy !== null) return;
     const all = useStore.getState().profiles;
     const visible = all.filter(matchesFilters);
     const index = visible.findIndex((profile) => profile.id === profileId);
@@ -320,7 +334,7 @@ export function ProfilesPage() {
   };
 
   const dragOver = (event: DragEvent<HTMLElement>, targetId: string) => {
-    if (!draggedId || draggedId === targetId || orderSavingRef.current) return;
+    if (sortMode !== 'manual' || !draggedId || draggedId === targetId || orderSavingRef.current) return;
     event.preventDefault();
     event.dataTransfer.dropEffect = 'move';
     const bounds = event.currentTarget.getBoundingClientRect();
@@ -339,7 +353,7 @@ export function ProfilesPage() {
     const position = dropTarget?.profileId === targetId ? dropTarget.position : 'before';
     setDraggedId(null);
     setDropTarget(null);
-    if (!sourceId || sourceId === targetId || orderSavingRef.current) return;
+    if (sortMode !== 'manual' || !sourceId || sourceId === targetId || orderSavingRef.current) return;
     const all = useStore.getState().profiles;
     const next = moveProfile(all, sourceId, targetId, position);
     if (next !== all) void saveOrder(next);
@@ -508,6 +522,12 @@ export function ProfilesPage() {
             <option value="">全部标签</option>
             {availableTags.map((tag) => <option key={tag} value={tag}>{tag}</option>)}
           </select>
+          {view === 'active' && <select className="select toolbar-select profile-sort-select" aria-label="环境排序" value={sortMode}
+            onChange={(event) => changeSortMode(parseProfileSortMode(event.target.value))}>
+            {PROFILE_SORT_MODES.map((value) => (
+              <option key={value} value={value}>{PROFILE_SORT_LABELS[value]}</option>
+            ))}
+          </select>}
           {view === 'active' && groupFilter && <button type="button" className="button small danger" onClick={() => void deleteGroup()}>删除当前分组</button>}
           {view === 'active' && <div className="group-controls">
             <input className="input" aria-label="新分组名称" placeholder="新分组名称" value={newGroupName} onChange={(event) => setNewGroupName(event.target.value)}
@@ -583,7 +603,7 @@ export function ProfilesPage() {
                 </button>
               </div>
               <div className="selection-view-controls">
-                {selectedProfiles.length === 0 && <span className="results-count">{orderSaving ? '正在保存顺序…' : layout === 'table' ? `${visibleProfiles.length} 个环境 · 回卡片可拖动排序` : `${visibleProfiles.length} 个环境 · 可拖动排序`}</span>}
+                {selectedProfiles.length === 0 && <span className="results-count">{orderSaving ? '正在保存顺序…' : sortMode !== 'manual' ? `${visibleProfiles.length} 个环境 · ${PROFILE_SORT_LABELS[sortMode]}，手动顺序未改变` : layout === 'table' ? `${visibleProfiles.length} 个环境 · 回卡片可拖动排序` : `${visibleProfiles.length} 个环境 · 可拖动排序`}</span>}
                 <div className="layout-switch" role="group" aria-label="环境列表显示方式">
                   <button type="button" aria-pressed={layout === 'cards'} className={layout === 'cards' ? 'active' : ''}
                     onClick={() => changeLayout('cards')}><Icon name="layers" size={12} />卡片</button>
@@ -637,10 +657,10 @@ export function ProfilesPage() {
                           type="button"
                           className="profile-drag-handle"
                           aria-label={`调整顺序 ${profile.name}`}
-                          title="拖动排序；也可用方向键、Home、End 调整"
-                          draggable={!orderSaving && batchBusy === null && visibleProfiles.length > 1}
-                          aria-disabled={orderSaving || batchBusy !== null || visibleProfiles.length < 2}
-                          disabled={batchBusy !== null || visibleProfiles.length < 2}
+                          title={sortMode === 'manual' ? '拖动排序；也可用方向键、Home、End 调整' : '当前为视图排序；切回手动排序后可调整显示顺序'}
+                          draggable={sortMode === 'manual' && !orderSaving && batchBusy === null && visibleProfiles.length > 1}
+                          aria-disabled={sortMode !== 'manual' || orderSaving || batchBusy !== null || visibleProfiles.length < 2}
+                          disabled={sortMode !== 'manual' || batchBusy !== null || visibleProfiles.length < 2}
                           onKeyDown={(event) => moveByKeyboard(event, profile.id)}
                           onDragStart={(event) => {
                             setDraggedId(profile.id);

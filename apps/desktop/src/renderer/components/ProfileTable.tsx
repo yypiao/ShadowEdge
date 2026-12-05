@@ -67,7 +67,7 @@ export function ProfileTable({
   return (
     <div className="table-scroll profile-table-scroll">
       <table className="data-table profile-data-table" aria-label="环境列表">
-        <caption className="sr-only">按显示顺序排列的浏览器环境</caption>
+        <caption className="sr-only">当前排序下的浏览器环境</caption>
         <thead>
           <tr>
             <th className="col-check" scope="col"><span className="sr-only">选择</span></th>
