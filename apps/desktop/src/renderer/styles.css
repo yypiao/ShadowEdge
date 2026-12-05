@@ -837,6 +837,9 @@ input[type="checkbox"] { width: 14px; height: 14px; margin: 0; border-radius: 4p
 .account-overview-card > div { display: flex; flex-direction: column; gap: 3px; }
 .account-overview-card strong { color: #31394b; font-size: 21px; line-height: 1; }
 .account-overview-card span:last-child { color: #8a93a4; font-size: 10px; }
+.error-technical-details { width: min(520px, 90%); margin: 4px 0 12px; color: #8a93a4; font-size: 11px; text-align: left; }
+.error-technical-details summary { width: fit-content; margin: 0 auto; cursor: pointer; }
+.error-technical-details code { display: block; margin-top: 8px; padding: 8px 10px; border: 1px solid #e7eaf0; border-radius: 7px; background: #f8fafc; color: #697386; font-size: 10px; line-height: 1.5; overflow-wrap: anywhere; white-space: pre-wrap; }
 .account-workspace { padding: 0 18px 18px; }
 .account-workspace-top { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding-top: 15px; }
 .account-workspace-top .account-view-tabs { margin-bottom: 12px; }

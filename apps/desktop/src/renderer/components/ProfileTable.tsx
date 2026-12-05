@@ -51,7 +51,7 @@ function routeSummary(
   if (route?.active === 'partial-backup') return { label: '部分走备用', state: 'warning' };
   if (health?.reachable === false) return { label: '主线路不可用', state: 'failed' };
   if (health?.reachable === true) return { label: '主线路可用', state: 'healthy' };
-  return { label: '未检测', state: 'unknown' };
+  return { label: '尚未检测', state: 'unknown' };
 }
 
 export function ProfileTable({

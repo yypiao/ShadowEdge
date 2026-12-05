@@ -32,7 +32,7 @@ describe.skipIf(!SMOKE)('Electron 账号二步验证 UI', () => {
       await page.getByPlaceholder('例如：美区亚马逊-01').fill('totp-ui');
       await page.getByRole('button', { name: '创建环境', exact: true }).click();
       await page.getByText('totp-ui', { exact: true }).waitFor();
-      await page.getByRole('button', { name: '账号', exact: true }).click();
+      await page.getByRole('button', { name: '账号凭据', exact: true }).click();
       await page.getByRole('button', { name: '新增账号', exact: true }).first().click();
       await page.getByLabel('凭据名称', { exact: true }).fill('Amazon 主账号');
       await page.getByLabel('网站 Origin', { exact: true }).fill('https://example.com');
@@ -65,7 +65,7 @@ describe.skipIf(!SMOKE)('Electron 账号二步验证 UI', () => {
       if (artifactDir) await page.screenshot({ path: join(artifactDir, '01-totp-saved.png'), fullPage: true });
 
       await page.getByRole('button', { name: '环境管理', exact: true }).click();
-      await page.getByRole('button', { name: '账号', exact: true }).click();
+      await page.getByRole('button', { name: '账号凭据', exact: true }).click();
       await page.getByText('已配置二步验证 · 8 位', { exact: true }).waitFor();
       await electronApp.close();
       electronApp = undefined;

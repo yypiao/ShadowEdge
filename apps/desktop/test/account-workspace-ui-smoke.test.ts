@@ -62,7 +62,7 @@ describe.skipIf(!SMOKE)('Electron 跨环境平台账号总览 UI', () => {
       await shopCard.getByRole('button', { name: '停止', exact: true }).click();
       await shopCard.getByRole('button', { name: '启动', exact: true }).waitFor({ timeout: 60000 });
       await createProfile('mail-backup');
-      await page.getByRole('button', { name: '账号', exact: true }).click();
+      await page.getByRole('button', { name: '账号凭据', exact: true }).click();
 
       await page.getByRole('button', { name: '新增账号', exact: true }).first().click();
       if (artifactDir) await page.screenshot({ path: join(artifactDir, '00-account-create-dialog.png'), fullPage: true });
@@ -77,7 +77,7 @@ describe.skipIf(!SMOKE)('Electron 跨环境平台账号总览 UI', () => {
       });
       expect(await page.locator('.account-workspace-card').count()).toBe(2);
       const shopAccount = page.locator('.account-workspace-card').filter({ hasText: '亚马逊主账号' });
-      await shopAccount.getByText('登录态已保存', { exact: false }).waitFor();
+      await shopAccount.getByText('登录态备份', { exact: false }).waitFor();
       await shopAccount.getByText('电商后台', { exact: true }).waitFor();
       await shopAccount.getByText('主账号', { exact: true }).waitFor();
       const mailAccount = page.locator('.account-workspace-card').filter({ hasText: '备用邮箱' });

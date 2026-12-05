@@ -43,7 +43,7 @@ describe.skipIf(!SMOKE)('Electron 全工作区备份与恢复 UI', () => {
       await page.getByRole('button', { name: '创建环境', exact: true }).click();
       await page.getByText('workspace-ui', { exact: true }).waitFor();
 
-      await page.getByRole('button', { name: '账号', exact: true }).click();
+      await page.getByRole('button', { name: '账号凭据', exact: true }).click();
       await page.getByRole('button', { name: '新增账号', exact: true }).first().click();
       await page.getByLabel('凭据名称', { exact: true }).fill('UI 备份账号');
       await page.getByLabel('网站 Origin', { exact: true }).fill('https://example.com');
@@ -72,7 +72,7 @@ describe.skipIf(!SMOKE)('Electron 全工作区备份与恢复 UI', () => {
       await page.getByLabel('编辑环境名称').fill('workspace-ui-modified');
       await page.getByRole('button', { name: '保存修改', exact: true }).click();
       await page.getByText('workspace-ui-modified', { exact: true }).waitFor();
-      await page.getByRole('button', { name: '账号', exact: true }).click();
+      await page.getByRole('button', { name: '账号凭据', exact: true }).click();
       page.once('dialog', (dialog) => dialog.accept());
       await page.getByRole('button', { name: '删除凭据 UI 备份账号', exact: true }).click();
       await page.getByText('还没有平台账号', { exact: true }).waitFor();
@@ -92,7 +92,7 @@ describe.skipIf(!SMOKE)('Electron 全工作区备份与恢复 UI', () => {
       expect(await page.getByText('workspace-ui-modified', { exact: true }).count()).toBe(0);
       if (artifactDir) await page.screenshot({ path: join(artifactDir, '02-workspace-restored.png'), fullPage: true });
 
-      await page.getByRole('button', { name: '账号', exact: true }).click();
+      await page.getByRole('button', { name: '账号凭据', exact: true }).click();
       await page.getByText('UI 备份账号', { exact: true }).waitFor();
       await page.getByText('已配置二步验证 · 6 位', { exact: true }).waitFor();
       if (artifactDir) await page.screenshot({ path: join(artifactDir, '03-workspace-account-restored.png'), fullPage: true });

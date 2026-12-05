@@ -4,7 +4,7 @@ import { Icon } from '../components/Icon.js';
 import { PageHeader } from '../components/PageHeader.js';
 import { AccountEditorDialog, ACCOUNT_KIND_LABELS } from '../components/AccountEditorDialog.js';
 import { PasskeyDialog } from '../components/PasskeyDialog.js';
-import { toastError, useStore } from '../store.js';
+import { errorMessage, toastError, useStore } from '../store.js';
 
 export function AccountsPage() {
   const { profiles, toast } = useStore();
@@ -16,6 +16,8 @@ export function AccountsPage() {
   const [kindFilter, setKindFilter] = useState<'all' | AccountKind>('all');
   const [keyword, setKeyword] = useState('');
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string>();
+  const hasLoaded = useRef(false);
   const [editor, setEditor] = useState<{ account?: AccountCredential }>();
   const [passkeyAccount, setPasskeyAccount] = useState<AccountCredential>();
   const refreshRequest = useRef(0);
@@ -23,6 +25,7 @@ export function AccountsPage() {
 
   const refresh = async () => {
     const request = ++refreshRequest.current;
+    if (!hasLoaded.current) setLoading(true);
     try {
       const [workspace, stateEntries] = await Promise.all([
         window.shadowedge.api['account:listWorkspace'](undefined),
@@ -35,8 +38,12 @@ export function AccountsPage() {
       setAccounts(workspace.accounts);
       setTrashAccounts(workspace.deleted);
       setLoginStates(Object.fromEntries(stateEntries));
+      setLoadError(undefined);
+      hasLoaded.current = true;
     } catch (error) {
-      toastError(error);
+      if (request !== refreshRequest.current) return;
+      if (hasLoaded.current) toastError(error);
+      else setLoadError(errorMessage(error));
     } finally {
       if (request === refreshRequest.current) setLoading(false);
     }
@@ -100,28 +107,35 @@ export function AccountsPage() {
     setKindFilter('all');
   };
 
+  const loginStateProfileIds = new Set(
+    accounts.filter((account) => loginStates[account.profileId]).map((account) => account.profileId),
+  );
+  const involvedProfileIds = new Set(accounts.map((account) => account.profileId));
+  const overviewUnavailable = loading || Boolean(loadError);
+  const overviewValue = (value: number) => overviewUnavailable ? '—' : value;
+
   return (
     <div className="content-container accounts-page">
-      <PageHeader eyebrow="PLATFORM ACCOUNTS" title="平台账号"
-        description="集中管理所有环境的登录账号、二步验证和本机登录态；密码与密钥不提供明文查看。"
+      <PageHeader eyebrow="LOGIN CREDENTIALS" title="账号凭据"
+        description="集中管理所有环境的网站账号、密码、二步验证和登录态备份；密码与密钥不提供明文查看。"
         actions={<button type="button" className="button primary" disabled={profiles.length === 0} onClick={() => setEditor({})}><Icon name="plus" size={14} />新增账号</button>} />
 
-      <section className="account-overview-grid" aria-label="账号概览">
-        <div className="account-overview-card"><span className="account-overview-icon"><Icon name="key" size={17} /></span><div><strong>{accounts.length}</strong><span>全部平台账号</span></div></div>
-        <div className="account-overview-card"><span className="account-overview-icon success"><Icon name="shield" size={17} /></span><div><strong>{accounts.filter((account) => account.totp).length}</strong><span>已配置二步验证</span></div></div>
-        <div className="account-overview-card"><span className="account-overview-icon state"><Icon name="check" size={17} /></span><div><strong>{accounts.filter((account) => loginStates[account.profileId]).length}</strong><span>已有本机登录态</span></div></div>
-        <div className="account-overview-card"><span className="account-overview-icon neutral"><Icon name="layers" size={17} /></span><div><strong>{new Set(accounts.map((account) => account.profileId)).size}</strong><span>涉及环境</span></div></div>
+      <section className="account-overview-grid" aria-label="账号凭据概览" aria-busy={loading}>
+        <div className="account-overview-card"><span className="account-overview-icon"><Icon name="key" size={17} /></span><div><strong>{overviewValue(accounts.length)}</strong><span>全部凭据</span></div></div>
+        <div className="account-overview-card"><span className="account-overview-icon success"><Icon name="shield" size={17} /></span><div><strong>{overviewValue(accounts.filter((account) => account.totp).length)}</strong><span>已配置二步验证</span></div></div>
+        <div className="account-overview-card"><span className="account-overview-icon state"><Icon name="check" size={17} /></span><div><strong>{overviewValue(loginStateProfileIds.size)}</strong><span>有登录态备份的环境</span></div></div>
+        <div className="account-overview-card"><span className="account-overview-icon neutral"><Icon name="layers" size={17} /></span><div><strong>{overviewValue(involvedProfileIds.size)}</strong><span>涉及环境</span></div></div>
       </section>
 
-      <div className="security-banner"><Icon name="shield" size={16} /><span>填充前严格校验网站 Origin 和输入框；“最近填充”只代表填充动作完成，不代表平台已登录成功。</span></div>
+      <div className="security-banner"><Icon name="shield" size={16} /><span>填充前严格校验网站 Origin 和输入框；“最近填充”只代表填充动作完成，不代表平台已登录成功；登录态备份也不代表当前会话仍然有效。</span></div>
 
       <section className="surface-card account-workspace">
         <div className="account-workspace-top">
           <div className="profile-view-tabs account-view-tabs" aria-label="凭据视图">
-            <button type="button" className={view === 'active' ? 'active' : ''} onClick={() => setView('active')}>凭据列表 ({accounts.length})</button>
-            <button type="button" className={view === 'trash' ? 'active' : ''} onClick={() => setView('trash')}>回收站 ({trashAccounts.length})</button>
+            <button type="button" className={view === 'active' ? 'active' : ''} onClick={() => setView('active')}>凭据列表 ({overviewUnavailable ? '—' : accounts.length})</button>
+            <button type="button" className={view === 'trash' ? 'active' : ''} onClick={() => setView('trash')}>回收站 ({overviewUnavailable ? '—' : trashAccounts.length})</button>
           </div>
-          <span className="account-result-count">{visibleAccounts.length} 个结果</span>
+          <span className="account-result-count">{loadError ? '读取失败' : loading ? '读取中' : `${visibleAccounts.length} 个结果`}</span>
         </div>
         <div className="account-filter-bar">
           <label className="search-field account-search"><Icon name="search" size={14} /><input aria-label="搜索账号" value={keyword} placeholder="搜索名称、用户名、标签或环境" onChange={(event) => setKeyword(event.target.value)} /></label>
@@ -136,7 +150,18 @@ export function AccountsPage() {
           {(keyword || profileFilter !== 'all' || kindFilter !== 'all') && <button type="button" className="button small" onClick={resetFilters}>清除筛选</button>}
         </div>
 
-        {loading ? <div className="empty-state compact"><h3>正在读取账号…</h3></div> : visibleAccounts.length === 0 ? (
+        {loading ? <div className="empty-state compact" role="status"><h3>正在读取账号凭据…</h3></div> : loadError ? (
+          <div className="empty-state compact" role="alert">
+            <div className="empty-icon"><Icon name="alert" size={22} /></div>
+            <h3>账号凭据读取失败</h3>
+            <p>本地数据暂时无法读取，请重试；若持续失败，请联系支持并提供技术详情。</p>
+            <details className="error-technical-details">
+              <summary>查看技术详情</summary>
+              <code>{loadError}</code>
+            </details>
+            <button type="button" className="button small" onClick={() => void refresh()}>重新加载</button>
+          </div>
+        ) : visibleAccounts.length === 0 ? (
           <div className="empty-state compact"><div className="empty-icon"><Icon name={view === 'trash' ? 'trash' : 'key'} size={22} /></div><h3>{source.length === 0 ? (view === 'trash' ? '回收站为空' : '还没有平台账号') : '没有匹配的账号'}</h3><p>{source.length === 0 ? (view === 'trash' ? '删除的账号凭据会先保留在这里。' : '点击右上角“新增账号”，添加第一个登录账号。') : '试试更换关键词、环境或账号类型。'}</p>{source.length === 0 && view === 'active' && profiles.length > 0 ? <button type="button" className="button primary" onClick={() => setEditor({})}><Icon name="plus" size={13} />新增账号</button> : source.length > 0 ? <button type="button" className="button small" onClick={resetFilters}>清除筛选</button> : undefined}</div>
         ) : (
           <div className="credential-list account-workspace-list">{visibleAccounts.map((account) => {
@@ -150,8 +175,8 @@ export function AccountsPage() {
                   <small title={account.origin}>{account.origin}</small>
                   <div className="account-metadata">
                     <span><Icon name="layers" size={11} />{profileName(account.profileId)}<i className={running ? 'running' : ''}>{running ? '运行中' : '未运行'}</i></span>
-                    <span><Icon name="check" size={11} />{loginStates[account.profileId] ? `登录态已保存 · ${formatDate(loginStates[account.profileId]!)}` : '尚未保存登录态'}</span>
-                    <span><Icon name="scroll" size={11} />{account.lastAutofillAt ? `最近填充 · ${formatDate(account.lastAutofillAt)}` : '尚未自动填充'}</span>
+                    <span><Icon name="check" size={11} />{loginStates[account.profileId] ? `登录态备份 · ${formatDate(loginStates[account.profileId]!)}` : '暂无登录态备份'}</span>
+                    <span title={account.lastAutofillAt ? '仅表示自动填充动作完成，不代表登录成功' : undefined}><Icon name="scroll" size={11} />{account.lastAutofillAt ? `最近填充 · ${formatDate(account.lastAutofillAt)}` : '暂无填充记录'}</span>
                   </div>
                   <span className={`credential-totp${account.totp ? ' configured' : ''}`}><Icon name="shield" size={11} />{account.totp ? `已配置二步验证 · ${account.totp.digits} 位` : '未配置二步验证'}</span>
                 </div>
@@ -174,7 +199,7 @@ export function AccountsPage() {
         )}
       </section>
 
-      {profiles.length === 0 && <div className="inline-notice warning account-no-profile"><Icon name="alert" size={14} />请先创建浏览器环境，再添加平台账号。</div>}
+      {profiles.length === 0 && !loadError && <div className="inline-notice warning account-no-profile"><Icon name="alert" size={14} />请先创建浏览器环境，再添加平台账号。</div>}
       {editor && <AccountEditorDialog profiles={profiles} initialProfileId={profileFilter === 'all' ? undefined : profileFilter} account={editor.account} onClose={() => setEditor(undefined)} onSaved={() => { setEditor(undefined); void refresh(); }} />}
       {passkeyAccount && <PasskeyDialog account={passkeyAccount} profileName={profileName(passkeyAccount.profileId)} running={profileRunning(passkeyAccount.profileId)} onClose={() => setPasskeyAccount(undefined)} />}
     </div>

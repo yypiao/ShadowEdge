@@ -63,7 +63,7 @@ describe.skipIf(!SMOKE)('Electron Passkey 单环境管理 UI', () => {
         await card.getByText('● 空闲', { exact: true }).waitFor({ timeout: 30000 });
       };
       const openPasskeyDialog = async () => {
-        await appPage.getByRole('button', { name: '账号', exact: true }).click();
+        await appPage.getByRole('button', { name: '账号凭据', exact: true }).click();
         await appPage.getByRole('button', { name: 'Passkey', exact: true }).click();
         await appPage.getByRole('dialog', { name: 'Passkey 管理 UI Passkey 账号', exact: true }).waitFor();
       };
@@ -74,7 +74,7 @@ describe.skipIf(!SMOKE)('Electron Passkey 单环境管理 UI', () => {
       await appPage.getByLabel('启动页面', { exact: true }).fill(testServer.origin);
       await appPage.getByRole('button', { name: '创建环境', exact: true }).click();
       await appPage.locator('article').filter({ hasText: 'passkey-ui' }).waitFor();
-      await appPage.getByRole('button', { name: '账号', exact: true }).click();
+      await appPage.getByRole('button', { name: '账号凭据', exact: true }).click();
       await appPage.getByRole('button', { name: '新增账号', exact: true }).first().click();
       await appPage.getByLabel('凭据名称', { exact: true }).fill('UI Passkey 账号');
       await appPage.getByLabel('网站 Origin', { exact: true }).fill(testServer.origin);

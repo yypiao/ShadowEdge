@@ -23,7 +23,7 @@ function HealthBadge({ health, checking, chain = false }: {
   const label = checking
     ? '检测中'
     : !health
-      ? '未检测'
+      ? '尚未检测'
       : health.reachable
         ? chain ? '链路可用' : '可用'
         : chain ? '链路不可用' : '不可用';

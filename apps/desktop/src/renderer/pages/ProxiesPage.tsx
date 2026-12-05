@@ -10,7 +10,7 @@ const SOURCE_LABELS = { 'spamhaus-zen': 'Spamhaus ZEN', spamcop: 'SpamCop' } as 
 
 function riskText(health: ProxyHealth): string {
   const risk = health.risk;
-  if (!risk) return '风险未检测';
+  if (!risk) return 'IP 风险尚未检测';
   const overall = { clear: '总体较低', caution: '需注意', high: '高风险', unknown: '总体未确认' }[risk.status];
   const blacklist = { clear: 'DNSBL 未命中', listed: 'DNSBL 命中', unknown: 'DNSBL 未确认' }[risk.blacklistStatus];
   const score = risk.score === undefined ? '' : ` · 风险分 ${Math.round(risk.score * 100)}%`;
@@ -19,6 +19,14 @@ function riskText(health: ProxyHealth): string {
     risk.isProxy === undefined ? '代理属性未知' : risk.isProxy ? '代理属性已标记' : '代理属性未标记',
   ].join(' · ');
   return `${overall} · ${blacklist}${score} · ${classification}`;
+}
+
+function formatCheckedAt(value: string): string {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return '时间未知';
+  return new Intl.DateTimeFormat('zh-CN', {
+    month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false,
+  }).format(date);
 }
 
 export function ProxiesPage() {
@@ -148,8 +156,8 @@ export function ProxiesPage() {
 
       <section className="stats-grid three" aria-label="代理概览">
         <div className="stat-card"><div className="stat-icon"><Icon name="globe" size={19} /></div><div><div className="stat-value">{proxies.length}</div><div className="stat-label">代理线路</div></div></div>
-        <div className="stat-card"><div className="stat-icon green"><Icon name="activity" size={19} /></div><div><div className="stat-value">{healthyCount}</div><div className="stat-label">最近检测可用</div></div></div>
-        <div className="stat-card"><div className="stat-icon amber"><Icon name="alert" size={19} /></div><div><div className="stat-value">{riskyCount}</div><div className="stat-label">需要关注风险</div></div></div>
+        <div className="stat-card"><div className="stat-icon green"><Icon name="activity" size={19} /></div><div><div className="stat-value">{currentHealth.length === 0 ? '—' : healthyCount}</div><div className="stat-label">最近检测可用</div></div></div>
+        <div className="stat-card"><div className="stat-icon amber"><Icon name="alert" size={19} /></div><div><div className="stat-value">{currentHealth.length === 0 ? '—' : riskyCount}</div><div className="stat-label">需要关注风险</div></div></div>
       </section>
 
       <section className="surface-card import-card">
@@ -197,8 +205,12 @@ export function ProxiesPage() {
                     <div className="health-primary"><Icon name="check" size={14} /><strong>出口 {health.exitIp}</strong>{health.geo && <span>{health.geo.country} {health.geo.city ?? ''} · {health.geo.timezone ?? ''}</span>}</div>
                     <div className={`risk-line ${riskTone}`}>{riskText(health)}</div>
                     {health.risk && <div className="health-meta">{health.risk.sources.map((source) => `${SOURCE_LABELS[source.id]}：${source.status === 'clear' ? '未命中' : source.status === 'listed' ? '命中' : '未确认'}`).join(' · ')}</div>}
+                    <div className="health-meta">最近检测 · {formatCheckedAt(health.checkedAt)}</div>
                     {health.cache && <div className="health-meta">{health.cache.hit ? '缓存结果' : '实时结果'} · 缓存到期 {new Date(health.cache.expiresAt).toLocaleTimeString()}</div>}
-                  </> : <div className="health-primary"><Icon name="alert" size={14} /><strong>不可达</strong>{health.error && <span>{health.error}</span>}</div>}
+                  </> : <>
+                    <div className="health-primary"><Icon name="alert" size={14} /><strong>不可达</strong>{health.error && <span>{health.error}</span>}</div>
+                    <div className="health-meta">最近检测 · {formatCheckedAt(health.checkedAt)}</div>
+                  </>}
                 </div>}
               </article>
             );

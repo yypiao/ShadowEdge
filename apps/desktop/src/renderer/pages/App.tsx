@@ -23,7 +23,7 @@ const NAV_SECTIONS: ReadonlyArray<{
   { label: '工作空间', items: [
     { key: 'profiles', label: '环境管理', icon: 'layers' },
     { key: 'proxies', label: '代理', icon: 'globe' },
-    { key: 'accounts', label: '账号', icon: 'key' },
+    { key: 'accounts', label: '账号凭据', icon: 'key' },
   ] },
   { label: '效率工具', items: [
     { key: 'rpa', label: '自动化', icon: 'workflow' },
