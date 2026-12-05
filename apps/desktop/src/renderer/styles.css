@@ -714,6 +714,9 @@ input[type="checkbox"] { width: 14px; height: 14px; margin: 0; border-radius: 4p
 .batch-edit-field { display: block; margin-top: 16px; color: #40485a; font-size: 12px; }
 .batch-edit-field input, .batch-edit-field select { box-sizing: border-box; width: 100%; margin-top: 6px; }
 .batch-edit-hint { margin: 10px 0 0; color: #7b8496 !important; font-size: 11px; }
+.batch-edit-proxy-section { margin-top: 20px; padding-top: 4px; border-top: 1px solid #e7eaf0; }
+.batch-edit-proxy-section h4 { margin: 16px 0 0; color: #303849; font-size: 13px; }
+.batch-edit-active-warning { margin: 12px 0 0; padding: 9px 10px; border: 1px solid #f0d9a8; border-radius: 7px; color: #7a4b00; background: #fff8e8; font-size: 11px; line-height: 1.6; }
 .batch-edit-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 20px; }
 @media (max-width: 1080px) { .selection-bar { flex-wrap: wrap; } .selection-actions { width: 100%; margin-left: 0; } }
 

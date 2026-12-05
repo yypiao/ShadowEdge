@@ -970,12 +970,20 @@ export function ProfilesPage() {
         />
       )}
       {editing && <EditProfileDialog profile={editing.profile} focusFingerprint={editing.focusFingerprint} onClose={() => setEditing(null)} onSaved={() => void refresh()} />}
-      {batchEditing && <BatchEditDialog profiles={selectedProfiles} groups={groups} onClose={() => setBatchEditing(false)} onSaved={(results) => {
+      {batchEditing && <BatchEditDialog profiles={selectedProfiles} groups={groups} onClose={() => setBatchEditing(false)} onSaved={(results, details) => {
         const targets = selectedProfiles;
         const failures = batchFailures(results, targets);
-        setBatchFeedback({ title: '批量编辑', successCount: results.length - failures.length, failures });
+        const successCount = results.length - failures.length;
+        const hasRunningSuccess = details.proxyChanged && results.some((result, index) => result.ok &&
+          (targets[index]?.status === 'running' || targets[index]?.status === 'launching'));
+        const note = details.proxyChanged && successCount > 0
+          ? hasRunningSuccess
+            ? '成功保存的线路配置将在对应环境下次启动后生效；运行中的环境未被自动停止或重启。'
+            : '成功保存的线路配置将在对应环境下次启动后生效。'
+          : undefined;
+        setBatchFeedback({ title: '批量编辑', successCount, failures, note, warning: failures.length > 0 });
         setSelectedIds(new Set());
-        useStore.getState().toast(failures.length > 0 ? 'warn' : 'info', `批量编辑：成功 ${results.length - failures.length} 个，失败 ${failures.length} 个`);
+        useStore.getState().toast(failures.length > 0 ? 'warn' : 'info', `批量编辑：成功 ${successCount} 个，失败 ${failures.length} 个`);
         void refresh();
       }} />}
       {upgrading && <KernelUpgradeDialog source={upgrading} onClose={() => setUpgrading(null)} onChanged={() => void refresh()} />}

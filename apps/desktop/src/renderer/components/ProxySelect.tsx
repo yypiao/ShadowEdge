@@ -18,15 +18,20 @@ interface Props {
   directLabel?: string;
   /** 主代理用显式 direct sentinel，避免空值与“未选择”混淆。 */
   directValue?: string;
+  /** 批量编辑用额外选项表示“不修改”，与明确清除线路区分。 */
+  keepValue?: string;
+  keepLabel?: string;
   excludeId?: string;
   showProtocol?: boolean;
+  showCheck?: boolean;
   /** 出口代理已选择的前置；检测出口时按真实双跳链路探测。 */
   checkUpstreamId?: string;
 }
 
 export function ProxySelect({
   ariaLabel, value, proxies, clashNodes, clashLoading, onChange, style,
-  directLabel = '不使用代理（直连）', directValue = '', excludeId, showProtocol = true, checkUpstreamId,
+  directLabel = '不使用代理（直连）', directValue = '', keepValue, keepLabel,
+  excludeId, showProtocol = true, showCheck = true, checkUpstreamId,
 }: Props) {
   const [busy, setBusy] = useState(false);
   const setProxies = useStore((state) => state.setProxies);
@@ -60,6 +65,7 @@ export function ProxySelect({
         disabled={busy}
         onChange={(event) => { void change(event.target.value); }}
       >
+        {keepValue !== undefined && <option value={keepValue}>{keepLabel ?? '保持不变'}</option>}
         <option value={directValue}>{directLabel}</option>
         {excludeId !== LOCAL_BACKUP_PROXY_ID && (
           <option value={LOCAL_BACKUP_PROXY_ID}>本地代理（系统自动发现）</option>
@@ -78,7 +84,7 @@ export function ProxySelect({
         </optgroup>
       </select>
       {busy && <div style={{ marginTop: 4, color: '#1976d2', fontSize: 11 }}>正在保存节点引用，不会复制订阅凭据…</div>}
-      {value && value !== DIRECT_PROXY_ID && value !== directValue && (
+      {showCheck && value && value !== DIRECT_PROXY_ID && value !== directValue && value !== keepValue && (
         <ProxyCheckControl
           ariaLabel={`全量检测${ariaLabel}`}
           resetKey={`${value}\0${checkUpstreamId ?? ''}`}

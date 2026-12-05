@@ -22,6 +22,7 @@ describe('批量环境生命周期', () => {
   let profiles: ProfileRepository;
   let kernel: BrowserKernel;
   let handlers: Handlers;
+  let proxyChecks: number;
   const closed: string[] = [];
 
   beforeEach(() => {
@@ -58,7 +59,15 @@ describe('批量环境生命周期', () => {
       kernel,
       rpaArtifactsDir: join(dir, 'artifacts'),
       profilesDir: join(dir, 'profiles'),
+      probeProxyHealth: async (proxyId) => {
+        proxyChecks += 1;
+        return {
+          proxyId, checkedAt: new Date().toISOString(), reachable: true, exitIp: '203.0.113.20',
+          geo: { country: 'Singapore', countryCode: 'SG', timezone: 'Asia/Singapore' },
+        };
+      },
     });
+    proxyChecks = 0;
   });
 
   afterEach(async () => {
@@ -174,5 +183,120 @@ describe('批量环境生命周期', () => {
     await expect(handlers['profile:updateMany']({ profileIds: [first.id] })).rejects.toMatchObject({
       code: 'E_PROFILE_INVALID',
     });
+  });
+
+  it('批量修改完整代理链路与故障切换，清除空线路且不改写指纹地理', async () => {
+    for (const id of [
+      'old-primary', 'old-primary-upstream', 'old-backup', 'old-backup-upstream',
+      'new-primary', 'new-primary-upstream', 'new-backup', 'new-backup-upstream',
+    ]) {
+      await handlers['proxy:upsert']({
+        id, orgId: 'local', label: id, protocol: 'http', host: '127.0.0.1', port: 8080, tags: [],
+      });
+    }
+    const first = await handlers['profile:create']({
+      name: 'proxy-route-a', fingerprintSeed: 'proxy-route-a',
+      proxyId: 'old-primary', proxyUpstreamId: 'old-primary-upstream',
+      backupProxyId: 'old-backup', backupProxyUpstreamId: 'old-backup-upstream',
+      proxyFailover: { enabled: true },
+    });
+    const second = await handlers['profile:create']({
+      name: 'proxy-route-b', fingerprintSeed: 'proxy-route-b',
+    });
+    const fingerprints = [first, second].map((profile) => profile.fingerprint);
+    proxyChecks = 0;
+
+    const results = await handlers['profile:updateMany']({
+      profileIds: [first.id, second.id],
+      proxyId: 'new-primary',
+      proxyUpstreamId: 'new-primary-upstream',
+      backupProxyId: 'new-backup',
+      backupProxyUpstreamId: 'new-backup-upstream',
+      proxyFailover: { enabled: false },
+    });
+    expect(results.map((result) => result.ok)).toEqual([true, true]);
+    expect(proxyChecks).toBe(0);
+    for (const id of [first.id, second.id]) {
+      expect(profiles.get(id)).toMatchObject({
+        proxyId: 'new-primary',
+        proxyUpstreamId: 'new-primary-upstream',
+        backupProxyId: 'new-backup',
+        backupProxyUpstreamId: 'new-backup-upstream',
+        proxyFailover: { enabled: false },
+      });
+    }
+    expect([first.id, second.id].map((id) => profiles.get(id)?.fingerprint))
+      .toEqual(fingerprints);
+
+    const cleared = await handlers['profile:updateMany']({
+      profileIds: [first.id],
+      proxyId: null,
+      proxyUpstreamId: null,
+      backupProxyId: null,
+      backupProxyUpstreamId: null,
+      proxyFailover: { enabled: true },
+    });
+    expect(cleared[0]).toMatchObject({ ok: true });
+    expect(profiles.get(first.id)?.proxyId).toBeUndefined();
+    expect(profiles.get(first.id)?.proxyUpstreamId).toBeUndefined();
+    expect(profiles.get(first.id)?.backupProxyId).toBeUndefined();
+    expect(profiles.get(first.id)?.backupProxyUpstreamId).toBeUndefined();
+    expect(profiles.get(first.id)?.proxyFailover).toBeUndefined();
+  });
+
+  it('主备或前置冲突只拒绝对应环境，不保存部分配置，也不中断其他环境', async () => {
+    for (const id of ['target-primary', 'old-primary', 'safe-backup']) {
+      await handlers['proxy:upsert']({
+        id, orgId: 'local', label: id, protocol: 'http', host: '127.0.0.1', port: 8080, tags: [],
+      });
+    }
+    const sameBackup = await handlers['profile:create']({
+      name: 'same-backup', backupProxyId: 'target-primary',
+    });
+    const sameUpstream = await handlers['profile:create']({
+      name: 'same-upstream', proxyId: 'old-primary', proxyUpstreamId: 'target-primary',
+    });
+    const valid = await handlers['profile:create']({
+      name: 'valid-route', backupProxyId: 'safe-backup',
+    });
+
+    const results = await handlers['profile:updateMany']({
+      profileIds: [sameBackup.id, sameUpstream.id, 'missing-profile', valid.id],
+      proxyId: 'target-primary',
+    });
+    expect(results.map((result) => result.ok)).toEqual([false, false, false, true]);
+    expect(results[0]).toMatchObject({ ok: false, error: { code: 'E_PROFILE_INVALID' } });
+    expect(results[1]).toMatchObject({ ok: false, error: { code: 'E_PROXY_INVALID' } });
+    expect(results[2]).toMatchObject({ ok: false, error: { code: 'E_PROFILE_NOT_FOUND' } });
+    expect(profiles.get(sameBackup.id)?.proxyId).toBeUndefined();
+    expect(profiles.get(sameBackup.id)?.backupProxyId).toBe('target-primary');
+    expect(profiles.get(sameUpstream.id)?.proxyId).toBe('old-primary');
+    expect(profiles.get(sameUpstream.id)?.proxyUpstreamId).toBe('target-primary');
+    expect(profiles.get(valid.id)?.proxyId).toBe('target-primary');
+
+    const resolved = await handlers['profile:updateMany']({
+      profileIds: [sameBackup.id], proxyId: 'target-primary', backupProxyId: null,
+    });
+    expect(resolved[0]).toMatchObject({ ok: true });
+    expect(profiles.get(sameBackup.id)?.proxyId).toBe('target-primary');
+    expect(profiles.get(sameBackup.id)?.backupProxyId).toBeUndefined();
+  });
+
+  it('运行中环境只保存批量线路配置，不自动停止或重启', async () => {
+    await handlers['proxy:upsert']({
+      id: 'running-target', orgId: 'local', label: 'running-target',
+      protocol: 'http', host: '127.0.0.1', port: 8080, tags: [],
+    });
+    const profile = await handlers['profile:create']({ name: 'running-batch-route' });
+    await handlers['profile:launch']({ profileId: profile.id });
+    expect(profiles.get(profile.id)?.status).toBe('running');
+
+    const results = await handlers['profile:updateMany']({
+      profileIds: [profile.id], proxyId: 'running-target', proxyFailover: { enabled: true },
+    });
+    expect(results[0]).toMatchObject({ ok: true });
+    expect(await kernel.listRunning()).toContain(profile.id);
+    expect(profiles.get(profile.id)).toMatchObject({ status: 'running', proxyId: 'running-target' });
+    expect(closed).toEqual([]);
   });
 });

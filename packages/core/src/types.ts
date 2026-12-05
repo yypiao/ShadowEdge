@@ -557,12 +557,21 @@ export interface ProfileUpdateInput {
   fingerprintOverrides?: FingerprintEnvironmentOverrides;
 }
 
-/** 批量整理仅开放分组和标签；核心画像、代理与存储状态必须逐项编辑。 */
+/**
+ * 批量整理开放分组、标签和线路配置；核心画像与存储状态仍须逐项编辑。
+ * undefined 表示保持原值，null 表示清除主/备代理或对应前置。
+ */
 export interface ProfileBatchUpdateInput {
   profileIds: Uuid[];
   groupId?: Uuid | null;
   addTags?: string[];
   removeTags?: string[];
+  proxyId?: Uuid | null;
+  proxyUpstreamId?: Uuid | null;
+  backupProxyId?: Uuid | null;
+  backupProxyUpstreamId?: Uuid | null;
+  /** 仅修改自动切换开关；清除备用代理时会同时清除该策略。 */
+  proxyFailover?: ProxyFailoverPolicy;
 }
 
 export interface PlatformSitePolicy {

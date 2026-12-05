@@ -23,6 +23,7 @@ import type {
   ProxyCredentialInput,
   ProxyHealth,
   ProxyResourceRoute,
+  ProfileUpdateInput,
   RpaRun,
   RpaWorkflow,
   Uuid,
@@ -606,6 +607,77 @@ export function createHandlers(deps: HandlerDeps): Handlers {
   };
   const authClient = (): AuthClient => deps.authClient ?? identityServiceUnavailable();
 
+  const updateProfile = async (
+    id: Uuid,
+    patch: ProfileUpdateInput,
+    options: { followProxyGeo?: boolean } = {},
+  ): Promise<BrowserProfile> => {
+    const profile = requireProfile(id);
+    const normalized = normalizeUpdateInput(patch);
+    requireGroup(normalized.groupId ?? undefined);
+    if (normalized.proxyId) requireProfileProxy(normalized.proxyId);
+    if (normalized.backupProxyId && normalized.backupProxyId !== LOCAL_BACKUP_PROXY_ID) requireProfileProxy(normalized.backupProxyId);
+    requireProfileUpstream(normalized.proxyUpstreamId, normalized.proxyId ?? profile.proxyId);
+    requireProfileUpstream(normalized.backupProxyUpstreamId, normalized.backupProxyId ?? profile.backupProxyId);
+    const { fingerprintOverrides, ...profilePatch } = normalized;
+    let fingerprint = profile.fingerprint;
+    if (options.followProxyGeo !== false && !profile.lastUsedAt && normalized.proxyId) {
+      try {
+        fingerprint = {
+          ...profile.fingerprint,
+          ...await geoFollowOverrides(normalized.proxyId, undefined, 3000, normalized.proxyUpstreamId ?? profile.proxyUpstreamId),
+        };
+      } catch (error) {
+        // 配置允许离线保存；启动闸门仍会强制验证代理，不能把编辑变成 96 秒网络等待。
+        if (!(error instanceof ShadowEdgeError) || error.code !== 'E_PROXY_UNREACHABLE') throw error;
+      }
+    }
+    if (fingerprintOverrides) {
+      fingerprint = { ...fingerprint, ...fingerprintOverrides };
+      const audit = auditFingerprint(fingerprint);
+      if (!audit.consistent) {
+        throw new ShadowEdgeError(
+          'E_FINGERPRINT_INCONSISTENT',
+          `指纹环境设置未通过一致性检查：${audit.issues.join('；')}`,
+          { details: { issues: audit.issues } },
+        );
+      }
+    }
+    const updated: BrowserProfile = {
+      ...profile,
+      ...profilePatch,
+      groupId: normalized.groupId === null ? undefined : normalized.groupId ?? profile.groupId,
+      fingerprint,
+      // 普通编辑会脱离一键站点策略；需要区域约束时通过 switchSite 明确重选。
+      platformSiteId: normalized.platformTag !== undefined || normalized.startupUrls !== undefined
+        ? undefined
+        : profile.platformSiteId,
+      platformPolicyVersion: normalized.platformTag !== undefined || normalized.startupUrls !== undefined
+        ? undefined
+        : profile.platformPolicyVersion,
+      proxyFailover: (Object.prototype.hasOwnProperty.call(normalized, 'backupProxyId')
+        ? normalized.backupProxyId : profile.backupProxyId)
+        ? { enabled: normalized.proxyFailover?.enabled ?? profile.proxyFailover?.enabled ?? true }
+        : undefined,
+      id,
+      updatedAt: new Date().toISOString(),
+    };
+    if (!updated.proxyId) updated.proxyUpstreamId = undefined;
+    if (!updated.backupProxyId) updated.backupProxyUpstreamId = undefined;
+    requireProfileUpstream(updated.proxyUpstreamId, updated.proxyId);
+    requireProfileUpstream(updated.backupProxyUpstreamId, updated.backupProxyId);
+    if (updated.backupProxyId && updated.backupProxyId === updated.proxyId) {
+      throw new ShadowEdgeError('E_PROFILE_INVALID', '主代理与备用代理不能相同');
+    }
+    deps.profileRepo.save(updated);
+    if ((normalized.name !== undefined || Object.prototype.hasOwnProperty.call(normalized, 'appearance')) &&
+      kernel.supportsAutomationContext(id)) {
+      await applyMacDockProfileAppearance(kernel.getAutomationContext(id), updated);
+    }
+    deps.audit.record('profile:update', 'profile', id, { fields: Object.keys(normalized) });
+    return updated;
+  };
+
   const handlers: Handlers = {
     'auth:register': async (input) => deps.authClient?.register(input) ?? identityServiceUnavailable(),
     'auth:verifyEmail': async (input) => deps.authClient?.verifyEmail(input) ?? identityServiceUnavailable(),
@@ -778,70 +850,7 @@ export function createHandlers(deps: HandlerDeps): Handlers {
       settleSequential(items, (item) => handlers['profile:create'](item)),
 
     'profile:update': async ({ id, patch }) => {
-      const profile = requireProfile(id);
-      const normalized = normalizeUpdateInput(patch);
-      requireGroup(normalized.groupId ?? undefined);
-      if (normalized.proxyId) requireProfileProxy(normalized.proxyId);
-      if (normalized.backupProxyId && normalized.backupProxyId !== LOCAL_BACKUP_PROXY_ID) requireProfileProxy(normalized.backupProxyId);
-      requireProfileUpstream(normalized.proxyUpstreamId, normalized.proxyId ?? profile.proxyId);
-      requireProfileUpstream(normalized.backupProxyUpstreamId, normalized.backupProxyId ?? profile.backupProxyId);
-      const { fingerprintOverrides, ...profilePatch } = normalized;
-      let fingerprint = profile.fingerprint;
-      if (!profile.lastUsedAt && normalized.proxyId) {
-        try {
-          fingerprint = {
-            ...profile.fingerprint,
-            ...await geoFollowOverrides(normalized.proxyId, undefined, 3000, normalized.proxyUpstreamId ?? profile.proxyUpstreamId),
-          };
-        } catch (error) {
-          // 配置允许离线保存；启动闸门仍会强制验证代理，不能把编辑变成 96 秒网络等待。
-          if (!(error instanceof ShadowEdgeError) || error.code !== 'E_PROXY_UNREACHABLE') throw error;
-        }
-      }
-      if (fingerprintOverrides) {
-        fingerprint = { ...fingerprint, ...fingerprintOverrides };
-        const audit = auditFingerprint(fingerprint);
-        if (!audit.consistent) {
-          throw new ShadowEdgeError(
-            'E_FINGERPRINT_INCONSISTENT',
-            `指纹环境设置未通过一致性检查：${audit.issues.join('；')}`,
-            { details: { issues: audit.issues } },
-          );
-        }
-      }
-      const updated: BrowserProfile = {
-        ...profile,
-        ...profilePatch,
-        groupId: normalized.groupId === null ? undefined : normalized.groupId ?? profile.groupId,
-        fingerprint,
-        // 普通编辑会脱离一键站点策略；需要区域约束时通过 switchSite 明确重选。
-        platformSiteId: normalized.platformTag !== undefined || normalized.startupUrls !== undefined
-          ? undefined
-          : profile.platformSiteId,
-        platformPolicyVersion: normalized.platformTag !== undefined || normalized.startupUrls !== undefined
-          ? undefined
-          : profile.platformPolicyVersion,
-        proxyFailover: (Object.prototype.hasOwnProperty.call(normalized, 'backupProxyId')
-          ? normalized.backupProxyId : profile.backupProxyId)
-          ? { enabled: normalized.proxyFailover?.enabled ?? profile.proxyFailover?.enabled ?? true }
-          : undefined,
-        id,
-        updatedAt: new Date().toISOString(),
-      };
-      if (!updated.proxyId) updated.proxyUpstreamId = undefined;
-      if (!updated.backupProxyId) updated.backupProxyUpstreamId = undefined;
-      requireProfileUpstream(updated.proxyUpstreamId, updated.proxyId);
-      requireProfileUpstream(updated.backupProxyUpstreamId, updated.backupProxyId);
-      if (updated.backupProxyId && updated.backupProxyId === updated.proxyId) {
-        throw new ShadowEdgeError('E_PROFILE_INVALID', '主代理与备用代理不能相同');
-      }
-      deps.profileRepo.save(updated);
-      if ((normalized.name !== undefined || Object.prototype.hasOwnProperty.call(normalized, 'appearance')) &&
-        kernel.supportsAutomationContext(id)) {
-        await applyMacDockProfileAppearance(kernel.getAutomationContext(id), updated);
-      }
-      deps.audit.record('profile:update', 'profile', id, { fields: Object.keys(normalized) });
-      return updated;
+      return updateProfile(id, patch);
     },
 
     'profile:updateMany': async (input) => {
@@ -850,19 +859,36 @@ export function createHandlers(deps: HandlerDeps): Handlers {
       }
       const addTags = normalizeTags(input.addTags);
       const removeTags = normalizeTags(input.removeTags);
-      if (input.groupId === undefined && addTags.length === 0 && removeTags.length === 0) {
-        throw new ShadowEdgeError('E_PROFILE_INVALID', '请至少选择一项分组或标签修改');
+      if (input.proxyFailover !== undefined &&
+        (!input.proxyFailover || typeof input.proxyFailover.enabled !== 'boolean')) {
+        throw new ShadowEdgeError('E_PROFILE_INVALID', '故障切换策略无效');
+      }
+      const normalizeBatchProxyId = (value: Uuid | null): Uuid | undefined =>
+        value === null || value === '' || value === DIRECT_PROXY_ID ? undefined : value;
+      const proxyPatch: ProfileUpdateInput = {};
+      if (input.proxyId !== undefined) proxyPatch.proxyId = normalizeBatchProxyId(input.proxyId);
+      if (input.proxyUpstreamId !== undefined) {
+        proxyPatch.proxyUpstreamId = normalizeBatchProxyId(input.proxyUpstreamId);
+      }
+      if (input.backupProxyId !== undefined) {
+        proxyPatch.backupProxyId = normalizeBatchProxyId(input.backupProxyId);
+      }
+      if (input.backupProxyUpstreamId !== undefined) {
+        proxyPatch.backupProxyUpstreamId = normalizeBatchProxyId(input.backupProxyUpstreamId);
+      }
+      if (input.proxyFailover !== undefined) proxyPatch.proxyFailover = input.proxyFailover;
+      if (input.groupId === undefined && addTags.length === 0 && removeTags.length === 0 &&
+        Object.keys(proxyPatch).length === 0) {
+        throw new ShadowEdgeError('E_PROFILE_INVALID', '请至少选择一项分组、标签或线路修改');
       }
       return settleSequential(input.profileIds, (id) => {
         const profile = requireProfile(id);
         const tags = mergeProfileTags(profile.tags, addTags, removeTags);
-        return handlers['profile:update']({
-          id,
-          patch: {
-            ...(input.groupId === undefined ? {} : { groupId: input.groupId }),
-            ...(addTags.length > 0 || removeTags.length > 0 ? { tags } : {}),
-          },
-        });
+        return updateProfile(id, {
+          ...(input.groupId === undefined ? {} : { groupId: input.groupId }),
+          ...(addTags.length > 0 || removeTags.length > 0 ? { tags } : {}),
+          ...proxyPatch,
+        }, { followProxyGeo: false });
       });
     },
 

@@ -12,11 +12,15 @@ interface Props {
   clashLoading: boolean;
   style: CSSProperties;
   onChange: (id: string) => void;
+  keepValue?: string;
+  keepLabel?: string;
+  showCheck?: boolean;
 }
 
 /** 前置属于环境链路；本地代理、手动节点与 Clash 独立线路均可按环境搭配。 */
 export function UpstreamProxySelect({
   ariaLabel, value, exitId, proxies, clashNodes, clashLoading, style, onChange,
+  keepValue, keepLabel, showCheck,
 }: Props) {
   return (
     <ProxySelect
@@ -35,6 +39,9 @@ export function UpstreamProxySelect({
       style={style}
       directLabel="不指定前置代理"
       excludeId={exitId}
+      keepValue={keepValue}
+      keepLabel={keepLabel}
+      showCheck={showCheck}
     />
   );
 }
