@@ -1,0 +1,98 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+  EMPTY_PROFILE_FILTERS,
+  decodeSavedProfileViews,
+  hasProfileFilters,
+  hasSavableProfileView,
+  matchesSavedProfileView,
+  loadSavedProfileViews,
+  persistSavedProfileViews,
+  validateProfileViewName,
+  type ProfileFilters,
+  type SavedProfileView,
+} from '../src/renderer/pages/profile-filter-views.js';
+
+const filters: ProfileFilters = {
+  keyword: 'Amazon',
+  groupId: 'group-1',
+  tag: '美区',
+  favoritesOnly: true,
+};
+
+function view(overrides: Partial<SavedProfileView> = {}): SavedProfileView {
+  return {
+    id: 'view-1',
+    name: '美区 Amazon 星标',
+    filters,
+    sortMode: 'recent',
+    ...overrides,
+  };
+}
+
+describe('常用环境筛选视图', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('判断当前条件是否可保存及是否匹配已存视图', () => {
+    expect(hasProfileFilters(EMPTY_PROFILE_FILTERS)).toBe(false);
+    expect(hasProfileFilters({ ...EMPTY_PROFILE_FILTERS, keyword: '  ' })).toBe(false);
+    expect(hasProfileFilters({ ...EMPTY_PROFILE_FILTERS, favoritesOnly: true })).toBe(true);
+    expect(hasSavableProfileView(EMPTY_PROFILE_FILTERS, 'manual')).toBe(false);
+    expect(hasSavableProfileView(EMPTY_PROFILE_FILTERS, 'name')).toBe(true);
+
+    const saved = view();
+    expect(matchesSavedProfileView(saved, filters, 'recent')).toBe(true);
+    expect(matchesSavedProfileView(saved, { ...filters, keyword: 'eBay' }, 'recent')).toBe(false);
+    expect(matchesSavedProfileView(saved, filters, 'manual')).toBe(false);
+  });
+
+  it('校验名称长度、非法控制字符和重复名称，重命名时排除自身', () => {
+    const saved = [view()];
+    expect(validateProfileViewName('  美区 Amazon 星标  ', saved, 'view-1')).toBeNull();
+    expect(validateProfileViewName('美区 amazon 星标', saved)).toContain('同名');
+    expect(validateProfileViewName('   ', saved)).toContain('1–30');
+    expect(validateProfileViewName('a'.repeat(31), saved)).toContain('1–30');
+    expect(validateProfileViewName('bad\nname', saved)).toContain('可见字符');
+  });
+
+  it('读取合法视图并修复异常排序值', () => {
+    const valid = view();
+    const decoded = decodeSavedProfileViews(JSON.stringify([
+      valid,
+      { ...valid, id: 'view-2', name: '仅星标', filters: { ...EMPTY_PROFILE_FILTERS, favoritesOnly: true }, sortMode: 'unknown' },
+    ]));
+    expect(decoded.invalid).toBe(false);
+    expect(decoded.views).toHaveLength(2);
+    expect(decoded.views[1]).toMatchObject({ name: '仅星标', sortMode: 'manual' });
+  });
+
+  it('损坏 JSON、重复 ID/名称和异常字段不会让整个视图列表失效', () => {
+    expect(decodeSavedProfileViews('{bad json')).toEqual({ views: [], invalid: true });
+    const decoded = decodeSavedProfileViews(JSON.stringify([
+      view(),
+      view({ name: '另一个名称' }),
+      view({ id: 'view-3', name: '美区 amazon 星标' }),
+      { id: 'broken', name: '缺少筛选' },
+    ]));
+    expect(decoded.invalid).toBe(true);
+    expect(decoded.views.map((item) => item.id)).toEqual(['view-1']);
+  });
+
+  it('本地存储不可用时明确返回降级状态', () => {
+    vi.stubGlobal('window', {
+      localStorage: { getItem: () => { throw new Error('blocked'); } },
+    });
+    expect(loadSavedProfileViews()).toEqual({ views: [], issue: 'unavailable' });
+
+    vi.stubGlobal('window', {
+      localStorage: { getItem: () => '{bad json' },
+    });
+    expect(loadSavedProfileViews()).toEqual({ views: [], issue: 'invalid' });
+  });
+
+  it('视图写入失败时返回 false，由页面保留当前会话状态', () => {
+    vi.stubGlobal('window', {
+      localStorage: { setItem: () => { throw new Error('quota exceeded'); } },
+    });
+    expect(persistSavedProfileViews([view()])).toBe(false);
+  });
+});

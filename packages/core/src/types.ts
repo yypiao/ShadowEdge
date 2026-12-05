@@ -187,6 +187,8 @@ export interface BrowserProfile {
   groupId?: Uuid;
   /** 用户自定义管理标签，仅用于本地筛选与批量管理，不进入浏览器指纹。 */
   tags: string[];
+  /** 用户标记的常用环境；只用于管理视图，不进入浏览器指纹。旧记录缺省为 false。 */
+  favorite?: boolean;
   /** 回收站时间；缺省表示正常环境。永久删除前保留本地数据。 */
   deletedAt?: IsoDateTime;
   kernel: KernelType;
@@ -541,6 +543,7 @@ export interface ProfileUpdateInput {
   /** null 表示明确移出分组；undefined 表示不修改。 */
   groupId?: Uuid | null;
   tags?: string[];
+  favorite?: boolean;
   /** DIRECT_PROXY_ID、空字符串或 undefined（更新字段时）表示直连；undefined 在创建字段中表示使用默认值。 */
   proxyId?: Uuid;
   proxyUpstreamId?: Uuid;

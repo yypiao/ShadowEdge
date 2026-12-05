@@ -22,7 +22,9 @@ interface ProfileTableProps {
   selectedIds: Set<string>;
   disabled: boolean;
   pendingLaunches: Set<string>;
+  favoritePending: Set<string>;
   onToggleSelected: (profileId: string) => void;
+  onToggleFavorite: (profile: BrowserProfile) => void;
   onLaunch: (profileId: string) => Promise<void>;
   onClose: (profileId: string) => Promise<void>;
   onEdit: (profile: BrowserProfile) => void;
@@ -56,7 +58,7 @@ function routeSummary(
 
 export function ProfileTable({
   profiles, groups, proxies, proxyHealth, proxyRoutes, policies, selectedIds, disabled, pendingLaunches,
-  onToggleSelected, onLaunch, onClose, onEdit, onUpgrade, onShowVersions, onBackup,
+  favoritePending, onToggleSelected, onToggleFavorite, onLaunch, onClose, onEdit, onUpgrade, onShowVersions, onBackup,
   onDelete, onSwitchSite,
 }: ProfileTableProps) {
   const proxyLabel = (proxyId?: string) => {
@@ -96,14 +98,22 @@ export function ProfileTable({
                     onChange={() => onToggleSelected(profile.id)} />
                 </td>
                 <td>
-                  <button type="button" className="profile-table-identity" onClick={() => onEdit(profile)}
-                    disabled={disabled || pendingLaunches.has(profile.id)} title={`编辑 ${profile.name}`}>
-                    <ProfileInstanceIcon name={profile.name} appearance={profile.appearance} compact />
-                    <span>
-                      <strong title={profile.name}>{profile.name}</strong>
-                      {userTags.length > 0 && <small title={userTags.join('、')}>{userTags.slice(0, 2).join(' · ')}{userTags.length > 2 ? ` +${userTags.length - 2}` : ''}</small>}
-                    </span>
-                  </button>
+                  <div className="profile-table-name-cell">
+                    <button type="button" className="icon-button profile-favorite-button"
+                      aria-label={`${profile.favorite ? '取消星标' : '星标环境'} ${profile.name}`}
+                      aria-pressed={Boolean(profile.favorite)} title={profile.favorite ? '取消星标' : '星标常用环境'}
+                      disabled={disabled || launching || favoritePending.has(profile.id)} onClick={() => onToggleFavorite(profile)}>
+                      <Icon name="star" size={13} />
+                    </button>
+                    <button type="button" className="profile-table-identity" onClick={() => onEdit(profile)}
+                      disabled={disabled || pendingLaunches.has(profile.id)} title={`编辑 ${profile.name}`}>
+                      <ProfileInstanceIcon name={profile.name} appearance={profile.appearance} compact />
+                      <span>
+                        <strong title={profile.name}>{profile.name}</strong>
+                        {userTags.length > 0 && <small title={userTags.join('、')}>{userTags.slice(0, 2).join(' · ')}{userTags.length > 2 ? ` +${userTags.length - 2}` : ''}</small>}
+                      </span>
+                    </button>
+                  </div>
                 </td>
                 <td>
                   <span className="profile-table-platform">{profile.platformTag ?? '通用环境'}</span>

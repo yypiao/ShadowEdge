@@ -508,6 +508,11 @@ const MIGRATIONS: Migration[] = [
       CREATE INDEX idx_profiles_display_order ON profiles(workspace_id, display_order);
     `,
   },
+  {
+    id: 28,
+    name: 'profile_favorite',
+    sql: `ALTER TABLE profiles ADD COLUMN favorite INTEGER NOT NULL DEFAULT 0;`,
+  },
 ];
 
 function tx(db: DatabaseSync, fn: () => void): void {

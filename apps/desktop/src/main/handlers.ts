@@ -741,6 +741,7 @@ export function createHandlers(deps: HandlerDeps): Handlers {
         platformPolicyVersion: input.platformTag ? CURRENT_PLATFORM_POLICY_CATALOG_VERSION : undefined,
         groupId: input.groupId,
         tags: input.tags ?? [],
+        favorite: false,
         kernel: 'chromium-patched',
         kernelVersion,
         injectionVersion: CURRENT_FINGERPRINT_INJECTION_VERSION,

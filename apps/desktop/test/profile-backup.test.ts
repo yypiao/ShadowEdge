@@ -49,7 +49,7 @@ describe('环境备份加密与导入', () => {
       }),
       proxyId: 'source-proxy', backupProxyId: 'backup-proxy', proxyFailover: { enabled: true }, ownerId: 'local-user', sharedWith: [],
       storage: { userDataDir: 'profiles/source-profile' },
-      startupUrls: [], status: 'running', createdAt: now, updatedAt: now,
+      startupUrls: [], favorite: true, status: 'running', createdAt: now, updatedAt: now,
     };
     const payload = {
       // 旧备份仍带环境云同步字段；导入必须兼容读取但不得继续传播。
@@ -183,6 +183,8 @@ describe('环境备份加密与导入', () => {
     expect(result.opfsFileCount).toBe(1);
     expect(result.profile.id).not.toBe('source-profile');
     expect(result.profile.status).toBe('idle');
+    expect(result.profile.favorite).toBe(true);
+    expect(profiles.get(result.profile.id)?.favorite).toBe(true);
     expect(result.profile.kernelVersion).toBe('156.0.0.0');
     expect(result.profile.kernelUpgradeSourceId).toBeUndefined();
     expect(result.profile.storage.userDataDir).toBe(join(dir, 'profiles', result.profile.id));
@@ -196,6 +198,15 @@ describe('环境备份加密与导入', () => {
     ]);
     expect(proxies.reveal(result.profile.backupProxyId!)).toBe('backup-secret');
     expect(states.reveal(result.profile.id)?.origins[0]?.localStorage[0]?.value).toBe('local-secret');
+  });
+
+  it('旧备份缺少星标字段时按未星标导入', () => {
+    const result = importProfileBackup(
+      deps(),
+      { contents: backupWithProfile({ favorite: undefined }), passphrase: PASSPHRASE },
+    );
+    expect(result.profile.favorite).toBe(false);
+    expect(profiles.get(result.profile.id)?.favorite).toBe(false);
   });
 
   function backupWithPrimaryProxy(patch: Record<string, unknown>): string {

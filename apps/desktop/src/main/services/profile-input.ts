@@ -77,6 +77,7 @@ export function normalizeUpdateInput(patch: ProfileUpdateInput): ProfileUpdateIn
     ...(patch.platformTag === undefined ? {} : { platformTag: normalizePlatformTag(patch.platformTag) }),
     ...(patch.groupId === undefined ? {} : { groupId: patch.groupId }),
     ...(patch.tags === undefined ? {} : { tags: normalizeTags(patch.tags) }),
+    ...(patch.favorite === undefined ? {} : { favorite: patch.favorite }),
     ...(Object.prototype.hasOwnProperty.call(patch, 'proxyId')
       ? { proxyId: normalizeUpdateProxyId(patch.proxyId) } : {}),
     ...(Object.prototype.hasOwnProperty.call(patch, 'proxyUpstreamId') ? { proxyUpstreamId: patch.proxyUpstreamId } : {}),

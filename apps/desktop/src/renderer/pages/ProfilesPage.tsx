@@ -10,6 +10,8 @@ import { EditProfileDialog } from '../components/EditProfileDialog.js';
 import { BatchEditDialog } from '../components/BatchEditDialog.js';
 import { ProfileBackupDialog } from '../components/ProfileBackupDialog.js';
 import { ProfileTable } from '../components/ProfileTable.js';
+import { ProfileViewBar } from '../components/ProfileViewBar.js';
+import { ProfileViewNameDialog } from '../components/ProfileViewNameDialog.js';
 import { WorkspaceBackupDialog } from '../components/WorkspaceBackupDialog.js';
 import { LoginStateVersionsDialog } from '../components/LoginStateVersionsDialog.js';
 import { ProxyChainPanel } from '../components/ProxyChainPanel.js';
@@ -19,6 +21,10 @@ import {
   initialProfileSortMode, parseProfileSortMode, PROFILE_SORT_LABELS, PROFILE_SORT_MODES,
   PROFILE_SORT_STORAGE_KEY, sortProfiles, type ProfileSortMode,
 } from './profile-view-preferences.js';
+import {
+  EMPTY_PROFILE_FILTERS, MAX_SAVED_PROFILE_VIEWS, loadSavedProfileViews, persistSavedProfileViews,
+  type ProfileFilters, type SavedProfileView,
+} from './profile-filter-views.js';
 
 const STATUS_LABEL: Record<string, string> = {
   idle: '空闲', launching: '启动中', running: '运行中', error: '异常',
@@ -43,6 +49,10 @@ interface BatchFeedback {
   heading?: string;
   warning?: boolean;
 }
+
+type ViewNameDialogState =
+  | { mode: 'create'; filters: ProfileFilters; sortMode: ProfileSortMode }
+  | { mode: 'rename'; viewId: string };
 
 function batchFailures<T>(
   results: Array<Result<T, ErrorPayload>>,
@@ -70,9 +80,13 @@ export function ProfilesPage() {
   const [keyword, setKeyword] = useState('');
   const [groupFilter, setGroupFilter] = useState('');
   const [tagFilter, setTagFilter] = useState('');
+  const [favoritesOnly, setFavoritesOnly] = useState(false);
   const [view, setView] = useState<'active' | 'trash'>('active');
   const [layout, setLayout] = useState<ProfileLayout>(initialProfileLayout);
   const [sortMode, setSortMode] = useState<ProfileSortMode>(initialProfileSortMode);
+  const [savedViewsState, setSavedViewsState] = useState(loadSavedProfileViews);
+  const [viewNameDialog, setViewNameDialog] = useState<ViewNameDialogState | null>(null);
+  const [favoritePending, setFavoritePending] = useState<Set<string>>(new Set());
   const [trashProfiles, setTrashProfiles] = useState<BrowserProfile[]>([]);
   const [newGroupName, setNewGroupName] = useState('');
   const [policies, setPolicies] = useState<PlatformPolicy[]>([]);
@@ -85,6 +99,7 @@ export function ProfilesPage() {
   const [dropTarget, setDropTarget] = useState<{ profileId: string; position: ProfileDropPosition } | null>(null);
   const [orderSaving, setOrderSaving] = useState(false);
   const orderSavingRef = useRef(false);
+  const favoritePendingRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
     setSelectedIds((current) => {
@@ -118,6 +133,14 @@ export function ProfilesPage() {
     }
   };
 
+  const commitSavedViews = (next: SavedProfileView[]) => {
+    const persisted = persistSavedProfileViews(next);
+    setSavedViewsState({ views: next, issue: persisted ? null : 'unavailable' });
+    if (!persisted) {
+      useStore.getState().toast('warn', '本地存储不可用，视图仅保留在本次会话');
+    }
+  };
+
   const refresh = async () => {
     const request = ++profileRefreshRequest.current;
     const next = await window.shadowedge.api['profile:list'](undefined);
@@ -144,6 +167,7 @@ export function ProfilesPage() {
       setGroupFilter('');
       setTagFilter('');
       setKeyword('');
+      setFavoritesOnly(false);
       await refreshTrash();
     } catch (error) {
       toastError(error);
@@ -151,6 +175,71 @@ export function ProfilesPage() {
   };
 
   useEffect(() => { void refreshTrash(); }, []);
+
+  const clearFilters = () => {
+    setKeyword(EMPTY_PROFILE_FILTERS.keyword);
+    setGroupFilter(EMPTY_PROFILE_FILTERS.groupId);
+    setTagFilter(EMPTY_PROFILE_FILTERS.tag);
+    setFavoritesOnly(EMPTY_PROFILE_FILTERS.favoritesOnly);
+  };
+
+  const applySavedView = (view: SavedProfileView) => {
+    setKeyword(view.filters.keyword);
+    setGroupFilter(view.filters.groupId);
+    setTagFilter(view.filters.tag);
+    setFavoritesOnly(view.filters.favoritesOnly);
+    changeSortMode(view.sortMode);
+  };
+
+  const submitViewName = (name: string) => {
+    if (!viewNameDialog) return;
+    const views = savedViewsState.views;
+    if (viewNameDialog.mode === 'create') {
+      if (views.length >= MAX_SAVED_PROFILE_VIEWS) return;
+      const view: SavedProfileView = {
+        id: crypto.randomUUID(),
+        name,
+        filters: { ...viewNameDialog.filters },
+        sortMode: viewNameDialog.sortMode,
+      };
+      commitSavedViews([...views, view]);
+      useStore.getState().toast('info', `已保存视图「${name}」`);
+    } else {
+      commitSavedViews(views.map((view) => view.id === viewNameDialog.viewId ? { ...view, name } : view));
+      useStore.getState().toast('info', `视图已重命名为「${name}」`);
+    }
+    setViewNameDialog(null);
+  };
+
+  const deleteSavedView = (view: SavedProfileView) => {
+    if (!window.confirm(`删除常用视图「${view.name}」吗？只会删除保存的筛选条件，不会删除环境。`)) return;
+    commitSavedViews(savedViewsState.views.filter((candidate) => candidate.id !== view.id));
+    useStore.getState().toast('info', `已删除视图「${view.name}」`);
+  };
+
+  const toggleFavorite = async (profile: BrowserProfile) => {
+    if (favoritePendingRef.current.has(profile.id) || batchBusy !== null) return;
+    const next = !profile.favorite;
+    favoritePendingRef.current.add(profile.id);
+    setFavoritePending((current) => new Set(current).add(profile.id));
+    try {
+      const updated = await window.shadowedge.api['profile:update']({
+        id: profile.id, patch: { favorite: next },
+      });
+      setProfiles(useStore.getState().profiles.map((candidate) =>
+        candidate.id === profile.id ? updated : candidate));
+      useStore.getState().toast('info', next ? `已星标「${profile.name}」` : `已取消星标「${profile.name}」`);
+    } catch (error) {
+      toastError(error);
+    } finally {
+      favoritePendingRef.current.delete(profile.id);
+      setFavoritePending((current) => {
+        const nextSet = new Set(current);
+        nextSet.delete(profile.id);
+        return nextSet;
+      });
+    }
+  };
 
   const createGroup = async () => {
     if (!newGroupName.trim()) return;
@@ -265,8 +354,15 @@ export function ProfilesPage() {
     (!tagFilter || profile.tags.includes(tagFilter)) &&
     (!normalizedKeyword || profile.name.toLowerCase().includes(normalizedKeyword) ||
       profile.tags.some((tag) => tag.toLowerCase().includes(normalizedKeyword)));
-  const visibleProfiles = sortProfiles(profiles.filter(matchesFilters), sortMode);
+  const filters: ProfileFilters = {
+    keyword, groupId: groupFilter, tag: tagFilter, favoritesOnly,
+  };
+  const visibleProfiles = sortProfiles(
+    profiles.filter((profile) => matchesFilters(profile) && (!favoritesOnly || profile.favorite)),
+    sortMode,
+  );
   const visibleTrashProfiles = trashProfiles.filter(matchesFilters);
+  const favoriteCount = profiles.filter((profile) => profile.favorite).length;
   const availableTags = [...new Set([...profiles, ...trashProfiles].flatMap((profile) => profile.tags))]
     .sort((left, right) => left.localeCompare(right, 'zh-CN'));
   const selectedProfiles = visibleProfiles.filter((profile) => selectedIds.has(profile.id));
@@ -513,7 +609,7 @@ export function ProfilesPage() {
           <button type="button" className={view === 'trash' ? 'active' : ''} onClick={() => { setView('trash'); setSelectedIds(new Set()); void refreshTrash(); }}>回收站 ({trashProfiles.length})</button>
         </div>
         <div className="profile-toolbar">
-          <div className="search-field"><Icon name="search" size={15} /><input className="input" aria-label="搜索环境" placeholder="搜索名称或标签…" value={keyword} onChange={(event) => setKeyword(event.target.value)} /></div>
+          <div className="search-field"><Icon name="search" size={15} /><input className="input" aria-label="搜索环境" maxLength={200} placeholder="搜索名称或标签…" value={keyword} onChange={(event) => setKeyword(event.target.value)} /></div>
           <select className="select toolbar-select" aria-label="按分组筛选" value={groupFilter} onChange={(event) => setGroupFilter(event.target.value)}>
             <option value="">全部分组</option>
             {groups.map((group) => <option key={group.id} value={group.id}>{group.name}</option>)}
@@ -535,6 +631,22 @@ export function ProfilesPage() {
             <button type="button" className="button small" disabled={!newGroupName.trim()} onClick={() => void createGroup()}><Icon name="plus" size={13} />创建分组</button>
           </div>}
         </div>
+
+        {view === 'active' && profiles.length > 0 && (
+          <ProfileViewBar
+            filters={filters}
+            sortMode={sortMode}
+            views={savedViewsState.views}
+            storageIssue={savedViewsState.issue}
+            favoriteCount={favoriteCount}
+            onToggleFavorites={() => setFavoritesOnly((current) => !current)}
+            onClearFilters={clearFilters}
+            onSaveNew={() => setViewNameDialog({ mode: 'create', filters: { ...filters }, sortMode })}
+            onApply={applySavedView}
+            onRename={(view) => setViewNameDialog({ mode: 'rename', viewId: view.id })}
+            onDelete={(view) => deleteSavedView(view)}
+          />
+        )}
 
         {view === 'trash' ? (
           visibleTrashProfiles.length === 0 ? (
@@ -614,7 +726,16 @@ export function ProfilesPage() {
             </div>
 
             {visibleProfiles.length === 0 ? (
-              <div className="empty-state"><div className="empty-icon"><Icon name="search" size={23} /></div><h3>未找到匹配的环境</h3><p>没有符合当前搜索或分组条件的环境。</p></div>
+              <div className="empty-state">
+                <div className="empty-icon"><Icon name={favoritesOnly && favoriteCount === 0 ? 'star' : 'search'} size={23} /></div>
+                <h3>{favoritesOnly && favoriteCount === 0 ? '还没有星标环境' : '未找到匹配的环境'}</h3>
+                <p>{favoritesOnly && favoriteCount === 0
+                  ? '点击环境卡片或列表名称旁的星标，即可把常用环境集中到这里。'
+                  : '没有符合当前搜索、分组、标签或星标条件的环境。'}</p>
+                {(keyword || groupFilter || tagFilter || favoritesOnly) && (
+                  <button type="button" className="button" onClick={clearFilters}>清除全部筛选</button>
+                )}
+              </div>
             ) : (
               layout === 'table' ? (
                 <ProfileTable
@@ -627,7 +748,9 @@ export function ProfilesPage() {
                   selectedIds={selectedIds}
                   disabled={batchBusy !== null}
                   pendingLaunches={pendingLaunches}
+                  favoritePending={favoritePending}
                   onToggleSelected={toggleSelected}
+                  onToggleFavorite={(profile) => void toggleFavorite(profile)}
                   onLaunch={launch}
                   onClose={close}
                   onEdit={(profile) => setEditing({ profile, focusFingerprint: false })}
@@ -677,6 +800,13 @@ export function ProfilesPage() {
                           <h3 className="profile-name" title={profile.name}>{profile.name}</h3>
                           <div className="profile-subtitle"><Icon name="folder" size={11} /><span>{groupName}</span></div>
                         </div>
+                        <button type="button" className="icon-button profile-favorite-button"
+                          aria-label={`${profile.favorite ? '取消星标' : '星标环境'} ${profile.name}`}
+                          aria-pressed={Boolean(profile.favorite)} title={profile.favorite ? '取消星标' : '星标常用环境'}
+                          disabled={batchBusy !== null || profile.status === 'launching' || pendingLaunches.has(profile.id) || favoritePending.has(profile.id)}
+                          onClick={() => void toggleFavorite(profile)}>
+                          <Icon name="star" size={14} />
+                        </button>
                         <span className="status-badge" data-status={profile.status}>● {STATUS_LABEL[profile.status] ?? profile.status}</span>
                       </div>
 
@@ -748,6 +878,17 @@ export function ProfilesPage() {
       </section>
 
       {creating && <CreateProfileDialog onClose={() => setCreating(false)} onCreated={() => { setCreating(false); void refresh(); }} />}
+      {viewNameDialog && (
+        <ProfileViewNameDialog
+          views={savedViewsState.views}
+          renameViewId={viewNameDialog.mode === 'rename' ? viewNameDialog.viewId : undefined}
+          initialName={viewNameDialog.mode === 'rename'
+            ? savedViewsState.views.find((view) => view.id === viewNameDialog.viewId)?.name ?? ''
+            : ''}
+          onClose={() => setViewNameDialog(null)}
+          onSubmit={submitViewName}
+        />
+      )}
       {editing && <EditProfileDialog profile={editing.profile} focusFingerprint={editing.focusFingerprint} onClose={() => setEditing(null)} onSaved={() => void refresh()} />}
       {batchEditing && <BatchEditDialog profiles={selectedProfiles} groups={groups} onClose={() => setBatchEditing(false)} onSaved={(results) => {
         const targets = selectedProfiles;

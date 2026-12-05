@@ -145,6 +145,29 @@ describe('环境分组、编辑与删除', () => {
     expect(cleared.fingerprint.timezone).toBe('Europe/Berlin');
   });
 
+  it('星标状态可跨列表与仓储重载保留，且不改变手动显示顺序', async () => {
+    const first = await handlers['profile:create']({ name: 'favorite-first' });
+    const second = await handlers['profile:create']({ name: 'favorite-second' });
+    expect(first.favorite).toBe(false);
+
+    const starred = await handlers['profile:update']({
+      id: first.id, patch: { favorite: true },
+    });
+    expect(starred.favorite).toBe(true);
+    expect(profiles.get(first.id)?.favorite).toBe(true);
+    expect(profiles.list().map((profile) => profile.id)).toEqual([first.id, second.id]);
+
+    const unstarred = await handlers['profile:update']({
+      id: first.id, patch: { favorite: false },
+    });
+    expect(unstarred.favorite).toBe(false);
+    expect(profiles.list().find((profile) => profile.id === first.id)?.favorite).toBe(false);
+    const auditEvents = await handlers['audit:list']({ targetType: 'profile', targetId: first.id });
+    expect(auditEvents).toEqual(expect.arrayContaining([
+      expect.objectContaining({ action: 'profile:update', detail: { fields: ['favorite'] } }),
+    ]));
+  });
+
   it('同一环境的并发启动共享一个请求，不重复恢复目录或打开浏览器', async () => {
     const profile = await handlers['profile:create']({ name: 'single-flight-launch' });
     let release = (): void => undefined;

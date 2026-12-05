@@ -17,6 +17,7 @@ interface ProfileRow {
   injection_version: string | null;
   group_id: string | null;
   tags: string;
+  favorite: number;
   deleted_at: string | null;
   kernel: string;
   fingerprint: string;
@@ -81,6 +82,7 @@ function rowToProfile(row: ProfileRow): BrowserProfile {
     injectionVersion: resolveFingerprintInjectionVersion(row.injection_version ?? undefined),
     groupId: row.group_id ?? undefined,
     tags: JSON.parse(row.tags || '[]') as string[],
+    favorite: row.favorite === 1,
     deletedAt: row.deleted_at ?? undefined,
     kernel: row.kernel as BrowserProfile['kernel'],
     fingerprint: rowToFingerprint(row),
@@ -239,9 +241,9 @@ export class ProfileRepository {
     };
     this.handle.db
       .prepare(
-        `INSERT INTO profiles (id, display_order, workspace_id, org_id, name, appearance, platform_tag, platform_site_id, platform_policy_version, kernel_version, kernel_upgrade_source_id, injection_version, group_id, tags, deleted_at, kernel, fingerprint, catalog_version, proxy_id, proxy_upstream_id, backup_proxy_id, backup_proxy_upstream_id, proxy_failover_enabled,
+        `INSERT INTO profiles (id, display_order, workspace_id, org_id, name, appearance, platform_tag, platform_site_id, platform_policy_version, kernel_version, kernel_upgrade_source_id, injection_version, group_id, tags, favorite, deleted_at, kernel, fingerprint, catalog_version, proxy_id, proxy_upstream_id, backup_proxy_id, backup_proxy_upstream_id, proxy_failover_enabled,
            owner_id, shared_with, storage, startup_urls, notes, status, last_used_at, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(id) DO UPDATE SET
            display_order=excluded.display_order,
            workspace_id=excluded.workspace_id, org_id=excluded.org_id, name=excluded.name, appearance=excluded.appearance,
@@ -250,7 +252,7 @@ export class ProfileRepository {
            kernel_version=excluded.kernel_version,
            kernel_upgrade_source_id=excluded.kernel_upgrade_source_id,
            injection_version=excluded.injection_version,
-           group_id=excluded.group_id, tags=excluded.tags, deleted_at=excluded.deleted_at, kernel=excluded.kernel, fingerprint=excluded.fingerprint,
+           group_id=excluded.group_id, tags=excluded.tags, favorite=excluded.favorite, deleted_at=excluded.deleted_at, kernel=excluded.kernel, fingerprint=excluded.fingerprint,
            catalog_version=excluded.catalog_version, proxy_id=excluded.proxy_id,
            proxy_upstream_id=excluded.proxy_upstream_id,
            backup_proxy_id=excluded.backup_proxy_id, backup_proxy_upstream_id=excluded.backup_proxy_upstream_id,
@@ -274,6 +276,7 @@ export class ProfileRepository {
         injectionVersion,
         profile.groupId ?? null,
         JSON.stringify(profile.tags ?? []),
+        profile.favorite ? 1 : 0,
         profile.deletedAt ?? null,
         profile.kernel,
         JSON.stringify(profile.fingerprint),

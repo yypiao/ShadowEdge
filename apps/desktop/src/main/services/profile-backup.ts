@@ -185,6 +185,7 @@ export function importProfileBackup(
     ...payload.profile,
     id,
     orgId: 'local',
+    favorite: payload.profile.favorite ?? false,
     name: normalizeProfileName(input.name ?? `${payload.profile.name}（导入）`),
     proxyId: payload.profile.proxyId === LOCAL_BACKUP_PROXY_ID
       ? LOCAL_BACKUP_PROXY_ID
@@ -355,6 +356,7 @@ export function isBrowserProfile(value: unknown): value is BrowserProfile {
     (value.kernelVersion !== undefined && (typeof value.kernelVersion !== 'string' || !/^[\w.-]{1,80}$/.test(value.kernelVersion))) ||
     (value.injectionVersion !== undefined && typeof value.injectionVersion !== 'string') ||
     (value.kernelUpgradeSourceId !== undefined && typeof value.kernelUpgradeSourceId !== 'string') ||
+    (value.favorite !== undefined && typeof value.favorite !== 'boolean') ||
     (value.proxyId !== undefined && typeof value.proxyId !== 'string') ||
     (value.backupProxyId !== undefined && typeof value.backupProxyId !== 'string') ||
     (value.proxyUpstreamId !== undefined && typeof value.proxyUpstreamId !== 'string') ||
