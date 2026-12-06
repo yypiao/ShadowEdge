@@ -76,7 +76,9 @@ import { PasskeyManager } from './services/passkey-manager.js';
 import { runLaunchGate } from './services/launch-gate.js';
 import type { GroupRepository } from './services/group-repository.js';
 import { deleteProfileWithDirectory, managedProfilePath, removeProfileDirectory } from './services/profile-directory.js';
-import { mergeProfileTags, normalizeCreateInput, normalizeTags, normalizeUpdateInput } from './services/profile-input.js';
+import {
+  mergeProfileTags, normalizeCreateInput, normalizeStartupUrls, normalizeTags, normalizeUpdateInput,
+} from './services/profile-input.js';
 import { checkPlatformRegion, findPlatformSite, listPlatformPolicyCatalog } from './services/platform-policies.js';
 import { captureStorageState, openStartupPages, resolveStartupUrls, restoreOrCheckpointState, restoreSessionStorage, storageStateFailure, trackOpenTabs, trackSessionCookies } from './services/profile-state.js';
 import { captureProfileHistory, restoreProfileHistory } from './services/profile-history.js';
@@ -610,7 +612,7 @@ export function createHandlers(deps: HandlerDeps): Handlers {
   const updateProfile = async (
     id: Uuid,
     patch: ProfileUpdateInput,
-    options: { followProxyGeo?: boolean } = {},
+    options: { followProxyGeo?: boolean; preserveSiteSelection?: boolean } = {},
   ): Promise<BrowserProfile> => {
     const profile = requireProfile(id);
     const normalized = normalizeUpdateInput(patch);
@@ -643,18 +645,16 @@ export function createHandlers(deps: HandlerDeps): Handlers {
         );
       }
     }
+    // 普通编辑会脱离一键站点策略；仅追加自定义启动页时保留仍完整的站点首页。
+    const detachesSite = (normalized.platformTag !== undefined || normalized.startupUrls !== undefined) &&
+      !(options.preserveSiteSelection === true && normalized.platformTag === undefined);
     const updated: BrowserProfile = {
       ...profile,
       ...profilePatch,
       groupId: normalized.groupId === null ? undefined : normalized.groupId ?? profile.groupId,
       fingerprint,
-      // 普通编辑会脱离一键站点策略；需要区域约束时通过 switchSite 明确重选。
-      platformSiteId: normalized.platformTag !== undefined || normalized.startupUrls !== undefined
-        ? undefined
-        : profile.platformSiteId,
-      platformPolicyVersion: normalized.platformTag !== undefined || normalized.startupUrls !== undefined
-        ? undefined
-        : profile.platformPolicyVersion,
+      platformSiteId: detachesSite ? undefined : profile.platformSiteId,
+      platformPolicyVersion: detachesSite ? undefined : profile.platformPolicyVersion,
       proxyFailover: (Object.prototype.hasOwnProperty.call(normalized, 'backupProxyId')
         ? normalized.backupProxyId : profile.backupProxyId)
         ? { enabled: normalized.proxyFailover?.enabled ?? profile.proxyFailover?.enabled ?? true }
@@ -859,6 +859,9 @@ export function createHandlers(deps: HandlerDeps): Handlers {
       }
       const addTags = normalizeTags(input.addTags);
       const removeTags = normalizeTags(input.removeTags);
+      if (input.startupUrls !== undefined && input.addStartupUrls !== undefined) {
+        throw new ShadowEdgeError('E_PROFILE_INVALID', '替换和追加启动页不能同时提交');
+      }
       if (input.proxyFailover !== undefined &&
         (!input.proxyFailover || typeof input.proxyFailover.enabled !== 'boolean')) {
         throw new ShadowEdgeError('E_PROFILE_INVALID', '故障切换策略无效');
@@ -878,17 +881,30 @@ export function createHandlers(deps: HandlerDeps): Handlers {
       }
       if (input.proxyFailover !== undefined) proxyPatch.proxyFailover = input.proxyFailover;
       if (input.groupId === undefined && addTags.length === 0 && removeTags.length === 0 &&
+        input.startupUrls === undefined && (input.addStartupUrls?.length ?? 0) === 0 &&
         Object.keys(proxyPatch).length === 0) {
-        throw new ShadowEdgeError('E_PROFILE_INVALID', '请至少选择一项分组、标签或线路修改');
+        throw new ShadowEdgeError('E_PROFILE_INVALID', '请至少选择一项分组、标签、启动页或线路修改');
       }
       return settleSequential(input.profileIds, (id) => {
         const profile = requireProfile(id);
         const tags = mergeProfileTags(profile.tags, addTags, removeTags);
+        let startupPatch: ProfileUpdateInput = {};
+        let preserveSiteSelection = false;
+        if (input.startupUrls !== undefined) {
+          startupPatch = { startupUrls: input.startupUrls };
+        } else if (input.addStartupUrls && input.addStartupUrls.length > 0) {
+          const additions = normalizeStartupUrls(input.addStartupUrls);
+          startupPatch = {
+            startupUrls: [...new Set([...profile.startupUrls, ...additions])],
+          };
+          preserveSiteSelection = true;
+        }
         return updateProfile(id, {
           ...(input.groupId === undefined ? {} : { groupId: input.groupId }),
           ...(addTags.length > 0 || removeTags.length > 0 ? { tags } : {}),
+          ...startupPatch,
           ...proxyPatch,
-        }, { followProxyGeo: false });
+        }, { followProxyGeo: false, preserveSiteSelection });
       });
     },
 

@@ -185,6 +185,87 @@ describe('批量环境生命周期', () => {
     });
   });
 
+  it('批量追加、替换和清空启动页，追加保留站点关联且非法 URL 不覆盖原值', async () => {
+    const linked = await handlers['profile:create']({
+      name: 'startup-linked', fingerprintSeed: 'startup-linked',
+      platformTag: 'amazon', platformSiteId: 'amazon-us',
+      startupUrls: ['https://example.com/custom'],
+    });
+    const plain = await handlers['profile:create']({
+      name: 'startup-plain', fingerprintSeed: 'startup-plain',
+      startupUrls: ['https://plain.example/home'],
+    });
+    const linkedBefore = profiles.get(linked.id);
+    expect(linkedBefore?.startupUrls).toEqual([
+      'https://www.amazon.com/', 'https://example.com/custom',
+    ]);
+
+    const appended = await handlers['profile:updateMany']({
+      profileIds: [linked.id, plain.id],
+      addStartupUrls: ['https://example.com/custom', 'https://added.example/docs'],
+    });
+    expect(appended.every((result) => result.ok)).toBe(true);
+    expect(profiles.get(linked.id)?.startupUrls).toEqual([
+      ...linkedBefore!.startupUrls, 'https://added.example/docs',
+    ]);
+    expect(profiles.get(linked.id)).toMatchObject({
+      platformTag: 'amazon',
+      platformSiteId: 'amazon-us',
+      platformPolicyVersion: linkedBefore!.platformPolicyVersion,
+    });
+    expect(profiles.get(plain.id)?.startupUrls).toEqual([
+      'https://plain.example/home', 'https://example.com/custom', 'https://added.example/docs',
+    ]);
+
+    const replaced = await handlers['profile:updateMany']({
+      profileIds: [linked.id, plain.id],
+      startupUrls: ['https://replaced.example/start'],
+    });
+    expect(replaced.every((result) => result.ok)).toBe(true);
+    for (const id of [linked.id, plain.id]) {
+      expect(profiles.get(id)?.startupUrls).toEqual(['https://replaced.example/start']);
+    }
+    expect(profiles.get(linked.id)).toMatchObject({ platformTag: 'amazon' });
+    expect(profiles.get(linked.id)?.platformSiteId).toBeUndefined();
+    expect(profiles.get(linked.id)?.platformPolicyVersion).toBeUndefined();
+
+    const invalid = await handlers['profile:updateMany']({
+      profileIds: [plain.id], startupUrls: ['file:///etc/passwd'],
+    });
+    expect(invalid[0]).toMatchObject({ ok: false, error: { code: 'E_PROFILE_INVALID' } });
+    expect(profiles.get(plain.id)?.startupUrls).toEqual(['https://replaced.example/start']);
+
+    const cleared = await handlers['profile:updateMany']({
+      profileIds: [plain.id], startupUrls: [],
+    });
+    expect(cleared[0]).toMatchObject({ ok: true });
+    expect(profiles.get(plain.id)?.startupUrls).toEqual([]);
+    await expect(handlers['profile:updateMany']({
+      profileIds: [plain.id], startupUrls: [], addStartupUrls: ['https://added.example/docs'],
+    })).rejects.toMatchObject({ code: 'E_PROFILE_INVALID' });
+  });
+
+  it('追加启动页超过 20 个时只失败对应环境，不影响其他环境', async () => {
+    const fullUrls = Array.from({ length: 20 }, (_, index) => `https://full.example/${index}`);
+    const full = await handlers['profile:create']({
+      name: 'startup-full', fingerprintSeed: 'startup-full', startupUrls: fullUrls,
+    });
+    const room = await handlers['profile:create']({
+      name: 'startup-room', fingerprintSeed: 'startup-room',
+      startupUrls: ['https://room.example/home'],
+    });
+
+    const results = await handlers['profile:updateMany']({
+      profileIds: [full.id, room.id], addStartupUrls: ['https://added.example/new'],
+    });
+    expect(results.map((result) => result.ok)).toEqual([false, true]);
+    expect(results[0]).toMatchObject({ ok: false, error: { code: 'E_PROFILE_INVALID' } });
+    expect(profiles.get(full.id)?.startupUrls).toEqual(fullUrls);
+    expect(profiles.get(room.id)?.startupUrls).toEqual([
+      'https://room.example/home', 'https://added.example/new',
+    ]);
+  });
+
   it('批量修改完整代理链路与故障切换，清除空线路且不改写指纹地理', async () => {
     for (const id of [
       'old-primary', 'old-primary-upstream', 'old-backup', 'old-backup-upstream',

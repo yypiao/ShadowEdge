@@ -991,12 +991,15 @@ export function ProfilesPage() {
         const targets = selectedProfiles;
         const failures = batchFailures(results, targets);
         const successCount = results.length - failures.length;
-        const hasRunningSuccess = details.proxyChanged && results.some((result, index) => result.ok &&
+        const nextLaunchChanged = details.proxyChanged || details.startupChanged;
+        const hasRunningSuccess = nextLaunchChanged && results.some((result, index) => result.ok &&
           (targets[index]?.status === 'running' || targets[index]?.status === 'launching'));
-        const note = details.proxyChanged && successCount > 0
+        const changedLabels = [details.proxyChanged ? '线路' : '', details.startupChanged ? '启动页' : '']
+          .filter(Boolean).join('和');
+        const note = nextLaunchChanged && successCount > 0
           ? hasRunningSuccess
-            ? '成功保存的线路配置将在对应环境下次启动后生效；运行中的环境未被自动停止或重启。'
-            : '成功保存的线路配置将在对应环境下次启动后生效。'
+            ? `成功保存的${changedLabels}配置将在对应环境下次启动后生效；运行中的环境未被自动停止或重启。`
+            : `成功保存的${changedLabels}配置将在对应环境下次启动后生效。`
           : undefined;
         setBatchFeedback({ title: '批量编辑', successCount, failures, note, warning: failures.length > 0 });
         setSelectedIds(new Set());

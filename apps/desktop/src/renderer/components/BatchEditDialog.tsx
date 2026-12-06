@@ -15,16 +15,23 @@ interface Props {
   onClose: () => void;
   onSaved: (
     results: Array<Result<BrowserProfile, ErrorPayload>>,
-    details: { proxyChanged: boolean },
+    details: { proxyChanged: boolean; startupChanged: boolean },
   ) => void;
 }
 
 const KEEP = '__keep__';
 const ENABLED = 'enabled';
 const DISABLED = 'disabled';
+const APPEND = 'append';
+const REPLACE = 'replace';
+const CLEAR = 'clear';
 
 function parseTags(value: string): string[] {
   return value.split(/[,，]/).map((tag) => tag.trim()).filter(Boolean);
+}
+
+function parseStartupUrls(value: string): string[] {
+  return value.split(/\r?\n/).map((url) => url.trim()).filter(Boolean);
 }
 
 export function BatchEditDialog({ profiles, groups, onClose, onSaved }: Props) {
@@ -33,6 +40,8 @@ export function BatchEditDialog({ profiles, groups, onClose, onSaved }: Props) {
   const [groupSelection, setGroupSelection] = useState('keep');
   const [addTags, setAddTags] = useState('');
   const [removeTags, setRemoveTags] = useState('');
+  const [startupMode, setStartupMode] = useState(KEEP);
+  const [startupText, setStartupText] = useState('');
   const [primaryProxy, setPrimaryProxy] = useState(KEEP);
   const [primaryUpstream, setPrimaryUpstream] = useState(KEEP);
   const [backupProxy, setBackupProxy] = useState(KEEP);
@@ -42,8 +51,11 @@ export function BatchEditDialog({ profiles, groups, onClose, onSaved }: Props) {
   const dialogRef = useDialogFocus<HTMLFormElement>(onClose, busy);
   const proxyChanged = primaryProxy !== KEEP || primaryUpstream !== KEEP ||
     backupProxy !== KEEP || backupUpstream !== KEEP || failover !== KEEP;
+  const startupUrls = parseStartupUrls(startupText);
+  const startupChanged = startupMode === CLEAR ||
+    ((startupMode === APPEND || startupMode === REPLACE) && startupUrls.length > 0);
   const hasChanges = groupSelection !== 'keep' || Boolean(addTags.trim()) ||
-    Boolean(removeTags.trim()) || proxyChanged;
+    Boolean(removeTags.trim()) || startupChanged || proxyChanged;
   const activeCount = profiles.filter((profile) =>
     profile.status === 'running' || profile.status === 'launching').length;
 
@@ -56,6 +68,9 @@ export function BatchEditDialog({ profiles, groups, onClose, onSaved }: Props) {
         ...(groupSelection === 'keep' ? {} : { groupId: groupSelection === 'clear' ? null : groupSelection }),
         addTags: parseTags(addTags),
         removeTags: parseTags(removeTags),
+        ...(startupMode === APPEND && startupUrls.length > 0 ? { addStartupUrls: startupUrls } : {}),
+        ...(startupMode === REPLACE && startupUrls.length > 0 ? { startupUrls } : {}),
+        ...(startupMode === CLEAR ? { startupUrls: [] } : {}),
         ...(primaryProxy === KEEP ? {} : { proxyId: primaryProxy === DIRECT_PROXY_ID ? null : primaryProxy }),
         ...(primaryUpstream === KEEP ? {} : { proxyUpstreamId: primaryUpstream || null }),
         ...(backupProxy === KEEP ? {} : { backupProxyId: backupProxy || null }),
@@ -63,7 +78,7 @@ export function BatchEditDialog({ profiles, groups, onClose, onSaved }: Props) {
         ...(failover === KEEP ? {} : { proxyFailover: { enabled: failover === ENABLED } }),
       };
       const results = await window.shadowedge.api['profile:updateMany'](input);
-      onSaved(results, { proxyChanged });
+      onSaved(results, { proxyChanged, startupChanged });
       onClose();
     } catch (error) {
       toastError(error);
@@ -97,6 +112,11 @@ export function BatchEditDialog({ profiles, groups, onClose, onSaved }: Props) {
           {profiles.slice(0, 6).map((profile) => <span key={profile.id}>{profile.name}</span>)}
           {profiles.length > 6 && <span>另有 {profiles.length - 6} 个</span>}
         </div>
+        {activeCount > 0 && (
+          <p className="batch-edit-active-warning" role="note">
+            其中 {activeCount} 个环境正在运行或启动中。本次只保存配置，不会自动停止或重启；线路和启动页的变更（如有）在对应环境下次启动后生效。
+          </p>
+        )}
 
         <label className="batch-edit-field">环境分组
           <select aria-label="批量修改分组" value={groupSelection} onChange={(event) => setGroupSelection(event.target.value)}>
@@ -113,14 +133,37 @@ export function BatchEditDialog({ profiles, groups, onClose, onSaved }: Props) {
         </label>
         <p className="batch-edit-hint">标签不区分大小写；同一标签同时添加和移除时，以移除为准。每个环境最多 20 个标签。</p>
 
-        <div className="batch-edit-proxy-section">
+        <div className="batch-edit-section">
+          <h4>启动页面</h4>
+          <label className="batch-edit-field">批量修改启动页
+            <select aria-label="批量修改启动页面" value={startupMode} onChange={(event) => setStartupMode(event.target.value)}>
+              <option value={KEEP}>启动页保持不变</option>
+              <option value={APPEND}>追加启动页（保留已有页面和站点关联）</option>
+              <option value={REPLACE}>替换为以下启动页（解除站点关联）</option>
+              <option value={CLEAR}>清空全部启动页（解除站点关联）</option>
+            </select>
+          </label>
+          {(startupMode === APPEND || startupMode === REPLACE) && (
+            <label className="batch-edit-field">启动页 URL（每行一个）
+              <textarea aria-label="批量启动页面 URL" value={startupText} onChange={(event) => setStartupText(event.target.value)}
+                placeholder="https://example.com/dashboard" spellCheck={false} />
+            </label>
+          )}
+          <p className="batch-edit-hint">
+            {startupMode === APPEND
+              ? '追加时自动去重并保留一键站点关联；单个环境超过 20 个页面时只失败该环境。'
+              : startupMode === REPLACE || startupMode === CLEAR
+                ? '这会解除所选环境当前的一键站点关联；平台标签、指纹和登录态不变，变更在下次启动后生效。'
+                : '每个环境最多 20 个 HTTP(S) 页面；未选择修改方式时保持原启动页。'}
+          </p>
+          {(startupMode === APPEND || startupMode === REPLACE) && startupUrls.length === 0 && (
+            <p className="batch-edit-field-error" role="alert">请至少输入一个 URL；如需移除全部页面，请选择“清空全部启动页”。</p>
+          )}
+        </div>
+
+        <div className="batch-edit-section">
           <h4>代理线路</h4>
           <p className="batch-edit-hint">未选择的线路保持原样；前置代理必须与对应出口不同。主备冲突的环境会单独失败，不影响其他环境。</p>
-          {activeCount > 0 && (
-            <p className="batch-edit-active-warning" role="note">
-              其中 {activeCount} 个环境正在运行或启动中。本次只保存配置，不会自动停止或重启；新线路在对应环境下次启动后生效。
-            </p>
-          )}
           <label className="batch-edit-field">主代理（下次启动生效）
             <ProxySelect
               ariaLabel="批量修改主代理"

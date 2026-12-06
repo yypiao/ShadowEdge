@@ -239,6 +239,9 @@ input[type="checkbox"] { width: 14px; height: 14px; margin: 0; border-radius: 4p
 .error-card h2 { font-size: 18px !important; }
 .error-card pre { font-family: inherit; font-size: 12px; }
 .toast-stack { position: fixed; right: 22px; bottom: 22px; z-index: 100; display: grid; gap: 8px; width: min(390px, calc(100vw - 44px)); }
+/* 弹窗内只展示最新提示并移到顶部，避免多条旧通知遮住底部提交按钮。 */
+body:has(.dialog-backdrop) .toast-stack { top: 16px; bottom: auto; z-index: 120; }
+body:has(.dialog-backdrop) .toast-stack .toast:not(:last-child) { display: none; }
 @keyframes spin { to { transform: rotate(360deg); } }
 @keyframes pulse { 50% { opacity: .35; } }
 @media (max-width: 1260px) { .profile-list { grid-template-columns: repeat(2, minmax(280px, 1fr)); } .group-controls .input { width: 108px; } }
@@ -712,10 +715,12 @@ input[type="checkbox"] { width: 14px; height: 14px; margin: 0; border-radius: 4p
 .batch-edit-profiles { display: flex; flex-wrap: wrap; gap: 6px; padding: 10px; border-radius: 8px; background: #f7f8fb; }
 .batch-edit-profiles span { max-width: 160px; overflow: hidden; padding: 4px 8px; border: 1px solid #e2e6ef; border-radius: 5px; color: #596276; background: #fff; font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
 .batch-edit-field { display: block; margin-top: 16px; color: #40485a; font-size: 12px; }
-.batch-edit-field input, .batch-edit-field select { box-sizing: border-box; width: 100%; margin-top: 6px; }
+.batch-edit-field input, .batch-edit-field select, .batch-edit-field textarea { box-sizing: border-box; width: 100%; margin-top: 6px; }
+.batch-edit-field textarea { min-height: 82px; resize: vertical; }
+.batch-edit-field-error { margin: 8px 0 0; color: #c04d5b; font-size: 11px; }
 .batch-edit-hint { margin: 10px 0 0; color: #7b8496 !important; font-size: 11px; }
-.batch-edit-proxy-section { margin-top: 20px; padding-top: 4px; border-top: 1px solid #e7eaf0; }
-.batch-edit-proxy-section h4 { margin: 16px 0 0; color: #303849; font-size: 13px; }
+.batch-edit-section { margin-top: 20px; padding-top: 4px; border-top: 1px solid #e7eaf0; }
+.batch-edit-section h4 { margin: 16px 0 0; color: #303849; font-size: 13px; }
 .batch-edit-active-warning { margin: 12px 0 0; padding: 9px 10px; border: 1px solid #f0d9a8; border-radius: 7px; color: #7a4b00; background: #fff8e8; font-size: 11px; line-height: 1.6; }
 .batch-edit-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 20px; }
 @media (max-width: 1080px) { .selection-bar { flex-wrap: wrap; } .selection-actions { width: 100%; margin-left: 0; } }

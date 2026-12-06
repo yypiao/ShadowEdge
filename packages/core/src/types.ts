@@ -566,6 +566,10 @@ export interface ProfileBatchUpdateInput {
   groupId?: Uuid | null;
   addTags?: string[];
   removeTags?: string[];
+  /** 替换全部启动页；空数组明确清空，并解除原有的一键站点关联。 */
+  startupUrls?: string[];
+  /** 追加启动页并去重，保留原有一键站点关联；不能与 startupUrls 同时传入。 */
+  addStartupUrls?: string[];
   proxyId?: Uuid | null;
   proxyUpstreamId?: Uuid | null;
   backupProxyId?: Uuid | null;
