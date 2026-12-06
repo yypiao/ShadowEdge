@@ -77,7 +77,7 @@ export function EditProfileDialog({ profile, onClose, onSaved, focusFingerprint 
         patch: {
           name: name.trim(),
           appearance,
-          platformTag: platformTag.trim() || undefined,
+          platformTag: platformTag.trim() || null,
           proxyId: proxyId || DIRECT_PROXY_ID,
           proxyUpstreamId: proxyUpstreamId || undefined,
           backupProxyId: backupProxyId || undefined,

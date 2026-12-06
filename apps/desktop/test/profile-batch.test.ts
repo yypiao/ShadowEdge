@@ -2,7 +2,11 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { createConsoleLogger } from '@shadowedge/core';
+import {
+  CURRENT_PLATFORM_POLICY_CATALOG_VERSION,
+  createConsoleLogger,
+  LEGACY_PLATFORM_POLICY_CATALOG_VERSION,
+} from '@shadowedge/core';
 import { EnvelopeCrypto } from '@shadowedge/crypto';
 import { BrowserKernel, type KernelDriver } from '@shadowedge/kernel';
 import { createHandlers, type Handlers } from '../src/main/handlers.js';
@@ -379,5 +383,90 @@ describe('批量环境生命周期', () => {
     expect(await kernel.listRunning()).toContain(profile.id);
     expect(profiles.get(profile.id)).toMatchObject({ status: 'running', proxyId: 'running-target' });
     expect(closed).toEqual([]);
+  });
+
+  it('批量绑定、解绑、设置和清除平台站点，不改启动页、指纹或登录态语义', async () => {
+    const linked = await handlers['profile:create']({
+      name: 'platform-linked', fingerprintSeed: 'platform-linked',
+      platformTag: 'amazon', platformSiteId: 'amazon-us',
+      startupUrls: ['https://example.com/keep'],
+    });
+    const plain = await handlers['profile:create']({
+      name: 'platform-plain', fingerprintSeed: 'platform-plain',
+      startupUrls: ['https://plain.example/home'],
+    });
+    const linkedBefore = profiles.get(linked.id);
+    if (!linkedBefore) throw new Error('测试环境应存在');
+    profiles.save({ ...linkedBefore, platformPolicyVersion: LEGACY_PLATFORM_POLICY_CATALOG_VERSION });
+    const fingerprints = [linked.id, plain.id].map((id) => profiles.get(id)?.fingerprint);
+
+    const bound = await handlers['profile:updateMany']({
+      profileIds: [linked.id, plain.id],
+      platform: { action: 'setSite', siteId: 'amazon-de' },
+    });
+    expect(bound.every((result) => result.ok)).toBe(true);
+    for (const id of [linked.id, plain.id]) {
+      expect(profiles.get(id)).toMatchObject({
+        platformTag: 'amazon',
+        platformSiteId: 'amazon-de',
+        platformPolicyVersion: CURRENT_PLATFORM_POLICY_CATALOG_VERSION,
+      });
+    }
+    expect(profiles.get(linked.id)?.startupUrls).toEqual(linkedBefore.startupUrls);
+    expect(profiles.get(plain.id)?.startupUrls).toEqual(['https://plain.example/home']);
+    expect([linked.id, plain.id].map((id) => profiles.get(id)?.fingerprint)).toEqual(fingerprints);
+
+    const replaced = await handlers['profile:updateMany']({
+      profileIds: [linked.id],
+      platform: { action: 'setSite', siteId: 'amazon-ca' },
+      startupUrls: ['https://replaced.example/start'],
+    });
+    expect(replaced[0]).toMatchObject({ ok: true });
+    expect(profiles.get(linked.id)).toMatchObject({
+      platformSiteId: 'amazon-ca',
+      platformPolicyVersion: CURRENT_PLATFORM_POLICY_CATALOG_VERSION,
+      startupUrls: ['https://replaced.example/start'],
+    });
+
+    const detached = await handlers['profile:updateMany']({
+      profileIds: [linked.id, plain.id], platform: { action: 'detachSite' },
+    });
+    expect(detached.every((result) => result.ok)).toBe(true);
+    for (const id of [linked.id, plain.id]) {
+      expect(profiles.get(id)?.platformTag).toBe('amazon');
+      expect(profiles.get(id)?.platformSiteId).toBeUndefined();
+      expect(profiles.get(id)?.platformPolicyVersion).toBeUndefined();
+    }
+
+    const tagged = await handlers['profile:updateMany']({
+      profileIds: [linked.id], platform: { action: 'setTag', platformTag: 'facebook' },
+    });
+    expect(tagged[0]).toMatchObject({ ok: true });
+    expect(profiles.get(linked.id)?.platformTag).toBe('facebook');
+    expect(profiles.get(linked.id)?.platformSiteId).toBeUndefined();
+
+    const singleCleared = await handlers['profile:update']({
+      id: linked.id, patch: { platformTag: null },
+    });
+    expect(singleCleared.platformTag).toBeUndefined();
+    expect(singleCleared.platformSiteId).toBeUndefined();
+
+    const cleared = await handlers['profile:updateMany']({
+      profileIds: [linked.id, plain.id], platform: { action: 'clear' },
+    });
+    expect(cleared.every((result) => result.ok)).toBe(true);
+    for (const id of [linked.id, plain.id]) {
+      expect(profiles.get(id)?.platformTag).toBeUndefined();
+      expect(profiles.get(id)?.platformSiteId).toBeUndefined();
+      expect(profiles.get(id)?.platformPolicyVersion).toBeUndefined();
+    }
+
+    await expect(handlers['profile:updateMany']({
+      profileIds: [plain.id], platform: { action: 'setSite', siteId: 'missing-site' },
+    })).rejects.toMatchObject({ code: 'E_PROFILE_INVALID' });
+    await expect(handlers['profile:updateMany']({
+      profileIds: [plain.id], platform: { action: 'setTag', platformTag: '   ' },
+    })).rejects.toMatchObject({ code: 'E_PROFILE_INVALID' });
+    expect(profiles.get(plain.id)?.platformTag).toBeUndefined();
   });
 });

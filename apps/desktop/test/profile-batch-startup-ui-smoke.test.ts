@@ -110,6 +110,7 @@ describe.skipIf(!UI_SMOKE)('Electron 批量启动页 UI', () => {
       expect(await feedback.locator('li').count()).toBe(2);
       expect(await feedback.getByText('启动页面仅允许不含凭据的 HTTP(S) URL', { exact: true }).count()).toBe(2);
       await feedback.scrollIntoViewIfNeeded();
+      await page.locator('.toast-stack').waitFor({ state: 'hidden', timeout: 8000 });
       await capture('03-invalid-url-feedback');
       await closeFeedback();
 

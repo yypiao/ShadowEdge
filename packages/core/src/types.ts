@@ -546,7 +546,8 @@ export type ProfileBatchPlatformUpdate =
 export interface ProfileUpdateInput {
   name?: string;
   appearance?: ProfileAppearance;
-  platformTag?: string;
+  /** null 或空字符串明确清除平台标签；undefined 表示不修改。 */
+  platformTag?: string | null;
   /** null 表示明确移出分组；undefined 表示不修改。 */
   groupId?: Uuid | null;
   tags?: string[];
