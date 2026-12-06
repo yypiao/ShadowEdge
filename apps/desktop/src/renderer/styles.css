@@ -709,7 +709,7 @@ body:has(.dialog-backdrop) .toast-stack .toast:not(:last-child) { display: none;
 .batch-feedback li strong { flex: 0 0 150px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .batch-feedback li span { color: #795d2a; }
 .batch-dialog-backdrop, .profile-view-backdrop, .profile-column-backdrop { position: fixed; inset: 0; z-index: 100; display: flex; align-items: center; justify-content: center; background: rgba(0,0,0,.4); }
-.batch-edit-dialog { width: 520px; max-height: 85vh; overflow: auto; padding: 24px; border-radius: 12px; background: #fff; }
+.batch-edit-dialog { width: 520px; max-height: 85vh; overflow: auto; padding: 24px; border-radius: 12px; background: #fff; scroll-padding-block: 24px 88px; }
 .batch-edit-dialog h3 { margin-top: 0; }
 .batch-edit-intro { margin: 0 0 14px; font-size: 12px; }
 .batch-edit-profiles { display: flex; flex-wrap: wrap; gap: 6px; padding: 10px; border-radius: 8px; background: #f7f8fb; }

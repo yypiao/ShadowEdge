@@ -23,6 +23,7 @@ import type {
   ProxyCredentialInput,
   ProxyHealth,
   ProxyResourceRoute,
+  ProfileBatchPlatformUpdate,
   ProfileUpdateInput,
   RpaRun,
   RpaWorkflow,
@@ -77,7 +78,8 @@ import { runLaunchGate } from './services/launch-gate.js';
 import type { GroupRepository } from './services/group-repository.js';
 import { deleteProfileWithDirectory, managedProfilePath, removeProfileDirectory } from './services/profile-directory.js';
 import {
-  mergeProfileTags, normalizeCreateInput, normalizeStartupUrls, normalizeTags, normalizeUpdateInput,
+  mergeProfileTags, normalizeCreateInput, normalizePlatformTag, normalizeStartupUrls, normalizeTags,
+  normalizeUpdateInput,
 } from './services/profile-input.js';
 import { checkPlatformRegion, findPlatformSite, listPlatformPolicyCatalog } from './services/platform-policies.js';
 import { captureStorageState, openStartupPages, resolveStartupUrls, restoreOrCheckpointState, restoreSessionStorage, storageStateFailure, trackOpenTabs, trackSessionCookies } from './services/profile-state.js';
@@ -290,6 +292,35 @@ export function createDesktopKernel(
     },
     resolveProxy: async (_profileId, proxyId, upstreamId) => resolveDesktopProxy(deps, proxyId, upstreamId),
   });
+}
+
+function normalizeBatchPlatformUpdate(value: unknown): ProfileBatchPlatformUpdate | undefined {
+  if (value === undefined) return undefined;
+  if (!value || typeof value !== 'object' || !('action' in value)) {
+    throw new ShadowEdgeError('E_PROFILE_INVALID', '平台批量修改参数无效');
+  }
+  switch (value.action) {
+    case 'clear':
+    case 'detachSite':
+      return { action: value.action };
+    case 'setTag': {
+      if (!('platformTag' in value) || typeof value.platformTag !== 'string') {
+        throw new ShadowEdgeError('E_PROFILE_INVALID', '平台标识无效');
+      }
+      const platformTag = normalizePlatformTag(value.platformTag);
+      if (!platformTag) {
+        throw new ShadowEdgeError('E_PROFILE_INVALID', '自定义平台标识不能为空');
+      }
+      return { action: 'setTag', platformTag };
+    }
+    case 'setSite':
+      if (!('siteId' in value) || typeof value.siteId !== 'string' || !value.siteId) {
+        throw new ShadowEdgeError('E_PROFILE_INVALID', '平台站点无效');
+      }
+      return { action: 'setSite', siteId: value.siteId };
+    default:
+      throw new ShadowEdgeError('E_PROFILE_INVALID', '未知的平台批量修改方式');
+  }
 }
 
 export function createHandlers(deps: HandlerDeps): Handlers {
@@ -612,7 +643,11 @@ export function createHandlers(deps: HandlerDeps): Handlers {
   const updateProfile = async (
     id: Uuid,
     patch: ProfileUpdateInput,
-    options: { followProxyGeo?: boolean; preserveSiteSelection?: boolean } = {},
+    options: {
+      followProxyGeo?: boolean;
+      preserveSiteSelection?: boolean;
+      platformChange?: ProfileBatchPlatformUpdate;
+    } = {},
   ): Promise<BrowserProfile> => {
     const profile = requireProfile(id);
     const normalized = normalizeUpdateInput(patch);
@@ -645,16 +680,38 @@ export function createHandlers(deps: HandlerDeps): Handlers {
         );
       }
     }
+    const platformChange = options.platformChange;
+    const selectedSite = platformChange?.action === 'setSite'
+      ? findPlatformSite(platformChange.siteId)
+      : undefined;
+    let nextPlatformTag: string | undefined;
+    if (platformChange?.action === 'clear') nextPlatformTag = undefined;
+    else if (platformChange?.action === 'detachSite') nextPlatformTag = profile.platformTag;
+    else if (platformChange?.action === 'setTag') {
+      nextPlatformTag = normalizePlatformTag(platformChange.platformTag);
+      if (!nextPlatformTag) {
+        throw new ShadowEdgeError('E_PROFILE_INVALID', '自定义平台标识不能为空');
+      }
+    } else if (selectedSite) nextPlatformTag = selectedSite.platformTag;
+
     // 普通编辑会脱离一键站点策略；仅追加自定义启动页时保留仍完整的站点首页。
-    const detachesSite = (normalized.platformTag !== undefined || normalized.startupUrls !== undefined) &&
-      !(options.preserveSiteSelection === true && normalized.platformTag === undefined);
+    // 批量平台操作是用户显式重选，优先于启动页替换产生的默认解绑。
+    const hasPlatformTagChange = Object.prototype.hasOwnProperty.call(normalized, 'platformTag');
+    const detachesSite = platformChange === undefined &&
+      (hasPlatformTagChange || normalized.startupUrls !== undefined) &&
+      !(options.preserveSiteSelection === true && !hasPlatformTagChange);
     const updated: BrowserProfile = {
       ...profile,
       ...profilePatch,
+      platformTag: platformChange
+        ? nextPlatformTag
+        : hasPlatformTagChange ? normalized.platformTag ?? undefined : profile.platformTag,
       groupId: normalized.groupId === null ? undefined : normalized.groupId ?? profile.groupId,
       fingerprint,
-      platformSiteId: detachesSite ? undefined : profile.platformSiteId,
-      platformPolicyVersion: detachesSite ? undefined : profile.platformPolicyVersion,
+      platformSiteId: platformChange ? selectedSite?.id : detachesSite ? undefined : profile.platformSiteId,
+      platformPolicyVersion: platformChange
+        ? selectedSite ? CURRENT_PLATFORM_POLICY_CATALOG_VERSION : undefined
+        : detachesSite ? undefined : profile.platformPolicyVersion,
       proxyFailover: (Object.prototype.hasOwnProperty.call(normalized, 'backupProxyId')
         ? normalized.backupProxyId : profile.backupProxyId)
         ? { enabled: normalized.proxyFailover?.enabled ?? profile.proxyFailover?.enabled ?? true }
@@ -674,7 +731,13 @@ export function createHandlers(deps: HandlerDeps): Handlers {
       kernel.supportsAutomationContext(id)) {
       await applyMacDockProfileAppearance(kernel.getAutomationContext(id), updated);
     }
-    deps.audit.record('profile:update', 'profile', id, { fields: Object.keys(normalized) });
+    deps.audit.record('profile:update', 'profile', id, {
+      fields: Object.keys(normalized),
+      ...(platformChange ? {
+        platformAction: platformChange.action,
+        ...(selectedSite ? { siteId: selectedSite.id } : {}),
+      } : {}),
+    });
     return updated;
   };
 
@@ -859,6 +922,8 @@ export function createHandlers(deps: HandlerDeps): Handlers {
       }
       const addTags = normalizeTags(input.addTags);
       const removeTags = normalizeTags(input.removeTags);
+      const platformChange = normalizeBatchPlatformUpdate(input.platform);
+      if (platformChange?.action === 'setSite') findPlatformSite(platformChange.siteId);
       if (input.startupUrls !== undefined && input.addStartupUrls !== undefined) {
         throw new ShadowEdgeError('E_PROFILE_INVALID', '替换和追加启动页不能同时提交');
       }
@@ -881,9 +946,10 @@ export function createHandlers(deps: HandlerDeps): Handlers {
       }
       if (input.proxyFailover !== undefined) proxyPatch.proxyFailover = input.proxyFailover;
       if (input.groupId === undefined && addTags.length === 0 && removeTags.length === 0 &&
+        platformChange === undefined &&
         input.startupUrls === undefined && (input.addStartupUrls?.length ?? 0) === 0 &&
         Object.keys(proxyPatch).length === 0) {
-        throw new ShadowEdgeError('E_PROFILE_INVALID', '请至少选择一项分组、标签、启动页或线路修改');
+        throw new ShadowEdgeError('E_PROFILE_INVALID', '请至少选择一项分组、标签、平台站点、启动页或线路修改');
       }
       return settleSequential(input.profileIds, (id) => {
         const profile = requireProfile(id);
@@ -904,7 +970,7 @@ export function createHandlers(deps: HandlerDeps): Handlers {
           ...(addTags.length > 0 || removeTags.length > 0 ? { tags } : {}),
           ...startupPatch,
           ...proxyPatch,
-        }, { followProxyGeo: false, preserveSiteSelection });
+        }, { followProxyGeo: false, preserveSiteSelection, platformChange });
       });
     },
 

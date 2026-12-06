@@ -74,7 +74,9 @@ export function normalizeUpdateInput(patch: ProfileUpdateInput): ProfileUpdateIn
     ...(patch.name === undefined ? {} : { name: normalizeProfileName(patch.name) }),
     ...(Object.prototype.hasOwnProperty.call(patch, 'appearance')
       ? { appearance: patch.appearance === undefined ? undefined : normalizeProfileAppearance(patch.appearance) } : {}),
-    ...(patch.platformTag === undefined ? {} : { platformTag: normalizePlatformTag(patch.platformTag) }),
+    ...(patch.platformTag === undefined ? {} : {
+      platformTag: normalizePlatformTag(patch.platformTag ?? undefined),
+    }),
     ...(patch.groupId === undefined ? {} : { groupId: patch.groupId }),
     ...(patch.tags === undefined ? {} : { tags: normalizeTags(patch.tags) }),
     ...(patch.favorite === undefined ? {} : { favorite: patch.favorite }),

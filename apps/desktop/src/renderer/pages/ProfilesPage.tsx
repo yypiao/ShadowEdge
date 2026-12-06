@@ -987,19 +987,25 @@ export function ProfilesPage() {
         />
       )}
       {editing && <EditProfileDialog profile={editing.profile} focusFingerprint={editing.focusFingerprint} onClose={() => setEditing(null)} onSaved={() => void refresh()} />}
-      {batchEditing && <BatchEditDialog profiles={selectedProfiles} groups={groups} onClose={() => setBatchEditing(false)} onSaved={(results, details) => {
+      {batchEditing && <BatchEditDialog profiles={selectedProfiles} groups={groups} policies={policies} onClose={() => setBatchEditing(false)} onSaved={(results, details) => {
         const targets = selectedProfiles;
         const failures = batchFailures(results, targets);
         const successCount = results.length - failures.length;
-        const nextLaunchChanged = details.proxyChanged || details.startupChanged;
+        const nextLaunchChanged = details.proxyChanged || details.startupChanged || details.platformChanged;
         const hasRunningSuccess = nextLaunchChanged && results.some((result, index) => result.ok &&
           (targets[index]?.status === 'running' || targets[index]?.status === 'launching'));
-        const changedLabels = [details.proxyChanged ? '线路' : '', details.startupChanged ? '启动页' : '']
-          .filter(Boolean).join('和');
+        const changedLabels = [
+          details.proxyChanged ? '线路' : '',
+          details.startupChanged ? '启动页' : '',
+          details.platformChanged ? '平台/站点策略' : '',
+        ].filter(Boolean);
+        const changedLabelText = changedLabels.length > 1
+          ? `${changedLabels.slice(0, -1).join('、')}和${changedLabels.at(-1)}`
+          : changedLabels[0] ?? '';
         const note = nextLaunchChanged && successCount > 0
           ? hasRunningSuccess
-            ? `成功保存的${changedLabels}配置将在对应环境下次启动后生效；运行中的环境未被自动停止或重启。`
-            : `成功保存的${changedLabels}配置将在对应环境下次启动后生效。`
+            ? `成功保存的${changedLabelText}配置将在对应环境下次启动后生效；运行中的环境未被自动停止或重启。`
+            : `成功保存的${changedLabelText}配置将在对应环境下次启动后生效。`
           : undefined;
         setBatchFeedback({ title: '批量编辑', successCount, failures, note, warning: failures.length > 0 });
         setSelectedIds(new Set());
