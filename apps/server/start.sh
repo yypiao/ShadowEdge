@@ -2,7 +2,9 @@
 
 set -euo pipefail
 
-ROOT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+# 脚本位于 apps/server，仓库根目录仍用于读取根目录 .env、.env.example 和 data/。
+ROOT_DIR="$(cd -- "$SCRIPT_DIR/../.." && pwd)"
 cd "$ROOT_DIR"
 
 ENV_FILE="$ROOT_DIR/.env"
@@ -25,16 +27,16 @@ fail() {
 usage() {
   cat <<'EOF'
 用法：
-  ./.start.sh install   安装 Go 并生成 .env
-  ./.start.sh           构建、部署并启动 Go 服务器
-  ./.start.sh stop      停止服务器
-  ./.start.sh status    查看服务器状态
-  ./.start.sh logs      持续查看服务器日志
+  ./apps/server/start.sh install   安装 Go 并生成 .env
+  ./apps/server/start.sh           构建、部署并启动 Go 服务器
+  ./apps/server/start.sh stop      停止服务器
+  ./apps/server/start.sh status    查看服务器状态
+  ./apps/server/start.sh logs      持续查看服务器日志
 
 首次使用：
-  1. ./.start.sh install
+  1. ./apps/server/start.sh install
   2. 编辑 .env，填写 DATABASE_URL；需要邮件功能时填写 SMTP_URL
-  3. ./.start.sh
+  3. ./apps/server/start.sh
 EOF
 }
 
@@ -131,8 +133,8 @@ prepare_env() {
 }
 
 require_installation() {
-  go_is_supported || fail "需要 Go 1.25+，请先运行 ./.start.sh install"
-  [[ -f "$ENV_FILE" ]] || fail "缺少 .env，请先运行 ./.start.sh install"
+  go_is_supported || fail "需要 Go 1.25+，请先运行 ./apps/server/start.sh install"
+  [[ -f "$ENV_FILE" ]] || fail "缺少 .env，请先运行 ./apps/server/start.sh install"
 }
 
 env_value() {
@@ -153,7 +155,7 @@ validate_env() {
   [[ "$database_url" == mysql://* ]] || fail "DATABASE_URL 必须是 mysql:// 连接地址"
   [[ "$database_url" != mysql://shadowedge:change-me@* ]] \
     || fail "请先编辑 .env，把 DATABASE_URL 改为真实 MySQL 连接地址"
-  (( ${#jwt_secret} >= 32 )) || fail "JWT_SECRET 至少需要 32 位，请运行 ./.start.sh install"
+  (( ${#jwt_secret} >= 32 )) || fail "JWT_SECRET 至少需要 32 位，请运行 ./apps/server/start.sh install"
 }
 
 build_server() {
@@ -348,7 +350,7 @@ install() {
 [ShadowEdge] 安装完成。
 [ShadowEdge] 下一步：编辑 ${ENV_FILE}，填写真实的 DATABASE_URL。
 [ShadowEdge] 如需邮箱验证或找回密码，同时填写 SMTP_URL 和 MAIL_FROM。
-[ShadowEdge] 然后运行 ./.start.sh 部署并启动。
+[ShadowEdge] 然后运行 ./apps/server/start.sh 部署并启动。
 EOF
 }
 
@@ -364,7 +366,7 @@ case "${1:-deploy}" in
   stop) stop_server ;;
   status) show_status ;;
   logs)
-    [[ -f "$LOG_FILE" ]] || fail "暂无日志，请先运行 ./.start.sh"
+    [[ -f "$LOG_FILE" ]] || fail "暂无日志，请先运行 ./apps/server/start.sh"
     tail -n 80 -f "$LOG_FILE"
     ;;
   help|-h|--help) usage ;;

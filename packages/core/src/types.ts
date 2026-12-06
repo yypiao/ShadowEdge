@@ -535,6 +535,13 @@ export interface ProfileGroupInput {
   color?: string;
 }
 
+/** 批量显式调整平台归属；未提交该字段表示保持原平台与站点策略。 */
+export type ProfileBatchPlatformUpdate =
+  | { action: 'clear' }
+  | { action: 'detachSite' }
+  | { action: 'setTag'; platformTag: string }
+  | { action: 'setSite'; siteId: string };
+
 /** 渲染层只能修改白名单业务字段与地理纠偏项，核心画像、状态和本地路径由主进程独占。 */
 export interface ProfileUpdateInput {
   name?: string;
@@ -566,6 +573,8 @@ export interface ProfileBatchUpdateInput {
   groupId?: Uuid | null;
   addTags?: string[];
   removeTags?: string[];
+  /** 显式设置平台标签、解除站点关联或绑定当前目录中的站点。 */
+  platform?: ProfileBatchPlatformUpdate;
   /** 替换全部启动页；空数组明确清空，并解除原有的一键站点关联。 */
   startupUrls?: string[];
   /** 追加启动页并去重，保留原有一键站点关联；不能与 startupUrls 同时传入。 */

@@ -61,11 +61,11 @@ pnpm test:all
 ## 部署
 
 ```bash
-./.start.sh install
-./.start.sh deploy
-./.start.sh status
-./.start.sh logs
-./.start.sh stop
+./apps/server/start.sh install
+./apps/server/start.sh deploy
+./apps/server/start.sh status
+./apps/server/start.sh logs
+./apps/server/start.sh stop
 ```
 
 部署脚本构建并直接运行 `apps/server/dist/shadowedge-server`，不再通过 `node dist/index.js` 启动。公网仍应通过 HTTPS 反向代理暴露服务。

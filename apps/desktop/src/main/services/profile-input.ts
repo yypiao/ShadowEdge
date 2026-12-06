@@ -138,11 +138,12 @@ function normalizeNotes(notes: string | undefined): string | undefined {
   return notes;
 }
 
-function normalizePlatformTag(tag: string | undefined): string | undefined {
-  if (tag !== undefined && tag.length > 64) {
+export function normalizePlatformTag(tag: string | undefined): string | undefined {
+  const normalized = tag?.trim();
+  if (normalized && normalized.length > 64) {
     throw new ShadowEdgeError('E_PROFILE_INVALID', '平台标识不能超过 64 个字符');
   }
-  return tag;
+  return normalized || undefined;
 }
 
 function normalizeFingerprintOverrides(

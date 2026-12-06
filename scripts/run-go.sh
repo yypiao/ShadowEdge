@@ -8,7 +8,7 @@ elif [[ -x /usr/local/go/bin/go ]]; then
 elif [[ -x /opt/homebrew/bin/go ]]; then
   GO_BIN="/opt/homebrew/bin/go"
 else
-  printf '[ShadowEdge] 错误：需要 Go 1.25+，请先运行 ./.start.sh install\n' >&2
+  printf '[ShadowEdge] 错误：需要 Go 1.25+，请先运行 ./apps/server/start.sh install\n' >&2
   exit 1
 fi
 

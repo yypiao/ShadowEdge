@@ -103,28 +103,28 @@ HTTPS 中继只能看到 CONNECT 的协议、主机名和端口，看不到 URL 
 
 ## 账号与个人配置云同步
 
-### 服务器安装与部署
+### 可选：自建服务器安装与部署
 
-Ubuntu/Debian 服务器可使用根目录的一键脚本；macOS 也可用于本地部署。首次安装：
+**普通客户端机器不需要执行本节，也不需要启动 Go 服务。** 桌面端默认连接共用的账号服务；只有需要自行部署共用服务器时，才在服务器上执行以下步骤。Ubuntu/Debian 与 macOS 均可使用 `apps/server/start.sh`。首次安装：
 
 ```bash
-chmod +x .start.sh
-./.start.sh install
+chmod +x apps/server/start.sh
+./apps/server/start.sh install
 ```
 
 安装完成后编辑 `.env`，填写真实的 MySQL `DATABASE_URL`。需要邮箱验证或找回密码时，再配置 `SMTP_URL` 和 `MAIL_FROM`。MySQL 8 数据库需要提前准备好，首次启动会自动建表和迁移。
 
 ```bash
-./.start.sh          # 构建、部署并启动，默认端口 8787
-./.start.sh status   # 查看运行状态
-./.start.sh logs     # 查看实时日志
-./.start.sh stop     # 停止服务
+./apps/server/start.sh          # 构建、部署并启动，默认端口 8787
+./apps/server/start.sh status   # 查看运行状态
+./apps/server/start.sh logs     # 查看实时日志
+./apps/server/start.sh stop     # 停止服务
 ```
 
-macOS 使用 `launchd` 在用户登录后自动启动，并在服务异常退出时自动恢复；其他环境通过 `nohup` 保持运行，重启后需要重新执行 `./.start.sh`。PID 和日志保存在已忽略的 `data/server/`。公网部署应在服务前增加 HTTPS 反向代理，不要直接暴露明文 HTTP。
+macOS 使用 `launchd` 在用户登录后自动启动，并在服务异常退出时自动恢复；其他环境通过 `nohup` 保持运行，重启后需要重新执行 `./apps/server/start.sh`。PID 和日志保存在已忽略的 `data/server/`。公网部署应在服务前增加 HTTPS 反向代理，不要直接暴露明文 HTTP。
 
 1. 在仓库根目录 `.env` 配置 MySQL `DATABASE_URL` 和至少 32 位随机 `JWT_SECRET`；需要邮件验证/找回密码时再配置 `SMTP_URL`。生产环境建议另配 64 位十六进制 `SYNC_MASTER_KEY`，未配置时由 JWT 密钥独立派生。
-2. 执行 `pnpm dev:server`，首次启动会自动执行 MySQL migration。
+2. 在服务器执行 `./apps/server/start.sh`（开发模式也可用 `pnpm dev:server`），首次启动会自动执行 MySQL migration。
 3. 桌面端默认连接官方账号服务，在“设置 → 账号与云同步”直接注册或登录，无需填写主机地址。自建服务由部署方在首次启动桌面端前通过 `SHADOWEDGE_SERVER_URL` 指定，例如 `http://192.168.50.83:8787`，不要在新电脑上使用服务端自己的 `127.0.0.1`。HTTP 仅用于可信局域网；普通设置页不展示服务主机地址，已保存自定义主机的设备继续沿用原配置。
 4. 登录后自动进入账号主工作空间并同步，不需要绑定本地工作区或输入恢复密钥；之后每 30 秒静默增量同步，也可点击“立即同步”。
 5. 本地与云端同时修改同一资源时才保留冲突。旧版端到端加密工作区仍可在“旧版加密工作区与灾难恢复”中使用恢复密钥，普通账号主流程不展示该步骤。
@@ -136,8 +136,8 @@ macOS 使用 `launchd` 在用户登录后自动启动，并在服务异常退出
 ```bash
 pnpm install
 pnpm build          # 构建所有 packages
-pnpm dev:desktop    # 启动桌面客户端
-pnpm dev:server     # 启动后端服务
+pnpm dev:desktop    # 开发模式启动桌面客户端
+# pnpm dev:server   # 仅开发/自建 Go 服务端时需要，普通客户端无需执行
 pnpm typecheck      # 全量类型检查
 pnpm update-ua-catalog  # 更新 Chrome stable UA/UA-CH 素材快照
 pnpm probe -- --seed demo --proxy os1 --label manual  # 手动跑全量探针
@@ -186,7 +186,7 @@ ShadowEdge 的 Chromium 业务启动当前经由 Patchright / ChromiumCdp，`pat
 ./start.sh --foreground    # 前台运行，便于直接查看输出
 ```
 
-运行日志保存在 `data/logs/electron.log`，后台进程 PID 保存在 `data/desktop/electron.pid`。这里的 `./start.sh` 是桌面端脚本；`./.start.sh` 仍是 Go 服务端脚本，两者互不影响。
+运行日志保存在 `data/logs/electron.log`，后台进程 PID 保存在 `data/desktop/electron.pid`。根目录 `./start.sh` 只启动桌面客户端，不会启动 Go 服务；Go 服务端脚本位于 `./apps/server/start.sh`，仅供自建共用服务器时使用。
 
 ## 文档
 
