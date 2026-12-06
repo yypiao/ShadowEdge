@@ -1172,6 +1172,9 @@ input[type="checkbox"] { width: 14px; height: 14px; margin: 0; border-radius: 4p
 .profile-view-presets .favorite-preset svg { color: #9ba3b2; }
 .profile-view-presets .favorite-preset.active svg { color: #c58b22; fill: #f3c653; }
 .profile-view-presets .favorite-preset span { color: #98a0af; font-size: 9px; }
+.profile-view-presets .recent-preset svg { color: #8a94a6; }
+.profile-view-presets .recent-preset.active svg { color: #5866c6; }
+.profile-view-presets .recent-preset span { color: #98a0af; font-size: 9px; }
 .profile-view-divider { flex: 0 0 1px; width: 1px; height: 18px; background: #e2e5ec; }
 .saved-view-chips { display: flex; flex: 1 1 220px; flex-wrap: wrap; align-items: center; gap: 5px; min-width: 0; }
 .saved-view-empty { color: #a0a7b5; font-size: 9px; white-space: nowrap; }

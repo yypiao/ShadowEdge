@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react';
 
 export type IconName =
-  | 'activity' | 'alert' | 'check' | 'chevron' | 'cpu' | 'download'
+  | 'activity' | 'alert' | 'check' | 'chevron' | 'clock' | 'cpu' | 'download'
   | 'folder' | 'globe' | 'grip' | 'key' | 'layers' | 'more' | 'pencil' | 'play'
   | 'plus' | 'search' | 'settings' | 'shield' | 'square' | 'table' | 'trash'
   | 'upload' | 'workflow' | 'scroll' | 'users' | 'star';
@@ -11,6 +11,7 @@ const paths: Record<IconName, ReactNode> = {
   alert: <><circle cx="12" cy="12" r="9" /><path d="M12 8v5m0 3h.01" /></>,
   check: <><circle cx="12" cy="12" r="9" /><path d="m8 12 2.5 2.5L16 9" /></>,
   chevron: <path d="m9 6 6 6-6 6" />,
+  clock: <><circle cx="12" cy="12" r="9" /><path d="M12 7v5l3 2" /></>,
   cpu: <><rect x="6" y="6" width="12" height="12" rx="2" /><path d="M9 1v3m6-3v3M9 20v3m6-3v3M20 9h3m-3 6h3M1 9h3m-3 6h3" /><rect x="10" y="10" width="4" height="4" /></>,
   download: <><path d="M12 3v12m-4-4 4 4 4-4" /><path d="M5 15v5h14v-5" /></>,
   folder: <path d="M3 7a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z" />,

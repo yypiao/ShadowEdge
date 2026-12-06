@@ -22,7 +22,7 @@ import { toastError, useStore } from '../store.js';
 import { moveProfile, type ProfileDropPosition } from './profile-order.js';
 import {
   initialProfileSortMode, parseProfileSortMode, PROFILE_SORT_LABELS, PROFILE_SORT_MODES,
-  PROFILE_SORT_STORAGE_KEY, sortProfiles, type ProfileSortMode,
+  PROFILE_SORT_STORAGE_KEY, hasRecentUse, sortProfiles, type ProfileSortMode,
 } from './profile-view-preferences.js';
 import {
   EMPTY_PROFILE_FILTERS, MAX_SAVED_PROFILE_VIEWS, loadSavedProfileViews, persistSavedProfileViews,
@@ -92,6 +92,7 @@ export function ProfilesPage() {
   const [groupFilter, setGroupFilter] = useState('');
   const [tagFilter, setTagFilter] = useState('');
   const [favoritesOnly, setFavoritesOnly] = useState(false);
+  const [recentOnly, setRecentOnly] = useState(false);
   const [view, setView] = useState<'active' | 'trash'>('active');
   const [layout, setLayout] = useState<ProfileLayout>(initialProfileLayout);
   const [sortMode, setSortMode] = useState<ProfileSortMode>(initialProfileSortMode);
@@ -197,6 +198,7 @@ export function ProfilesPage() {
       setTagFilter('');
       setKeyword('');
       setFavoritesOnly(false);
+      setRecentOnly(false);
       setPage(1);
       setSelectedIds(new Set());
       await refreshTrash();
@@ -212,6 +214,7 @@ export function ProfilesPage() {
     setGroupFilter(EMPTY_PROFILE_FILTERS.groupId);
     setTagFilter(EMPTY_PROFILE_FILTERS.tag);
     setFavoritesOnly(EMPTY_PROFILE_FILTERS.favoritesOnly);
+    setRecentOnly(EMPTY_PROFILE_FILTERS.recentOnly);
     setPage(1);
     setSelectedIds(new Set());
   };
@@ -221,6 +224,7 @@ export function ProfilesPage() {
     setGroupFilter(view.filters.groupId);
     setTagFilter(view.filters.tag);
     setFavoritesOnly(view.filters.favoritesOnly);
+    setRecentOnly(view.filters.recentOnly);
     changeSortMode(view.sortMode);
     changeColumns(view.columns);
     setPage(1);
@@ -394,16 +398,18 @@ export function ProfilesPage() {
     (!normalizedKeyword || profile.name.toLowerCase().includes(normalizedKeyword) ||
       profile.tags.some((tag) => tag.toLowerCase().includes(normalizedKeyword)));
   const filters: ProfileFilters = {
-    keyword, groupId: groupFilter, tag: tagFilter, favoritesOnly,
+    keyword, groupId: groupFilter, tag: tagFilter, favoritesOnly, recentOnly,
   };
   const visibleProfiles = sortProfiles(
-    profiles.filter((profile) => matchesFilters(profile) && (!favoritesOnly || profile.favorite)),
+    profiles.filter((profile) => matchesFilters(profile) &&
+      (!favoritesOnly || profile.favorite) && (!recentOnly || hasRecentUse(profile))),
     sortMode,
   );
   const pagination = paginateProfiles(visibleProfiles, page, pageSize);
   const pageProfiles = pagination.items;
   const visibleTrashProfiles = trashProfiles.filter(matchesFilters);
   const favoriteCount = profiles.filter((profile) => profile.favorite).length;
+  const recentCount = profiles.filter(hasRecentUse).length;
   const availableTags = [...new Set([...profiles, ...trashProfiles].flatMap((profile) => profile.tags))]
     .sort((left, right) => left.localeCompare(right, 'zh-CN'));
   const selectedProfiles = visibleProfiles.filter((profile) => selectedIds.has(profile.id));
@@ -703,8 +709,15 @@ export function ProfilesPage() {
             views={savedViewsState.views}
             storageIssue={savedViewsState.issue}
             favoriteCount={favoriteCount}
+            recentCount={recentCount}
             onToggleFavorites={() => {
               setFavoritesOnly((current) => !current);
+              setPage(1);
+              setSelectedIds(new Set());
+            }}
+            onToggleRecent={() => {
+              setRecentOnly((current) => !current);
+              if (!recentOnly) changeSortMode('recent');
               setPage(1);
               setSelectedIds(new Set());
             }}
@@ -787,12 +800,16 @@ export function ProfilesPage() {
 
             {visibleProfiles.length === 0 ? (
               <div className="empty-state">
-                <div className="empty-icon"><Icon name={favoritesOnly && favoriteCount === 0 ? 'star' : 'search'} size={23} /></div>
-                <h3>{favoritesOnly && favoriteCount === 0 ? '还没有星标环境' : '未找到匹配的环境'}</h3>
-                <p>{favoritesOnly && favoriteCount === 0
+                <div className="empty-icon"><Icon name={recentOnly && recentCount === 0 ? 'clock' : favoritesOnly && favoriteCount === 0 ? 'star' : 'search'} size={23} /></div>
+                <h3>{recentOnly && recentCount === 0
+                  ? '还没有打开记录'
+                  : favoritesOnly && favoriteCount === 0 ? '还没有星标环境' : '未找到匹配的环境'}</h3>
+                <p>{recentOnly && recentCount === 0
+                  ? '启动并使用过的环境会按最近打开时间集中显示在这里；新环境仍可在“全部”中找到。'
+                  : favoritesOnly && favoriteCount === 0
                   ? '点击环境卡片或列表名称旁的星标，即可把常用环境集中到这里。'
-                  : '没有符合当前搜索、分组、标签或星标条件的环境。'}</p>
-                {(keyword || groupFilter || tagFilter || favoritesOnly) && (
+                  : '没有符合当前搜索、分组、标签、星标或最近打开条件的环境。'}</p>
+                {(keyword || groupFilter || tagFilter || favoritesOnly || recentOnly) && (
                   <button type="button" className="button" onClick={clearFilters}>清除全部筛选</button>
                 )}
               </div>

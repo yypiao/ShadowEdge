@@ -23,10 +23,14 @@ export function initialProfileSortMode(): ProfileSortMode {
   }
 }
 
-function usedTimestamp(profile: SortableProfile): number {
+function usedTimestamp(profile: Pick<SortableProfile, 'lastUsedAt'>): number {
   if (!profile.lastUsedAt) return 0;
   const timestamp = Date.parse(profile.lastUsedAt);
   return Number.isNaN(timestamp) ? 0 : timestamp;
+}
+
+export function hasRecentUse(profile: Pick<SortableProfile, 'lastUsedAt'>): boolean {
+  return usedTimestamp(profile) > 0;
 }
 
 function compareNames(left: SortableProfile, right: SortableProfile): number {

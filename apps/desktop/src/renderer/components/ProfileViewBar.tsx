@@ -18,7 +18,9 @@ interface Props {
   views: SavedProfileView[];
   storageIssue: SavedViewsStorageIssue;
   favoriteCount: number;
+  recentCount: number;
   onToggleFavorites: () => void;
+  onToggleRecent: () => void;
   onClearFilters: () => void;
   onSaveNew: () => void;
   onApply: (view: SavedProfileView) => void;
@@ -27,8 +29,8 @@ interface Props {
 }
 
 export function ProfileViewBar({
-  filters, sortMode, columns, views, storageIssue, favoriteCount,
-  onToggleFavorites, onClearFilters, onSaveNew, onApply, onRename, onDelete,
+  filters, sortMode, columns, views, storageIssue, favoriteCount, recentCount,
+  onToggleFavorites, onToggleRecent, onClearFilters, onSaveNew, onApply, onRename, onDelete,
 }: Props) {
   const activeView = views.find((view) => matchesSavedProfileView(view, filters, sortMode, columns));
   const filtering = hasProfileFilters(filters);
@@ -47,6 +49,10 @@ export function ProfileViewBar({
         <button type="button" className={filters.favoritesOnly ? 'active favorite-preset' : 'favorite-preset'}
           aria-pressed={filters.favoritesOnly} onClick={onToggleFavorites}>
           <Icon name="star" size={12} />星标 <span>{favoriteCount}</span>
+        </button>
+        <button type="button" className={filters.recentOnly ? 'active recent-preset' : 'recent-preset'}
+          aria-pressed={filters.recentOnly} onClick={onToggleRecent}>
+          <Icon name="clock" size={12} />最近打开 <span>{recentCount}</span>
         </button>
       </div>
       <span className="profile-view-divider" aria-hidden="true" />

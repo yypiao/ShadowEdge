@@ -16,6 +16,7 @@ export interface ProfileFilters {
   groupId: string;
   tag: string;
   favoritesOnly: boolean;
+  recentOnly: boolean;
 }
 
 export interface SavedProfileView {
@@ -38,6 +39,7 @@ export const EMPTY_PROFILE_FILTERS: ProfileFilters = {
   groupId: '',
   tag: '',
   favoritesOnly: false,
+  recentOnly: false,
 };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -56,7 +58,12 @@ function parseFilters(value: unknown): ProfileFilters | null {
   const tag = boundedString(value.tag, 64);
   if (keyword === undefined || groupId === undefined || tag === undefined) return null;
   if (value.favoritesOnly !== undefined && typeof value.favoritesOnly !== 'boolean') return null;
-  return { keyword, groupId, tag, favoritesOnly: value.favoritesOnly === true };
+  if (value.recentOnly !== undefined && typeof value.recentOnly !== 'boolean') return null;
+  return {
+    keyword, groupId, tag,
+    favoritesOnly: value.favoritesOnly === true,
+    recentOnly: value.recentOnly === true,
+  };
 }
 
 function parseView(value: unknown): SavedProfileView | null {
@@ -129,7 +136,8 @@ export function persistSavedProfileViews(views: SavedProfileView[]): boolean {
 }
 
 export function hasProfileFilters(filters: ProfileFilters): boolean {
-  return Boolean(filters.keyword.trim() || filters.groupId || filters.tag || filters.favoritesOnly);
+  return Boolean(filters.keyword.trim() || filters.groupId || filters.tag ||
+    filters.favoritesOnly || filters.recentOnly);
 }
 
 export function hasSavableProfileView(
@@ -143,7 +151,8 @@ export function hasSavableProfileView(
 
 export function sameProfileFilters(left: ProfileFilters, right: ProfileFilters): boolean {
   return left.keyword === right.keyword && left.groupId === right.groupId &&
-    left.tag === right.tag && left.favoritesOnly === right.favoritesOnly;
+    left.tag === right.tag && left.favoritesOnly === right.favoritesOnly &&
+    left.recentOnly === right.recentOnly;
 }
 
 export function matchesSavedProfileView(

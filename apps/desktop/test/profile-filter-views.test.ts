@@ -18,6 +18,7 @@ const filters: ProfileFilters = {
   groupId: 'group-1',
   tag: '美区',
   favoritesOnly: true,
+  recentOnly: false,
 };
 
 function view(overrides: Partial<SavedProfileView> = {}): SavedProfileView {
@@ -38,6 +39,7 @@ describe('常用环境筛选视图', () => {
     expect(hasProfileFilters(EMPTY_PROFILE_FILTERS)).toBe(false);
     expect(hasProfileFilters({ ...EMPTY_PROFILE_FILTERS, keyword: '  ' })).toBe(false);
     expect(hasProfileFilters({ ...EMPTY_PROFILE_FILTERS, favoritesOnly: true })).toBe(true);
+    expect(hasProfileFilters({ ...EMPTY_PROFILE_FILTERS, recentOnly: true })).toBe(true);
     expect(hasSavableProfileView(EMPTY_PROFILE_FILTERS, 'manual')).toBe(false);
     expect(hasSavableProfileView(EMPTY_PROFILE_FILTERS, 'name')).toBe(true);
     expect(hasSavableProfileView(EMPTY_PROFILE_FILTERS, 'manual', {
@@ -47,6 +49,7 @@ describe('常用环境筛选视图', () => {
     const saved = view();
     expect(matchesSavedProfileView(saved, filters, 'recent')).toBe(true);
     expect(matchesSavedProfileView(saved, { ...filters, keyword: 'eBay' }, 'recent')).toBe(false);
+    expect(matchesSavedProfileView(saved, { ...filters, recentOnly: true }, 'recent')).toBe(false);
     expect(matchesSavedProfileView(saved, filters, 'manual')).toBe(false);
     expect(matchesSavedProfileView(saved, filters, 'recent', {
       ...defaultProfileColumns(), status: false,
@@ -83,6 +86,31 @@ describe('常用环境筛选视图', () => {
       view({ columns: { ...defaultProfileColumns(), route: 'yes' } }),
     ]));
     expect(invalid.views).toEqual([]);
+  });
+
+  it('最近打开条件可保存，旧视图缺少该条件时默认关闭，异常类型会被拒绝', () => {
+    const recent = view({
+      name: '最近打开',
+      filters: { ...EMPTY_PROFILE_FILTERS, recentOnly: true },
+      sortMode: 'recent',
+    });
+    const decoded = decodeSavedProfileViews(JSON.stringify([recent]));
+    expect(decoded.invalid).toBe(false);
+    expect(decoded.views[0]?.filters.recentOnly).toBe(true);
+
+    const legacy = view({ filters: EMPTY_PROFILE_FILTERS });
+    const oldFilters = { ...legacy.filters } as Partial<ProfileFilters>;
+    delete oldFilters.recentOnly;
+    const legacyDecoded = decodeSavedProfileViews(JSON.stringify([
+      { ...legacy, filters: oldFilters },
+    ]));
+    expect(legacyDecoded.views[0]?.filters.recentOnly).toBe(false);
+
+    const invalid = decodeSavedProfileViews(JSON.stringify([
+      { ...recent, filters: { ...recent.filters, recentOnly: 'yes' } },
+    ]));
+    expect(invalid.views).toEqual([]);
+    expect(invalid.invalid).toBe(true);
   });
 
   it('损坏 JSON、重复 ID/名称和异常字段不会让整个视图列表失效', () => {
