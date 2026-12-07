@@ -28,6 +28,7 @@ export function filterProxies(
   proxies: readonly ProxyCredential[],
   healthById: Readonly<Record<string, ProxyHealth>>,
   filters: ProxyFilters,
+  usageByProxy?: ReadonlyMap<string, { environmentNames: readonly string[] }>,
 ): ProxyCredential[] {
   const keyword = filters.keyword.trim().toLocaleLowerCase();
   return proxies.filter((proxy) => {
@@ -41,6 +42,7 @@ export function filterProxies(
       String(proxy.port),
       proxy.protocol,
       proxy.externalRef ?? '',
+      ...(usageByProxy?.get(proxy.id)?.environmentNames ?? []),
     ].join('\n').toLocaleLowerCase();
     return searchable.includes(keyword);
   });

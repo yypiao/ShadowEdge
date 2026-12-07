@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ProxyCredential, ProxyHealth } from '@shadowedge/core';
 import { Icon } from '../components/Icon.js';
 import { PageHeader } from '../components/PageHeader.js';
@@ -6,6 +6,7 @@ import { ProxyEditorDialog } from '../components/ProxyEditorDialog.js';
 import { errorMessage, toastError, useStore } from '../store.js';
 import { proxyTypeLabel } from '../components/proxy-display.js';
 import { filterProxies, parseProxyStatusFilter, type ProxyStatusFilter } from './proxy-filters.js';
+import { summarizeProxyUsage } from './proxy-usage.js';
 
 const SOURCE_LABELS = { 'spamhaus-zen': 'Spamhaus ZEN', spamcop: 'SpamCop' } as const;
 
@@ -32,6 +33,7 @@ function formatCheckedAt(value: string): string {
 
 export function ProxiesPage() {
   const { proxies, proxyHealth, setProxies, setProxyHealth } = useStore();
+  const profiles = useStore((state) => state.profiles);
   const [importText, setImportText] = useState('');
   const [importing, setImporting] = useState(false);
   const [checking, setChecking] = useState<Record<string, boolean>>({});
@@ -159,7 +161,10 @@ export function ProxiesPage() {
   const riskyCount = currentHealth.filter((health) => health.risk?.status === 'high' || health.risk?.status === 'caution').length;
   const anyChecking = batchChecking || Object.values(checking).some(Boolean);
   const hasFilters = keyword.trim().length > 0 || statusFilter !== 'all';
-  const visibleProxies = filterProxies(proxies, proxyHealth, { keyword, status: statusFilter });
+  const usageByProxy = useMemo(() => summarizeProxyUsage(profiles, proxies), [profiles, proxies]);
+  const visibleProxies = filterProxies(
+    proxies, proxyHealth, { keyword, status: statusFilter }, usageByProxy,
+  );
   const resetFilters = () => {
     if (keyword !== '') setKeyword('');
     if (statusFilter !== 'all') setStatusFilter('all');
@@ -229,7 +234,7 @@ export function ProxiesPage() {
         </div></div>
         {proxies.length > 0 && <div className="proxy-filter-bar" role="search" aria-label="筛选代理线路">
           <div className="search-field"><Icon name="search" size={14} /><input ref={searchRef} className="input" aria-label="搜索代理"
-            maxLength={200} placeholder="搜索名称、主机、端口或协议…" value={keyword}
+            maxLength={200} placeholder="搜索线路、协议或绑定环境…" value={keyword}
             onChange={(event) => setKeyword(event.target.value)} /></div>
           <select className="select toolbar-select" aria-label="按检测状态筛选" value={statusFilter}
             onChange={(event) => setStatusFilter(parseProxyStatusFilter(event.target.value))}>
@@ -249,6 +254,16 @@ export function ProxiesPage() {
           <div className="proxy-list">{visibleProxies.map((proxy) => {
             const health = proxyHealth[proxy.id];
             const riskTone = health?.risk?.status === 'high' ? 'danger' : health?.risk?.status === 'caution' || health?.risk?.status === 'unknown' ? 'warning' : '';
+            const usage = usageByProxy.get(proxy.id);
+            const environmentNames = usage?.environmentNames ?? [];
+            const upstreamCount = usage?.upstreamProxyLabels.length ?? 0;
+            const environmentText = environmentNames.length === 0
+              ? '未绑定正常环境'
+              : `用于 ${environmentNames.length} 个环境：${environmentNames.join('、')}`;
+            const usageText = `${environmentText}${upstreamCount === 0 ? '' : `；另作为 ${upstreamCount} 条线路的前置`}`;
+            const usageTitle = upstreamCount === 0
+              ? usageText
+              : `${usageText}：${usage?.upstreamProxyLabels.join('、')}`;
             return (
               <article key={proxy.id} ref={(element) => {
                 if (element) proxyCardRefs.current.set(proxy.id, element);
@@ -259,6 +274,9 @@ export function ProxiesPage() {
                   <div className="resource-icon"><Icon name="globe" size={18} /></div>
                   <div className="proxy-identity"><div className="proxy-name-row"><strong>{proxy.label}</strong><span className="type-badge">{proxy.provider === 'clash-verge' ? proxyTypeLabel(proxy) ?? '节点' : proxy.protocol.toUpperCase()}</span></div>
                     <div className="proxy-address">{proxy.provider === 'clash-verge' ? 'Clash Verge · 独立线路' : `${proxy.host}:${proxy.port}${proxy.username ? ' · 已认证' : ''}`}</div>
+                    <div className={`proxy-usage${environmentNames.length === 0 ? ' unused' : ''}`} title={usageTitle}>
+                      <Icon name="layers" size={10} /><span>{usageText}</span>
+                    </div>
                   </div>
                   <span className={`status-pill ${health ? health.reachable ? 'success' : 'danger' : ''}`}><span className="status-dot" />{health ? health.reachable ? '连接可用' : '连接异常' : '尚未检测'}</span>
                   <div className="proxy-actions">

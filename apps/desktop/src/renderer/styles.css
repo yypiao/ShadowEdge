@@ -392,6 +392,10 @@ body:has(.dialog-backdrop) .toast-stack .toast:not(:last-child) { display: none;
 .proxy-name-row { display: flex; align-items: center; gap: 8px; }
 .proxy-name-row strong { overflow: hidden; color: #333b4d; font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
 .proxy-address { margin-top: 5px; color: #8e96a7; font-family: "SFMono-Regular", Consolas, monospace; font-size: 9px; }
+.proxy-usage { display: flex; align-items: center; gap: 5px; margin-top: 5px; color: #748095; font-size: 9px; line-height: 1.4; }
+.proxy-usage svg { flex: 0 0 auto; color: #98a2b3; }
+.proxy-usage span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.proxy-usage.unused { color: #a0a8b5; }
 .proxy-actions { display: flex; align-items: center; gap: 6px; margin-left: 5px; }
 .proxy-section-summary { display: flex; align-items: center; gap: 10px; }
 .proxy-filter-bar { display: flex; align-items: center; gap: 9px; margin: -3px 0 14px; padding: 11px 12px; border-radius: 9px; background: #f7f8fb; }

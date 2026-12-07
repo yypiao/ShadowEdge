@@ -59,6 +59,15 @@ describe('代理线路筛选', () => {
     expect(proxies).toHaveLength(3);
   });
 
+  it('可按绑定环境名称搜到线路', () => {
+    const usage = new Map([
+      ['us-1', { environmentNames: ['英国POP'] }],
+      ['jp-1', { environmentNames: ['日本TikTok'] }],
+    ]);
+    const result = filterProxies(proxies, {}, { keyword: '英国pop', status: 'all' }, usage);
+    expect(result.map((item) => item.id)).toEqual(['us-1']);
+  });
+
   it('非法状态值回退为全部，避免异常下拉值隐藏全部线路', () => {
     expect(parseProxyStatusFilter('healthy')).toBe('healthy');
     expect(parseProxyStatusFilter('unavailable')).toBe('unavailable');

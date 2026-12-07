@@ -68,7 +68,37 @@ describe.skipIf(!UI_SMOKE)('Electron 代理线路搜索与状态筛选', () => {
     await createProxy('filter-eu', '10.20.0.3', 3128);
     expect(await page.locator('.proxy-card').count()).toBe(3);
 
+    await page.getByRole('button', { name: '环境管理', exact: true }).click();
+    await page.getByRole('button', { name: '+ 新建 / 批量创建' }).click();
+    const createDialog = page.getByRole('dialog').filter({ hasText: '新建环境' });
+    await createDialog.getByPlaceholder('例如：美区亚马逊-01').fill('binding-env');
+    await createDialog.getByRole('button', { name: '创建环境', exact: true }).click();
+    await createDialog.waitFor({ state: 'hidden' });
+    const profileCard = page.locator('article.profile-card').filter({ hasText: 'binding-env' });
+    await profileCard.waitFor();
+    await profileCard.getByRole('button', { name: '编辑', exact: true }).click();
+    const editor = page.getByRole('dialog', { name: '编辑环境' });
+    const proxySelect = editor.getByLabel('编辑环境代理', { exact: true });
+    const proxyOption = await proxySelect.locator('option').filter({ hasText: 'filter-us' })
+      .first().getAttribute('value');
+    if (!proxyOption) throw new Error('找不到 filter-us 的代理选项');
+    await proxySelect.selectOption(proxyOption);
+    await editor.getByRole('button', { name: '保存修改', exact: true }).click();
+    await editor.waitFor({ state: 'hidden' });
+
+    await page.getByRole('button', { name: '代理', exact: true }).click();
+    const usCard = page.locator('.proxy-card').filter({ hasText: 'filter-us' });
+    await expect.poll(() => usCard.locator('.proxy-usage span').textContent())
+      .toBe('用于 1 个环境：binding-env');
+
     const search = page.getByLabel('搜索代理', { exact: true });
+    await search.fill('binding-env');
+    await expect.poll(() => page.locator('.proxy-card').count()).toBe(1);
+    await page.locator('.proxy-card').filter({ hasText: 'filter-us' }).waitFor();
+    await capture('00-binding-environment');
+    await page.locator('.proxy-filter-bar').getByRole('button', { name: '清除筛选', exact: true }).click();
+    expect(await search.inputValue()).toBe('');
+
     await search.fill('10.20.0.3');
     await expect.poll(() => page.locator('.proxy-card').count()).toBe(1);
     await page.locator('.proxy-card').filter({ hasText: 'filter-eu' }).waitFor();
@@ -93,7 +123,6 @@ describe.skipIf(!UI_SMOKE)('Electron 代理线路搜索与状态筛选', () => {
       }));
     }, ids);
 
-    const usCard = page.locator('.proxy-card').filter({ hasText: 'filter-us' });
     const jpCard = page.locator('.proxy-card').filter({ hasText: 'filter-jp' });
     await usCard.getByRole('button', { name: '全量检测 filter-us', exact: true }).click();
     await usCard.locator('.status-pill.success').waitFor();
