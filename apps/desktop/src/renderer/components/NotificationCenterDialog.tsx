@@ -1,11 +1,17 @@
 import { Icon } from './Icon.js';
 import { useDialogFocus } from './useDialogFocus.js';
-import { MAX_SESSION_NOTIFICATIONS, useStore, type AppNotification, type SidebarTab } from '../store.js';
+import {
+  MAX_SESSION_NOTIFICATIONS,
+  useStore,
+  type AppNotification,
+  type NotificationResource,
+  type SidebarTab,
+} from '../store.js';
 
 interface Props {
   currentSidebar: SidebarTab;
   onClose: () => void;
-  onOpenPage: (tab: SidebarTab) => void;
+  onOpenPage: (tab: SidebarTab, resource?: NotificationResource) => void;
 }
 
 const LEVEL_LABELS: Record<AppNotification['level'], string> = {
@@ -64,38 +70,44 @@ export function NotificationCenterDialog({ currentSidebar, onClose, onOpenPage }
               <h4>还没有消息</h4>
               <p>操作结果、警告和错误会在这里保留，避免 toast 消失后无法回看。</p>
             </div>
-          ) : notifications.map((item) => (
-            <article key={item.id} role="listitem"
-              className={`notification-item ${item.level}${item.read ? ' read' : ' unread'}`}>
-              <span className="notification-level-icon">
-                <Icon name={item.level === 'info' ? 'check' : 'alert'} size={16} />
-              </span>
-              <div className="notification-copy">
-                <div className="notification-item-meta">
-                  <strong>{LEVEL_LABELS[item.level]}</strong>
-                  <time dateTime={item.createdAt}>{formatTime(item.createdAt)}</time>
-                  {!item.read && (
-                    <>
-                      <span className="sr-only">未读</span>
-                      <span className="notification-unread-dot" aria-hidden="true" />
-                    </>
+          ) : notifications.map((item) => {
+            const locateProxy = item.resource?.type === 'proxy';
+            const showAction = item.level !== 'info' && (locateProxy || item.source !== currentSidebar);
+            return (
+              <article key={item.id} role="listitem"
+                className={`notification-item ${item.level}${item.read ? ' read' : ' unread'}`}>
+                <span className="notification-level-icon">
+                  <Icon name={item.level === 'info' ? 'check' : 'alert'} size={16} />
+                </span>
+                <div className="notification-copy">
+                  <div className="notification-item-meta">
+                    <strong>{LEVEL_LABELS[item.level]}</strong>
+                    <time dateTime={item.createdAt}>{formatTime(item.createdAt)}</time>
+                    {!item.read && (
+                      <>
+                        <span className="sr-only">未读</span>
+                        <span className="notification-unread-dot" aria-hidden="true" />
+                      </>
+                    )}
+                  </div>
+                  <p>{item.message}</p>
+                  {showAction && (
+                    <button type="button" className="notification-source-action"
+                      aria-label={locateProxy
+                        ? `前往${PAGE_LABELS[item.source]}并定位对应线路`
+                        : `前往${PAGE_LABELS[item.source]}处理这条消息`}
+                      onClick={() => {
+                        markRead(item.id);
+                        onOpenPage(item.source, item.resource);
+                      }}>
+                      {locateProxy ? '定位对应线路' : `前往${PAGE_LABELS[item.source]}`}
+                      <Icon name="chevron" size={11} />
+                    </button>
                   )}
                 </div>
-                <p>{item.message}</p>
-                {item.level !== 'info' && item.source !== currentSidebar && (
-                  <button type="button" className="notification-source-action"
-                    aria-label={`前往${PAGE_LABELS[item.source]}处理这条消息`}
-                    onClick={() => {
-                      markRead(item.id);
-                      onOpenPage(item.source);
-                    }}>
-                    前往{PAGE_LABELS[item.source]}
-                    <Icon name="chevron" size={11} />
-                  </button>
-                )}
-              </div>
-            </article>
-          ))}
+              </article>
+            );
+          })}
         </div>
 
         <footer className="notification-footer">

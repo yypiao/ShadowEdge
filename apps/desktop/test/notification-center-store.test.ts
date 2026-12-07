@@ -13,7 +13,9 @@ describe('本次会话消息中心', () => {
   beforeEach(() => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-12-07T08:00:00.000Z'));
-    useStore.setState({ toasts: [], notifications: [], rpaRuns: [], sidebar: 'profiles' });
+    useStore.setState({
+      toasts: [], notifications: [], rpaRuns: [], sidebar: 'profiles', proxyFocus: null,
+    });
   });
 
   afterEach(() => {
@@ -77,6 +79,24 @@ describe('本次会话消息中心', () => {
       expect.objectContaining({ id: rpaMessage!.id, read: false }),
       expect.objectContaining({ id: proxyMessage!.id, read: true }),
     ]);
+  });
+
+  it('代理消息保留线路定位信息，焦点请求可重复并清除', () => {
+    useStore.getState().toast('warn', '代理不可用', {
+      source: 'proxies', resource: { type: 'proxy', id: 'proxy-1' },
+    });
+
+    expect(useStore.getState().notifications[0]?.resource).toEqual({ type: 'proxy', id: 'proxy-1' });
+    useStore.getState().requestProxyFocus('proxy-1');
+    const first = useStore.getState().proxyFocus;
+    expect(first).toMatchObject({ proxyId: 'proxy-1' });
+
+    useStore.getState().requestProxyFocus('proxy-1');
+    const second = useStore.getState().proxyFocus;
+    expect(second?.seq).toBeGreaterThan(first?.seq ?? 0);
+
+    useStore.getState().clearProxyFocus();
+    expect(useStore.getState().proxyFocus).toBeNull();
   });
 
   it('清空消息中心不影响当前 toast，后续新消息仍可继续记录', () => {

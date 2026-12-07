@@ -9,14 +9,21 @@ export interface Toast {
 
 export type SidebarTab = 'profiles' | 'proxies' | 'accounts' | 'rpa' | 'team' | 'audit' | 'settings';
 
+export type NotificationResource = {
+  type: 'proxy';
+  id: string;
+};
+
 export interface ToastOptions {
   source?: SidebarTab;
+  resource?: NotificationResource;
 }
 
 export interface AppNotification extends Toast {
   createdAt: string;
   read: boolean;
   source: SidebarTab;
+  resource?: NotificationResource;
 }
 
 export const MAX_SESSION_NOTIFICATIONS = 50;
@@ -30,9 +37,12 @@ interface AppState {
   proxyRoutes: Record<string, ProfileProxyStatus>;
   rpaRuns: RpaRun[];
   sidebar: SidebarTab;
+  proxyFocus: { proxyId: string; seq: number } | null;
   toasts: Toast[];
   notifications: AppNotification[];
   setSidebar: (tab: SidebarTab) => void;
+  requestProxyFocus: (proxyId: string) => void;
+  clearProxyFocus: () => void;
   setProfiles: (profiles: BrowserProfile[]) => void;
   setGroups: (groups: ProfileGroup[]) => void;
   setProxies: (proxies: ProxyCredential[]) => void;
@@ -50,6 +60,7 @@ interface AppState {
 }
 
 let toastSeq = 0;
+let proxyFocusSeq = 0;
 
 export const useStore = create<AppState>((set, get) => ({
   version: '0.1.0',
@@ -60,9 +71,15 @@ export const useStore = create<AppState>((set, get) => ({
   proxyRoutes: {},
   rpaRuns: [],
   sidebar: 'profiles',
+  proxyFocus: null,
   toasts: [],
   notifications: [],
   setSidebar: (sidebar) => set({ sidebar }),
+  requestProxyFocus: (proxyId) => {
+    proxyFocusSeq += 1;
+    set({ proxyFocus: { proxyId, seq: proxyFocusSeq } });
+  },
+  clearProxyFocus: () => set({ proxyFocus: null }),
   setProfiles: (profiles) => set({ profiles }),
   setGroups: (groups) => set({ groups }),
   setProxies: (proxies) => set({ proxies }),
@@ -102,6 +119,7 @@ export const useStore = create<AppState>((set, get) => ({
     const source = options?.source ?? get().sidebar;
     const notification: AppNotification = {
       id, level, message, createdAt: new Date().toISOString(), read: false, source,
+      resource: options?.resource,
     };
     set((state) => ({
       toasts: [

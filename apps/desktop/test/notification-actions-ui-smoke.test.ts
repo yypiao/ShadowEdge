@@ -34,10 +34,21 @@ describe.skipIf(!UI_SMOKE)('Electron 消息来源与页面跳转', () => {
     const pageErrors: string[] = [];
     page.on('pageerror', (error) => pageErrors.push(error.message));
 
+    const dismissToasts = async () => {
+      await page.locator('.toast').evaluateAll((toasts) => {
+        toasts.forEach((toast) => {
+          if (toast instanceof HTMLButtonElement) toast.click();
+        });
+      });
+    };
     const capture = async (name: string) => {
+      await dismissToasts();
       await page.screenshot({ path: join(artifactDir, `${name}.png`), fullPage: false });
-      const horizontalOverflow = await page.evaluate(() =>
-        document.documentElement.scrollWidth > document.documentElement.clientWidth + 1);
+      const horizontalOverflow = await page.evaluate(() => {
+        const content = document.querySelector('.app-content');
+        return document.documentElement.scrollWidth > document.documentElement.clientWidth + 1 ||
+          Boolean(content && content.scrollWidth > content.clientWidth + 1);
+      });
       expect(horizontalOverflow, `${name} 出现页面级横向溢出`).toBe(false);
     };
     const openNotifications = async () => {
@@ -76,16 +87,22 @@ describe.skipIf(!UI_SMOKE)('Electron 消息来源与页面跳转', () => {
 
     await page.getByRole('heading', { name: '环境管理' }).waitFor();
     await page.getByRole('button', { name: '代理', exact: true }).click();
-    await page.getByRole('button', { name: '新建代理', exact: true }).click();
-    const proxyDialog = page.getByRole('dialog').filter({ hasText: '新建代理' });
-    await proxyDialog.getByLabel('代理名称', { exact: true }).fill('验收-不可用线路');
-    await proxyDialog.getByLabel('代理主机', { exact: true }).fill('127.0.0.1');
-    await proxyDialog.getByLabel('代理端口', { exact: true }).fill('1');
-    await proxyDialog.getByRole('button', { name: '创建代理', exact: true }).click();
-    await proxyDialog.waitFor({ state: 'hidden' });
+    const createProxy = async (label: string) => {
+      await page.getByRole('button', { name: '新建代理', exact: true }).click();
+      const proxyDialog = page.getByRole('dialog').filter({ hasText: '新建代理' });
+      await proxyDialog.getByLabel('代理名称', { exact: true }).fill(label);
+      await proxyDialog.getByLabel('代理主机', { exact: true }).fill('127.0.0.1');
+      await proxyDialog.getByLabel('代理端口', { exact: true }).fill('1');
+      await proxyDialog.getByRole('button', { name: '创建代理', exact: true }).click();
+      await proxyDialog.waitFor({ state: 'hidden' });
+      await page.getByText(label, { exact: true }).waitFor();
+    };
+    await createProxy('验收-其他线路');
+    await createProxy('验收-不可用线路');
+    const unavailableCard = page.locator('.proxy-card').filter({ hasText: '验收-不可用线路' });
     await installUnreachableProxy();
     await page.getByRole('button', { name: '全量检测 验收-不可用线路', exact: true }).click();
-    await page.getByText('连接异常', { exact: true }).waitFor();
+    await unavailableCard.locator('.status-pill.danger').waitFor();
 
     await page.getByRole('button', { name: '设置', exact: true }).click();
     let dialog = await openNotifications();
@@ -101,11 +118,31 @@ describe.skipIf(!UI_SMOKE)('Electron 消息来源与页面跳转', () => {
 
     dialog = await openNotifications();
     proxyMessage = dialog.locator('.notification-item').filter({ hasText: '当前不可用' });
-    await proxyMessage.getByRole('button', { name: '前往代理线路处理这条消息' }).click();
+    await proxyMessage.getByRole('button', { name: '前往代理线路并定位对应线路' }).click();
     await dialog.waitFor({ state: 'hidden' });
     await page.getByRole('heading', { name: '代理管理', exact: true }).waitFor();
-    expect(await page.locator('.notification-bell')
-      .evaluate((bell) => bell === document.activeElement)).toBe(true);
+    await unavailableCard.waitFor();
+    await expect.poll(() => unavailableCard.evaluate((card) => card === document.activeElement)).toBe(true);
+    expect(await unavailableCard.getAttribute('data-located')).toBe('true');
+    await capture('02-proxy-located');
+    await electronApp.evaluate(({ BrowserWindow }) => {
+      BrowserWindow.getAllWindows()[0]?.setSize(1080, 760);
+    });
+    await page.waitForTimeout(300);
+    await capture('02b-proxy-located-1080');
+
+    // 已在代理页时也能定位，并清除会隐藏目标的状态筛选。
+    const statusFilter = page.getByRole('combobox', { name: '按检测状态筛选' });
+    await statusFilter.selectOption('unchecked');
+    await expect.poll(() => page.locator('.proxy-card').count()).toBe(1);
+    expect(await unavailableCard.count()).toBe(0);
+    dialog = await openNotifications();
+    proxyMessage = dialog.locator('.notification-item').filter({ hasText: '当前不可用' });
+    await proxyMessage.getByRole('button', { name: '前往代理线路并定位对应线路' }).click();
+    await dialog.waitFor({ state: 'hidden' });
+    await expect.poll(() => statusFilter.inputValue()).toBe('all');
+    await expect.poll(() => unavailableCard.count()).toBe(1);
+    await expect.poll(() => unavailableCard.evaluate((card) => card === document.activeElement)).toBe(true);
 
     await installRpaRuns('running');
     await page.getByRole('button', { name: '自动化', exact: true }).click();
@@ -127,7 +164,7 @@ describe.skipIf(!UI_SMOKE)('Electron 消息来源与页面跳转', () => {
     const pollErrors = dialog.locator('.notification-item')
       .filter({ hasText: '运行列表暂时读取失败' });
     expect(await pollErrors.count()).toBe(1);
-    await capture('02-rpa-background-failure');
+    await capture('03-rpa-background-failure');
 
     await rpaMessage.getByRole('button', { name: '前往自动化处理这条消息' }).click();
     await dialog.waitFor({ state: 'hidden' });
@@ -139,13 +176,13 @@ describe.skipIf(!UI_SMOKE)('Electron 消息来源与页面跳转', () => {
       BrowserWindow.getAllWindows()[0]?.setSize(1080, 760);
     });
     await page.waitForTimeout(300);
-    await capture('03-rpa-page-1080');
+    await capture('04-rpa-page-1080');
     const mainWidthBeforeDialog = await page.locator('.app-main')
       .evaluate((main) => main.clientWidth);
     dialog = await openNotifications();
     expect(await page.locator('.app-main').evaluate((main) => main.clientWidth))
       .toBe(mainWidthBeforeDialog);
-    await capture('04-narrow-notification-list');
+    await capture('05-narrow-notification-list');
     const dialogBox = await dialog.boundingBox();
     expect(dialogBox).not.toBeNull();
     if (dialogBox) {

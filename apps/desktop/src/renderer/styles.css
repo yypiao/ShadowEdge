@@ -384,6 +384,9 @@ body:has(.dialog-backdrop) .toast-stack .toast:not(:last-child) { display: none;
 .import-side .button { align-self: flex-end; }
 .proxy-list { display: grid; gap: 10px; }
 .proxy-card { overflow: hidden; }
+.proxy-card[data-located="true"] { border-color: #aab4ef; box-shadow: 0 0 0 3px rgba(101, 113, 205, .13); }
+.proxy-card:focus { outline: none; }
+.proxy-card:focus-visible { outline: 2px solid #8e99df; outline-offset: 2px; }
 .proxy-card-main { display: flex; align-items: center; gap: 12px; padding: 15px 17px; }
 .proxy-identity { flex: 1; min-width: 0; }
 .proxy-name-row { display: flex; align-items: center; gap: 8px; }

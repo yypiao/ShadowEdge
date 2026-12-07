@@ -44,6 +44,14 @@ export function ProxiesPage() {
   const [keyword, setKeyword] = useState('');
   const [statusFilter, setStatusFilter] = useState<ProxyStatusFilter>('all');
   const searchRef = useRef<HTMLInputElement>(null);
+  const proxyCardRefs = useRef(new Map<string, HTMLElement>());
+  const locateTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const [locatedProxyId, setLocatedProxyId] = useState<string>();
+  const proxyFocus = useStore((state) => state.proxyFocus);
+
+  useEffect(() => () => {
+    if (locateTimer.current) clearTimeout(locateTimer.current);
+  }, []);
 
   useEffect(() => window.shadowedge.on['proxy:health']((health) => {
     if (!batchPending.current.delete(health.proxyId)) return;
@@ -80,11 +88,13 @@ export function ProxiesPage() {
       setProxyHealth(health);
       if (!health.reachable) {
         const label = proxies.find((proxy) => proxy.id === id)?.label ?? '所选线路';
-        useStore.getState().toast('warn', `代理「${label}」当前不可用，可检查线路或更换节点`, { source: 'proxies' });
+        useStore.getState().toast('warn', `代理「${label}」当前不可用，可检查线路或更换节点`, {
+          source: 'proxies', resource: { type: 'proxy', id },
+        });
       }
     } catch (error) {
       setCheckErrors((prev) => ({ ...prev, [id]: errorMessage(error) }));
-      toastError(error, { source: 'proxies' });
+      toastError(error, { source: 'proxies', resource: { type: 'proxy', id } });
     }
     finally { setChecking((prev) => ({ ...prev, [id]: false })); }
   };
@@ -151,10 +161,37 @@ export function ProxiesPage() {
   const hasFilters = keyword.trim().length > 0 || statusFilter !== 'all';
   const visibleProxies = filterProxies(proxies, proxyHealth, { keyword, status: statusFilter });
   const resetFilters = () => {
-    setKeyword('');
-    setStatusFilter('all');
+    if (keyword !== '') setKeyword('');
+    if (statusFilter !== 'all') setStatusFilter('all');
     searchRef.current?.focus();
   };
+
+  useEffect(() => {
+    if (!proxyFocus) return;
+    if (!proxies.some((proxy) => proxy.id === proxyFocus.proxyId)) {
+      useStore.getState().clearProxyFocus();
+      useStore.getState().toast('warn', '要定位的代理线路不存在或已删除', { source: 'proxies' });
+      return;
+    }
+
+    // 定位是用户从消息中心发起的明确动作，临时清除会隐藏目标的筛选。
+    setKeyword('');
+    setStatusFilter('all');
+    const frame = requestAnimationFrame(() => {
+      const card = proxyCardRefs.current.get(proxyFocus.proxyId);
+      if (!card) return;
+      useStore.getState().clearProxyFocus();
+      const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      card.scrollIntoView({ block: 'center', behavior: reduceMotion ? 'auto' : 'smooth' });
+      card.focus({ preventScroll: true });
+      setLocatedProxyId(proxyFocus.proxyId);
+      if (locateTimer.current) clearTimeout(locateTimer.current);
+      locateTimer.current = setTimeout(() => {
+        setLocatedProxyId((current) => current === proxyFocus.proxyId ? undefined : current);
+      }, 4000);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [proxyFocus, proxies, keyword, statusFilter]);
 
   return (
     <div className="content-container">
@@ -213,7 +250,11 @@ export function ProxiesPage() {
             const health = proxyHealth[proxy.id];
             const riskTone = health?.risk?.status === 'high' ? 'danger' : health?.risk?.status === 'caution' || health?.risk?.status === 'unknown' ? 'warning' : '';
             return (
-              <article key={proxy.id} className="surface-card proxy-card" data-proxy-id={proxy.id}>
+              <article key={proxy.id} ref={(element) => {
+                if (element) proxyCardRefs.current.set(proxy.id, element);
+                else proxyCardRefs.current.delete(proxy.id);
+              }} tabIndex={-1} className="surface-card proxy-card" data-proxy-id={proxy.id}
+                data-located={locatedProxyId === proxy.id ? 'true' : undefined}>
                 <div className="proxy-card-main">
                   <div className="resource-icon"><Icon name="globe" size={18} /></div>
                   <div className="proxy-identity"><div className="proxy-name-row"><strong>{proxy.label}</strong><span className="type-badge">{proxy.provider === 'clash-verge' ? proxyTypeLabel(proxy) ?? '节点' : proxy.protocol.toUpperCase()}</span></div>

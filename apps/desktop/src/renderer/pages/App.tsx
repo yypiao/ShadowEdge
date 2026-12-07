@@ -194,7 +194,13 @@ export function App() {
         <NotificationCenterDialog
           currentSidebar={sidebar}
           onClose={() => setNotificationCenterOpen(false)}
-          onOpenPage={(tab) => { setNotificationCenterOpen(false); setSidebar(tab); }}
+          onOpenPage={(tab, resource) => {
+            setNotificationCenterOpen(false);
+            setSidebar(tab);
+            if (tab === 'proxies' && resource?.type === 'proxy') {
+              useStore.getState().requestProxyFocus(resource.id);
+            }
+          }}
         />
       )}
       {!notificationCenterOpen && <Toasts />}
