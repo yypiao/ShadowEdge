@@ -69,6 +69,45 @@ describe('本地操作日志', () => {
     expect(JSON.stringify(stored)).not.toContain('user:pass');
   });
 
+  it('按操作、对象和时间范围组合筛选，结束时间不包含边界', () => {
+    audit.record('profile:create', 'profile', 'p1');
+    audit.record('profile:launch', 'profile', 'p1');
+    audit.record('proxy:upsert', 'proxy', 'proxy1');
+    const setTime = (action: string, at: string) => {
+      handle.db.prepare('UPDATE audit_local SET at = ? WHERE action = ?').run(at, action);
+    };
+    setTime('profile:create', '2026-12-05T23:00:00.000Z');
+    setTime('profile:launch', '2026-12-06T08:00:00.000Z');
+    setTime('proxy:upsert', '2026-12-07T09:00:00.000Z');
+
+    expect(audit.list({ action: 'profile:launch' }).map((event) => event.action)).toEqual([
+      'profile:launch',
+    ]);
+    expect(audit.list({
+      fromAt: '2026-12-06T00:00:00.000Z',
+      toAt: '2026-12-07T00:00:00.000Z',
+    }).map((event) => event.action)).toEqual(['profile:launch']);
+    expect(audit.list({
+      targetType: 'profile',
+      targetId: 'p1',
+      action: 'profile:launch',
+      fromAt: '2026-12-06T00:00:00.000Z',
+      toAt: '2026-12-07T00:00:00.000Z',
+    })).toHaveLength(1);
+    expect(audit.list({ toAt: '2026-12-05T23:00:00.000Z' })).toEqual([]);
+
+    expect(() => audit.list({ fromAt: 'not-a-date' })).toThrowError(
+      expect.objectContaining({ code: 'E_INVALID_INPUT' }),
+    );
+    expect(() => audit.list({
+      fromAt: '2026-12-07T00:00:00.000Z',
+      toAt: '2026-12-06T00:00:00.000Z',
+    })).toThrowError(expect.objectContaining({ code: 'E_INVALID_INPUT' }));
+    expect(() => audit.list({ action: '   ' })).toThrowError(
+      expect.objectContaining({ code: 'E_INVALID_INPUT' }),
+    );
+  });
+
   it('损坏或旧版详情不会阻断时间线', () => {
     handle.db
       .prepare(

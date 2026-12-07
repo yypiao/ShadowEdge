@@ -3,7 +3,8 @@ import { LOCAL_AUDIT_TARGET_TYPES } from '@shadowedge/core/audit';
 import type { LocalAuditEvent, LocalAuditTargetType } from '@shadowedge/core/audit';
 import { Icon } from '../components/Icon.js';
 import { PageHeader } from '../components/PageHeader.js';
-import { toastError, useStore } from '../store.js';
+import { errorMessage, toastError, useStore } from '../store.js';
+import { parseAuditDateRange } from './audit-filters.js';
 
 const PAGE_SIZE = 50;
 const TARGET_LABELS: Record<LocalAuditTargetType, string> = {
@@ -31,6 +32,7 @@ const ACTION_LABELS: Record<string, string> = {
   'profile:export': '导出环境',
   'profile:exportInventory': '导出环境清单',
   'profile:import': '导入环境',
+  'profile:reorder': '调整环境顺序',
   'workspace:exportBackup': '导出工作区备份',
   'workspace:restoreBackup': '恢复工作区备份',
   'profileState:checkpoint': '保存登录态版本',
@@ -49,11 +51,15 @@ const ACTION_LABELS: Record<string, string> = {
   'proxy:upsert': '保存代理',
   'proxy:delete': '删除代理',
   'proxy:importBulk': '批量导入代理',
+  'proxy:clash-verge-select': '从 Clash Verge 添加节点',
   'account:upsert': '保存账号凭据',
   'account:delete': '账号凭据移入回收站',
   'account:restore': '恢复账号凭据',
   'account:deletePermanently': '永久删除账号凭据',
   'account:autofill': '自动填充账号',
+  'passkey:register': '登记 Passkey',
+  'passkey:assert': '使用 Passkey 验证',
+  'passkey:delete': '删除 Passkey',
   'rpa:save': '保存工作流',
   'rpa:delete': '删除工作流',
   'rpa:run': '运行工作流',
@@ -65,6 +71,8 @@ const ACTION_LABELS: Record<string, string> = {
   'kernel:install': '安装内核',
   'kernel:activate': '激活内核',
 };
+const ACTION_OPTIONS = Object.entries(ACTION_LABELS)
+  .sort(([left], [right]) => left.localeCompare(right));
 
 function formatTime(value: string): string {
   const date = new Date(value);
@@ -75,30 +83,57 @@ export function AuditPage() {
   const { profiles, proxies, groups } = useStore();
   const [events, setEvents] = useState<LocalAuditEvent[]>([]);
   const [targetType, setTargetType] = useState<LocalAuditTargetType | ''>('');
+  const [profileId, setProfileId] = useState('');
+  const [action, setAction] = useState('');
+  const [fromDate, setFromDate] = useState('');
+  const [toDate, setToDate] = useState('');
   const [cursors, setCursors] = useState<number[]>([]);
   const [reload, setReload] = useState(0);
   const [loading, setLoading] = useState(false);
+  const [loadError, setLoadError] = useState<string>();
   const beforeSeq = cursors[cursors.length - 1];
+  const dateRange = parseAuditDateRange(fromDate, toDate);
+  const dateError = dateRange.ok ? undefined : dateRange.error;
+  const fromAt = dateRange.ok ? dateRange.fromAt : undefined;
+  const toAt = dateRange.ok ? dateRange.toAt : undefined;
+  const targetId = targetType === 'profile' && profileId ? profileId : undefined;
+  const hasFilters = Boolean(targetType || profileId || action || fromDate || toDate);
 
   useEffect(() => {
     let active = true;
+    if (dateError) {
+      setEvents([]);
+      setLoadError(undefined);
+      setLoading(false);
+      return () => { active = false; };
+    }
+
     setLoading(true);
+    setEvents([]);
+    setLoadError(undefined);
     window.shadowedge.api['audit:list']({
       targetType: targetType || undefined,
+      targetId,
+      action: action || undefined,
+      fromAt,
+      toAt,
       beforeSeq,
       limit: PAGE_SIZE,
     })
       .then((items) => {
         if (active) setEvents(items);
       })
-      .catch(toastError)
+      .catch((error: unknown) => {
+        if (active) setLoadError(errorMessage(error));
+        toastError(error);
+      })
       .finally(() => {
         if (active) setLoading(false);
       });
     return () => {
       active = false;
     };
-  }, [targetType, beforeSeq, reload]);
+  }, [targetType, targetId, action, fromAt, toAt, beforeSeq, reload, dateError]);
 
   const targetName = (event: LocalAuditEvent): string => {
     if (!event.targetId) return '—';
@@ -114,19 +149,91 @@ export function AuditPage() {
     return event.targetId;
   };
 
+  const resetPagination = () => setCursors([]);
+  const clearFilters = () => {
+    setTargetType('');
+    setProfileId('');
+    setAction('');
+    setFromDate('');
+    setToDate('');
+    setCursors([]);
+  };
+
   return (
     <div className="content-container">
       <PageHeader eyebrow="SECURITY AUDIT" title="操作日志"
         description="追踪本机关键操作与资源变更，所有详情均已脱敏，日志只读且不可修改。"
-        actions={<>
-          <select className="select toolbar-select" aria-label="日志资源类型" value={targetType} onChange={(event) => { setTargetType(event.target.value as LocalAuditTargetType | ''); setCursors([]); }}>
-            <option value="">全部资源</option>
-            {LOCAL_AUDIT_TARGET_TYPES.map((type) => <option key={type} value={type}>{TARGET_LABELS[type]}</option>)}
-          </select>
-          <button type="button" className="button" onClick={() => setReload((value) => value + 1)} disabled={loading}><Icon name="activity" size={14} />{loading ? '读取中…' : '刷新'}</button>
-        </>} />
+        actions={
+          <button type="button" className="button" onClick={() => setReload((value) => value + 1)}
+            disabled={loading || Boolean(dateError)}>
+            <Icon name="activity" size={14} />{loading ? '读取中…' : '刷新'}
+          </button>
+        } />
 
-      <div className="security-banner"><Icon name="shield" size={16} /><span>不包含密码、Cookie、令牌或 URL 查询参数，仅用于本地安全审计。</span><span className="audit-count">{events.length} 条记录</span></div>
+      <section className="surface-card audit-filter-bar" aria-label="日志筛选条件">
+        <label className="field audit-filter-field audit-filter-type">
+          <span>资源类型</span>
+          <select className="select" aria-label="日志资源类型" value={targetType}
+            onChange={(event) => {
+              setTargetType(event.target.value as LocalAuditTargetType | '');
+              setProfileId('');
+              resetPagination();
+            }}>
+            <option value="">全部资源</option>
+            {LOCAL_AUDIT_TARGET_TYPES.map((type) => (
+              <option key={type} value={type}>{TARGET_LABELS[type]}</option>
+            ))}
+          </select>
+        </label>
+        <label className="field audit-filter-field audit-filter-profile">
+          <span>环境</span>
+          <select className="select" aria-label="日志环境" value={profileId}
+            onChange={(event) => {
+              setProfileId(event.target.value);
+              if (event.target.value) setTargetType('profile');
+              resetPagination();
+            }}>
+            <option value="">全部环境</option>
+            {profiles.map((profile) => (
+              <option key={profile.id} value={profile.id}>{profile.name}</option>
+            ))}
+          </select>
+        </label>
+        <label className="field audit-filter-field audit-filter-action">
+          <span>操作</span>
+          <select className="select" aria-label="日志操作" value={action}
+            onChange={(event) => { setAction(event.target.value); resetPagination(); }}>
+            <option value="">全部操作</option>
+            {ACTION_OPTIONS.map(([value, label]) => (
+              <option key={value} value={value}>{label}</option>
+            ))}
+          </select>
+        </label>
+        <label className="field audit-filter-field audit-filter-date">
+          <span>开始日期</span>
+          <input className="input" type="date" aria-label="日志开始日期" value={fromDate}
+            max={toDate || undefined}
+            onChange={(event) => { setFromDate(event.target.value); resetPagination(); }} />
+        </label>
+        <label className="field audit-filter-field audit-filter-date">
+          <span>结束日期</span>
+          <input className="input" type="date" aria-label="日志结束日期" value={toDate}
+            min={fromDate || undefined}
+            onChange={(event) => { setToDate(event.target.value); resetPagination(); }} />
+        </label>
+        <div className="audit-filter-reset">
+          <button type="button" className="button small" disabled={!hasFilters} onClick={clearFilters}>
+            清除筛选
+          </button>
+        </div>
+      </section>
+      {dateError && <p className="form-error audit-date-error" role="alert">{dateError}</p>}
+
+      <div className="security-banner">
+        <Icon name="shield" size={16} />
+        <span>不包含密码、Cookie、令牌或 URL 查询参数，仅用于本地安全审计。</span>
+        <span className="audit-count">本页 {events.length} 条记录</span>
+      </div>
 
       <section className="surface-card table-card">
         <div className="table-scroll"><table className="data-table">
@@ -141,8 +248,16 @@ export function AuditPage() {
                 <td className="detail-cell">{event.detail ? JSON.stringify(event.detail) : '—'}</td>
               </tr>
             ))}
-            {loading && events.length === 0 && <tr><td colSpan={5}><div className="table-empty"><span className="loading-spinner" /><p>正在读取操作记录…</p></div></td></tr>}
-            {!loading && events.length === 0 && <tr><td colSpan={5}><div className="table-empty"><Icon name="scroll" size={26} /><p>暂无匹配的操作记录</p></div></td></tr>}
+            {loading && <tr><td colSpan={5}><div className="table-empty"><span className="loading-spinner" /><p>正在读取操作记录…</p></div></td></tr>}
+            {!loading && dateError && <tr><td colSpan={5}><div className="table-empty"><Icon name="scroll" size={26} /><p>请先修正日期范围，再查询操作记录。</p></div></td></tr>}
+            {!loading && !dateError && loadError && (
+              <tr><td colSpan={5}><div className="table-empty audit-error-state"><Icon name="alert" size={26} /><p>{loadError}</p>
+                <button type="button" className="button small" onClick={() => setReload((value) => value + 1)}>重试</button>
+              </div></td></tr>
+            )}
+            {!loading && !dateError && !loadError && events.length === 0 && (
+              <tr><td colSpan={5}><div className="table-empty"><Icon name="scroll" size={26} /><p>暂无匹配的操作记录</p></div></td></tr>
+            )}
           </tbody>
         </table></div>
         <div className="table-footer"><span>每页最多 {PAGE_SIZE} 条 · 按时间倒序</span><div className="pagination">

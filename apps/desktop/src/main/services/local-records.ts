@@ -6,7 +6,7 @@ import type {
   LocalAuditTargetType,
   Uuid,
 } from '@shadowedge/core';
-import { LOCAL_AUDIT_TARGET_TYPES } from '@shadowedge/core';
+import { LOCAL_AUDIT_TARGET_TYPES, ShadowEdgeError } from '@shadowedge/core';
 import { allRows, type ShadowEdgeDb } from './db.js';
 
 const SENSITIVE_DETAIL_KEY =
@@ -73,6 +73,15 @@ function parseDetail(value: string | null): Record<string, unknown> | undefined 
   }
 }
 
+function normalizeTimestamp(value: string | undefined, label: string): string | undefined {
+  if (value === undefined) return undefined;
+  const timestamp = Date.parse(value);
+  if (!Number.isFinite(timestamp)) {
+    throw new ShadowEdgeError('E_INVALID_INPUT', `审计${label}无效`);
+  }
+  return new Date(timestamp).toISOString();
+}
+
 /** 本地审计日志：只追加记录；读写边界均脱敏，避免历史记录绕过展示层过滤。 */
 export class AuditLog {
   constructor(private readonly handle: ShadowEdgeDb) {}
@@ -116,6 +125,27 @@ export class AuditLog {
     if (query.targetId) {
       clauses.push('target_id = ?');
       params.push(query.targetId);
+    }
+    if (query.action !== undefined) {
+      const action = query.action.trim();
+      if (!action || action.length > 128) {
+        throw new ShadowEdgeError('E_INVALID_INPUT', '审计操作筛选无效');
+      }
+      clauses.push('action = ?');
+      params.push(action);
+    }
+    const fromAt = normalizeTimestamp(query.fromAt, '开始时间');
+    const toAt = normalizeTimestamp(query.toAt, '结束时间');
+    if (fromAt && toAt && Date.parse(fromAt) >= Date.parse(toAt)) {
+      throw new ShadowEdgeError('E_INVALID_INPUT', '审计时间范围无效');
+    }
+    if (fromAt) {
+      clauses.push('at >= ?');
+      params.push(fromAt);
+    }
+    if (toAt) {
+      clauses.push('at < ?');
+      params.push(toAt);
     }
     const where = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
     const rows = allRows<AuditRow>(

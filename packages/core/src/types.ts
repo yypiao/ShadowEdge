@@ -998,6 +998,11 @@ export interface LocalAuditEvent {
 export interface LocalAuditQuery {
   targetType?: LocalAuditTargetType;
   targetId?: string;
+  action?: string;
+  /** 发生时间下限（含），ISO 时间。 */
+  fromAt?: IsoDateTime;
+  /** 发生时间上限（不含），ISO 时间。 */
+  toAt?: IsoDateTime;
   /** 稳定游标：仅返回 seq 小于该值的更早记录。 */
   beforeSeq?: number;
   limit?: number;
