@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react';
 
 export type IconName =
-  | 'activity' | 'alert' | 'check' | 'chevron' | 'clock' | 'cpu' | 'download'
+  | 'activity' | 'alert' | 'bell' | 'check' | 'chevron' | 'clock' | 'cpu' | 'download'
   | 'folder' | 'globe' | 'grip' | 'key' | 'layers' | 'more' | 'pencil' | 'play'
   | 'plus' | 'search' | 'settings' | 'shield' | 'square' | 'table' | 'trash'
   | 'upload' | 'workflow' | 'scroll' | 'users' | 'star';
@@ -9,6 +9,7 @@ export type IconName =
 const paths: Record<IconName, ReactNode> = {
   activity: <><path d="M3 12h4l3-8 4 16 3-8h4" /></>,
   alert: <><circle cx="12" cy="12" r="9" /><path d="M12 8v5m0 3h.01" /></>,
+  bell: <><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9" /><path d="M10 21h4" /></>,
   check: <><circle cx="12" cy="12" r="9" /><path d="m8 12 2.5 2.5L16 9" /></>,
   chevron: <path d="m9 6 6 6-6 6" />,
   clock: <><circle cx="12" cy="12" r="9" /><path d="M12 7v5l3 2" /></>,

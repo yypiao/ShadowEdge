@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import junjieMark from '../assets/junjie-mark.png';
 import { Icon, type IconName } from '../components/Icon.js';
 import { Toasts } from '../components/Toasts.js';
+import { NotificationCenterDialog } from '../components/NotificationCenterDialog.js';
 import { errorMessage, useStore } from '../store.js';
 import { ProfilesPage } from './ProfilesPage.js';
 import { AccountsPage } from './AccountsPage.js';
@@ -38,6 +39,8 @@ const NAV_SECTIONS: ReadonlyArray<{
 export function App() {
   const { sidebar, setSidebar, profiles, proxies, setProfiles, setGroups, setProxies, setProxyHealth, setProxyRoute, toast } = useStore();
   const [initialLoad, setInitialLoad] = useState<InitialLoad>({ status: 'loading' });
+  const [notificationCenterOpen, setNotificationCenterOpen] = useState(false);
+  const unreadNotificationCount = useStore((state) => state.notifications.filter((item) => !item.read).length);
 
   const loadInitialData = useCallback(async (background = false) => {
     // 后台同步只更新数据，不能卸载当前页面，否则弹窗、输入内容和滚动位置都会丢失。
@@ -115,7 +118,17 @@ export function App() {
       <main className="app-main">
         <header className="app-topbar">
           <div className="breadcrumb"><span>{currentSection?.label}</span><Icon name="chevron" /><strong>{currentTab?.label}</strong></div>
-          <div className="local-badge"><Icon name="shield" size={13} />本地加密 · 云端同步可选</div>
+          <div className="topbar-actions">
+            <button type="button" className="notification-bell" aria-label={`通知中心，${unreadNotificationCount} 条未读`}
+              aria-haspopup="dialog" aria-expanded={notificationCenterOpen} aria-controls="notification-center" title="通知中心"
+              onClick={() => setNotificationCenterOpen(true)}>
+              <Icon name="bell" size={17} />
+              {unreadNotificationCount > 0 && (
+                <span className="notification-badge" aria-hidden="true">{unreadNotificationCount}</span>
+              )}
+            </button>
+            <div className="local-badge"><Icon name="shield" size={13} />本地加密 · 云端同步可选</div>
+          </div>
         </header>
         <div className="app-content">
           {sidebar === 'team' ? <TeamPage onOpenAccountSettings={() => setSidebar('settings')} /> : <>
@@ -143,7 +156,13 @@ export function App() {
           </>}
         </div>
       </main>
-      <Toasts />
+      {notificationCenterOpen && (
+        <NotificationCenterDialog
+          onClose={() => setNotificationCenterOpen(false)}
+          onOpenAudit={() => { setNotificationCenterOpen(false); setSidebar('audit'); }}
+        />
+      )}
+      {!notificationCenterOpen && <Toasts />}
     </div>
   );
 }
