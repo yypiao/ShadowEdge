@@ -197,7 +197,7 @@ describe('HTTP CONNECT 隧道', () => {
   });
 });
 
-describe('双跳链路（上游 → 第二跳代理）', () => {
+describe('多跳链路（入口 → 中间节点 → 出口）', () => {
   it('HTTP CONNECT 上游 → HTTP 第二跳：恢复第一层暂停的 socket 并传输应用数据', async () => {
     const upstream = fakeHttpUpstream();
     const web = createServer((socket) => {
@@ -229,6 +229,46 @@ describe('双跳链路（上游 → 第二跳代理）', () => {
     expect(response.body).toBe('api.ip.sb');
     expect(upstream.targets[0]).toBe(`CONNECT 127.0.0.1:${secondHop.port()} HTTP/1.1`);
     expect(secondHop.targets[0]).toBe('CONNECT api.ip.sb:80 HTTP/1.1');
+  });
+
+  it('两个前置按顺序拨号，并在出口完成最后一次代理握手', async () => {
+    const entry = fakeHttpUpstream();
+    const middle = fakeHttpUpstream();
+    const exit = fakeSocks5(null);
+    servers.push(entry.server, middle.server, exit.server);
+    entry.server.listen(0, '127.0.0.1');
+    middle.server.listen(0, '127.0.0.1');
+    exit.server.listen(0, '127.0.0.1');
+    await Promise.all([
+      new Promise((resolve) => entry.server.once('listening', resolve)),
+      new Promise((resolve) => middle.server.once('listening', resolve)),
+      new Promise((resolve) => exit.server.once('listening', resolve)),
+    ]);
+
+    const socket = await openTunnel(
+      { protocol: 'socks5', host: '127.0.0.1', port: exit.port() },
+      { host: 'multi-hop.example', port: 80 },
+      {
+        upstreams: [
+          { protocol: 'http', host: '127.0.0.1', port: entry.port() },
+          { protocol: 'http', host: '127.0.0.1', port: middle.port() },
+        ],
+      },
+    );
+    const response = await httpGetOverSocket(
+      socket,
+      { host: 'multi-hop.example', port: 80, tls: false },
+      '/ip',
+    );
+
+    expect(response.status).toBe(200);
+    expect(response.body).toContain('multi-hop.example');
+    expect(entry.targets).toEqual([
+      `CONNECT 127.0.0.1:${middle.port()} HTTP/1.1`,
+    ]);
+    expect(middle.targets).toEqual([
+      `CONNECT 127.0.0.1:${exit.port()} HTTP/1.1`,
+    ]);
   });
 
   it('HTTP CONNECT 上游 → SOCKS5 第二跳：先 CONNECT 到第二跳端口，再完成 SOCKS5 握手', async () => {

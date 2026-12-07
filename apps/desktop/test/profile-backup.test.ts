@@ -298,6 +298,73 @@ describe('环境备份加密与导入', () => {
     expect(proxies.reveal(upstream!.id)).toBeUndefined();
   });
 
+  it('多级主备链导入时保持顺序、重新映射全部节点并同步旧字段', () => {
+    const envelope = JSON.parse(contents) as ProfileBackupEnvelope;
+    const { kek } = deriveKek(PASSPHRASE, envelope.kdf.salt, envelope.kdf.iterations);
+    const crypto = new EnvelopeCrypto(kek);
+    const payload = JSON.parse(crypto.unseal(
+      envelope.payload.ciphertext, envelope.payload.wrappedKey, envelope.payload.iv, 'profile-backup',
+    )) as { profile: BrowserProfile; proxies: Array<Record<string, unknown>> };
+    for (const id of ['primary-entry', 'primary-middle', 'backup-entry']) {
+      payload.proxies.push({
+        id, orgId: 'local', label: id, protocol: 'http', host: '127.0.0.1',
+        port: 7200, username: `${id}-user`, password: `${id}-secret`, tags: [],
+      });
+    }
+    payload.profile.proxyUpstreamIds = ['primary-entry', 'primary-middle'];
+    payload.profile.proxyUpstreamId = 'primary-middle';
+    payload.profile.backupProxyUpstreamIds = ['backup-entry'];
+    payload.profile.backupProxyUpstreamId = 'backup-entry';
+    const multiHop = JSON.stringify({
+      ...envelope, payload: crypto.seal(JSON.stringify(payload), 'profile-backup'),
+    });
+
+    const result = importProfileBackup(deps(), { contents: multiHop, passphrase: PASSPHRASE });
+    const primaryIds = result.profile.proxyUpstreamIds ?? [];
+    const backupIds = result.profile.backupProxyUpstreamIds ?? [];
+    expect(primaryIds).toHaveLength(2);
+    expect(backupIds).toHaveLength(1);
+    expect(primaryIds.every((id) => !id.startsWith('primary-'))).toBe(true);
+    expect(result.profile.proxyUpstreamId).toBe(primaryIds.at(-1));
+    expect(result.profile.backupProxyUpstreamId).toBe(backupIds[0]);
+    expect(primaryIds.map((id) => proxies.reveal(id))).toEqual([
+      'primary-entry-secret', 'primary-middle-secret',
+    ]);
+    expect(proxies.reveal(backupIds[0]!)).toBe('backup-entry-secret');
+    expect(profiles.get(result.profile.id)?.proxyUpstreamIds).toEqual(primaryIds);
+  });
+
+  it('主备两条链可分别达到 8 个节点（含出口），不受旧代理总数 8 的限制', () => {
+    const envelope = JSON.parse(contents) as ProfileBackupEnvelope;
+    const { kek } = deriveKek(PASSPHRASE, envelope.kdf.salt, envelope.kdf.iterations);
+    const crypto = new EnvelopeCrypto(kek);
+    const payload = JSON.parse(crypto.unseal(
+      envelope.payload.ciphertext, envelope.payload.wrappedKey, envelope.payload.iv, 'profile-backup',
+    )) as { profile: BrowserProfile; proxies: Array<Record<string, unknown>> };
+    const primaryIds = Array.from({ length: 7 }, (_, index) => `primary-${index + 1}`);
+    const backupIds = Array.from({ length: 7 }, (_, index) => `backup-${index + 1}`);
+    for (const id of [...primaryIds, ...backupIds]) {
+      payload.proxies.push({
+        id, orgId: 'local', label: id, protocol: 'http', host: '127.0.0.1',
+        port: 7300, tags: [],
+      });
+    }
+    payload.profile.proxyUpstreamIds = primaryIds;
+    payload.profile.proxyUpstreamId = primaryIds.at(-1);
+    payload.profile.backupProxyUpstreamIds = backupIds;
+    payload.profile.backupProxyUpstreamId = backupIds.at(-1);
+    const backup = JSON.stringify({
+      ...envelope, payload: crypto.seal(JSON.stringify(payload), 'profile-backup'),
+    });
+
+    const result = importProfileBackup(deps(), { contents: backup, passphrase: PASSPHRASE });
+    expect(result.profile.proxyUpstreamIds).toHaveLength(7);
+    expect(result.profile.backupProxyUpstreamIds).toHaveLength(7);
+    expect(result.profile.proxyUpstreamId).toBe(result.profile.proxyUpstreamIds?.at(-1));
+    expect(result.profile.backupProxyUpstreamId).toBe(result.profile.backupProxyUpstreamIds?.at(-1));
+    expect(proxies.list()).toHaveLength(16);
+  });
+
   it('Clash 节点备份只携带节点引用并在导入后重新映射 ID', () => {
     const clash = backupWithPrimaryProxy({
       protocol: 'http', host: '127.0.0.1', port: 0, provider: 'clash-verge',

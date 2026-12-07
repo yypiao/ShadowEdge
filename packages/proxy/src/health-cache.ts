@@ -20,7 +20,8 @@ export class ProxyHealthCache {
 
   invalidate(proxyId: Uuid): void {
     for (const key of this.entries.keys()) {
-      if (key === proxyId || key.startsWith(`${proxyId}\0`)) this.entries.delete(key);
+      // key 的第一段是出口，后续段是有序前置；修改任一节点都会改变整条链路的探测结果。
+      if (key.split('\0').includes(proxyId)) this.entries.delete(key);
     }
   }
 
@@ -28,9 +29,12 @@ export class ProxyHealthCache {
     proxyId: Uuid,
     loader: () => Promise<ProxyHealth>,
     forceRefresh = false,
-    upstreamId?: Uuid,
+    upstreamSelection: Uuid | Uuid[] = [],
   ): Promise<ProxyHealth> {
-    const key = upstreamId ? `${proxyId}\0${upstreamId}` : proxyId;
+    const upstreamIds = Array.isArray(upstreamSelection)
+      ? upstreamSelection
+      : upstreamSelection ? [upstreamSelection] : [];
+    const key = [proxyId, ...upstreamIds].join('\0');
     const at = this.now();
     const cached = this.entries.get(key);
     if (!forceRefresh && cached && at < cached.expiresAt) {

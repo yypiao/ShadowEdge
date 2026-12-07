@@ -1,6 +1,13 @@
 import type { BrowserProcessExit, BrowserProfile, LaunchOptions, LaunchResult, ProfileProxyStatus, ProxyHealth, ProxyResourceRoute, ProxyTunnelTarget, TabNetworkRouting, TabProxyMode, Uuid } from '@shadowedge/core';
 import type { BrowserContext, Page } from 'patchright';
-import { isTabProxyModeAllowed, LOCAL_BACKUP_PROXY_ID, ShadowEdgeError } from '@shadowedge/core';
+import {
+  compatUpstreamSelection,
+  getBackupUpstreamIds,
+  getProfileUpstreamIds,
+  isTabProxyModeAllowed,
+  LOCAL_BACKUP_PROXY_ID,
+  ShadowEdgeError,
+} from '@shadowedge/core';
 import {
   resolveLocalUpstream,
   startFailoverRelay,
@@ -42,8 +49,8 @@ export type { ChromiumCdpDriverOptions } from './drivers/chromium-cdp.js';
 
 export interface BrowserKernelDeps {
   /** 按 proxyId 解析出可用代理（含已解封凭据）。由 handlers 层从加密仓储提供。 */
-  resolveProxy?: (profileId: Uuid, proxyId: Uuid, upstreamId?: Uuid) => Promise<ResolvedUpstreamProxy | undefined>;
-  resolveProxyExit?: (proxyId: Uuid, forceRefresh?: boolean, upstreamId?: Uuid) => Promise<ProxyHealth | undefined>;
+  resolveProxy?: (profileId: Uuid, proxyId: Uuid, upstreamSelection?: Uuid | Uuid[]) => Promise<ResolvedUpstreamProxy | undefined>;
+  resolveProxyExit?: (proxyId: Uuid, forceRefresh?: boolean, upstreamSelection?: Uuid | Uuid[]) => Promise<ProxyHealth | undefined>;
   resolveProxyResourceRoutes?: (profileId: Uuid) => ProxyResourceRoute[];
   onProxyResourceRouteLearned?: (route: ProxyResourceRoute) => void;
   /** 内置本地备用出口；测试可注入受控本机代理，生产默认自动发现。 */
@@ -61,8 +68,8 @@ export interface BrowserKernelDeps {
  */
 export class BrowserKernel {
   private readonly drivers: KernelDriver[];
-  private readonly resolveProxy?: (profileId: Uuid, proxyId: Uuid, upstreamId?: Uuid) => Promise<ResolvedUpstreamProxy | undefined>;
-  private readonly resolveProxyExit?: (proxyId: Uuid, forceRefresh?: boolean, upstreamId?: Uuid) => Promise<ProxyHealth | undefined>;
+  private readonly resolveProxy?: (profileId: Uuid, proxyId: Uuid, upstreamSelection?: Uuid | Uuid[]) => Promise<ResolvedUpstreamProxy | undefined>;
+  private readonly resolveProxyExit?: (proxyId: Uuid, forceRefresh?: boolean, upstreamSelection?: Uuid | Uuid[]) => Promise<ProxyHealth | undefined>;
   private readonly resolveProxyResourceRoutes?: (profileId: Uuid) => ProxyResourceRoute[];
   private readonly onProxyResourceRouteLearned?: (route: ProxyResourceRoute) => void;
   private readonly resolveLocalBackup: () => ResolvedUpstreamProxy;
@@ -122,8 +129,10 @@ export class BrowserKernel {
     };
     let relayClosed = false;
     const releases: Array<() => Promise<void>> = [];
-    const resolveUpstream = async (proxyId: Uuid, upstreamId?: Uuid): Promise<ResolvedUpstreamProxy | undefined> => {
-      const resolved = await this.resolveProxy?.(profile.id, proxyId, upstreamId);
+    const resolveUpstream = async (proxyId: Uuid, upstreamIds: Uuid[] = []): Promise<ResolvedUpstreamProxy | undefined> => {
+      const resolved = await this.resolveProxy?.(
+        profile.id, proxyId, compatUpstreamSelection(upstreamIds),
+      );
       if (resolved?.release) releases.push(resolved.release);
       return resolved;
     };
@@ -149,7 +158,9 @@ export class BrowserKernel {
       backupExitAttempts += 1;
       failoverRelay.updateBackupExitStatus('checking');
       // 只有备用真正生效才强制实时探测；启动时的健康缓存不能冒充当前出口证据。
-      void this.resolveProxyExit(profile.backupProxyId, true, profile.backupProxyUpstreamId).then((health) => {
+      void this.resolveProxyExit(
+        profile.backupProxyId, true, compatUpstreamSelection(getBackupUpstreamIds(profile)),
+      ).then((health) => {
         if (relayClosed) return;
         if (!health?.exitIp) throw new Error('备用出口探测未返回 IP');
         failoverRelay?.updateBackupExit(health.exitIp, health.checkedAt);
@@ -168,21 +179,26 @@ export class BrowserKernel {
     try {
       if (primaryProxyId || backupEnabled) {
         let relayProxy: RelayProxy | undefined;
-        let firstHop: ResolvedUpstreamProxy['upstream'];
+        const primaryUpstreamIds = getProfileUpstreamIds(profile);
+        const backupUpstreamIds = getBackupUpstreamIds(profile);
+        let firstHops: ResolvedUpstreamProxy['upstreams'];
         let fallbackUpstream: ResolvedUpstreamProxy['fallbackUpstream'];
         if (primaryProxyId) {
           if (!this.resolveProxy) {
             throw new ShadowEdgeError('E_PROXY_UNREACHABLE', '环境已配置代理，但内核没有代理解析器，已阻止直连启动');
           }
-          const upstream = await resolveUpstream(primaryProxyId, profile.proxyUpstreamId);
+          const upstream = await resolveUpstream(primaryProxyId, primaryUpstreamIds);
           if (!upstream) {
             throw new ShadowEdgeError('E_PROXY_NOT_FOUND', '主代理无法解析，已阻止直连启动');
           }
           routeDisplay.primaryLabel = upstream.label;
           routeDisplay.primaryAddress = `${upstream.host}:${upstream.port}`;
-          const { upstream: resolvedFirstHop, fallbackUpstream: resolvedFallback, release: _primaryRelease, label: _primaryLabel, ...endpoint } = upstream;
+          const {
+            upstream: legacyFirstHop, upstreams, fallbackUpstream: resolvedFallback,
+            release: _primaryRelease, label: _primaryLabel, ...endpoint
+          } = upstream;
           relayProxy = endpoint;
-          firstHop = resolvedFirstHop;
+          firstHops = upstreams ?? (legacyFirstHop ? [legacyFirstHop] : undefined);
           fallbackUpstream = resolvedFallback;
         } else {
           routeDisplay.primaryLabel = '宿主机直连';
@@ -191,13 +207,20 @@ export class BrowserKernel {
           ? profile.backupProxyId === LOCAL_BACKUP_PROXY_ID
             ? await (async (): Promise<ResolvedUpstreamProxy> => {
               const local = this.resolveLocalBackup();
-              if (!profile.backupProxyUpstreamId) return local;
-              const resolvedHop = await resolveUpstream(profile.backupProxyUpstreamId);
-              if (!resolvedHop) throw new ShadowEdgeError('E_PROXY_NOT_FOUND', '备用前置代理无法解析');
-              const { upstream: _ignored, fallbackUpstream: _ignoredFallback, release: _release, label: _hopLabel, ...hop } = resolvedHop;
-              return { ...local, upstream: hop, fallbackUpstream: undefined };
+              if (backupUpstreamIds.length === 0) return local;
+              const hops: NonNullable<ResolvedUpstreamProxy['upstreams']> = [];
+              for (const upstreamId of backupUpstreamIds) {
+                const resolvedHop = await resolveUpstream(upstreamId);
+                if (!resolvedHop) throw new ShadowEdgeError('E_PROXY_NOT_FOUND', '备用前置代理无法解析');
+                const {
+                  upstream: _ignoredLegacy, upstreams: _ignored, fallbackUpstream: _ignoredFallback,
+                  release: _release, label: _hopLabel, ...hop
+                } = resolvedHop;
+                hops.push(hop);
+              }
+              return { ...local, upstreams: hops, fallbackUpstream: undefined };
             })()
-            : await resolveUpstream(profile.backupProxyId, profile.backupProxyUpstreamId)
+            : await resolveUpstream(profile.backupProxyId, backupUpstreamIds)
           : undefined;
         if (backupEnabled && !backup) {
           throw new ShadowEdgeError('E_PROXY_NOT_FOUND', '备用代理无法解析，已阻止直连启动');
@@ -207,20 +230,29 @@ export class BrowserKernel {
             ? '本地代理'
             : backup.label;
           routeDisplay.backupAddress = `${backup.host}:${backup.port}`;
-          const { upstream: backupFirstHop, fallbackUpstream: backupFallbackUpstream, release: _backupRelease, label: _backupLabel, ...backupProxy } = backup;
+          const {
+            upstream: legacyBackupHop, upstreams, fallbackUpstream: backupFallbackUpstream,
+            release: _backupRelease, label: _backupLabel, ...backupProxy
+          } = backup;
           failoverRelay = await startFailoverRelay(relayProxy, {
             profileId: profile.id,
             primaryProxyId,
             backupProxyId: profile.backupProxyId,
-            upstream: firstHop,
+            upstreams: firstHops,
             fallbackUpstream,
-            backup: { proxy: backupProxy, upstream: backupFirstHop, fallbackUpstream: backupFallbackUpstream },
+            backup: {
+              proxy: backupProxy,
+              upstreams: upstreams ?? (legacyBackupHop ? [legacyBackupHop] : undefined),
+              fallbackUpstream: backupFallbackUpstream,
+            },
             enabled: profile.proxyFailover?.enabled ?? true,
             resourceRoutes: this.resolveProxyResourceRoutes?.(profile.id) ?? [],
             // 只有具备完整链路实时检查时才允许把多主机失败合并为全局备用。
             globalFailover: this.resolveProxyExit !== undefined,
             checkPrimary: primaryProxyId && this.resolveProxyExit ? async () => {
-              const health = await this.resolveProxyExit?.(primaryProxyId, true, profile.proxyUpstreamId);
+              const health = await this.resolveProxyExit?.(
+                primaryProxyId, true, compatUpstreamSelection(primaryUpstreamIds),
+              );
               return health?.reachable === true;
             } : undefined,
             onResourceRouteLearned: (route) => this.onProxyResourceRouteLearned?.(route),
@@ -233,7 +265,7 @@ export class BrowserKernel {
           });
           relay = failoverRelay;
         } else if (relayProxy) {
-          relay = await startRelay(relayProxy, { upstream: firstHop, fallbackUpstream });
+          relay = await startRelay(relayProxy, { upstreams: firstHops, fallbackUpstream });
         }
         if (relay) proxy = { server: relay.server };
       }

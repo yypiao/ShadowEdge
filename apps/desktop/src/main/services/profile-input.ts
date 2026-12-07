@@ -1,11 +1,15 @@
 import type { FingerprintEnvironmentOverrides, ProfileAppearance, ProfileCreateInput, ProfileUpdateInput } from '@shadowedge/core';
 import {
+  backupUpstreamFields,
   DEFAULT_PROFILE_BACKUP_PROXY_ID,
   DEFAULT_PROFILE_PROXY_ID,
   DIRECT_PROXY_ID,
+  normalizeUpstreamIds,
   PROFILE_APPEARANCE_COLORS,
   PROFILE_APPEARANCE_ICONS,
+  selectedUpstreamIds,
   ShadowEdgeError,
+  upstreamFields,
 } from '@shadowedge/core';
 
 function normalizeCreateProxyId(value: string | undefined): string | undefined {
@@ -56,6 +60,16 @@ export function normalizeStartupUrls(urls: string[] | undefined): string[] {
 
 export function normalizeCreateInput(input: ProfileCreateInput): ProfileCreateInput {
   const proxyId = normalizeCreateProxyId(input.proxyId);
+  const primaryUpstreamIds = proxyId
+    ? selectedUpstreamIds(input)
+    : [];
+  const backupProxyId = normalizeCreateBackupProxyId(input.backupProxyId, proxyId);
+  const backupUpstreamIds = backupProxyId
+    ? selectedUpstreamIds({
+      proxyUpstreamIds: input.backupProxyUpstreamIds,
+      proxyUpstreamId: input.backupProxyUpstreamId,
+    })
+    : [];
   return {
     ...input,
     name: normalizeProfileName(input.name),
@@ -65,11 +79,32 @@ export function normalizeCreateInput(input: ProfileCreateInput): ProfileCreateIn
     notes: normalizeNotes(input.notes),
     platformTag: normalizePlatformTag(input.platformTag),
     proxyId,
-    backupProxyId: normalizeCreateBackupProxyId(input.backupProxyId, proxyId),
+    ...upstreamFields(primaryUpstreamIds),
+    backupProxyId,
+    ...backupUpstreamFields(backupUpstreamIds),
   };
 }
 
 export function normalizeUpdateInput(patch: ProfileUpdateInput): ProfileUpdateInput {
+  // 新数组的 undefined 表示“不修改”；旧字段显式传 undefined 仍承担历史上的清除语义。
+  const hasPrimaryChain = patch.proxyUpstreamIds !== undefined ||
+    (patch.proxyUpstreamIds === undefined &&
+      Object.prototype.hasOwnProperty.call(patch, 'proxyUpstreamId'));
+  const hasBackupChain = patch.backupProxyUpstreamIds !== undefined ||
+    (patch.backupProxyUpstreamIds === undefined &&
+      Object.prototype.hasOwnProperty.call(patch, 'backupProxyUpstreamId'));
+  const primaryUpstreamIds = hasPrimaryChain
+    ? normalizeUpstreamIds(
+      patch.proxyUpstreamIds !== undefined ? patch.proxyUpstreamIds : patch.proxyUpstreamId,
+    )
+    : undefined;
+  const backupUpstreamIds = hasBackupChain
+    ? normalizeUpstreamIds(
+      patch.backupProxyUpstreamIds !== undefined
+        ? patch.backupProxyUpstreamIds
+        : patch.backupProxyUpstreamId,
+    )
+    : undefined;
   return {
     ...(patch.name === undefined ? {} : { name: normalizeProfileName(patch.name) }),
     ...(Object.prototype.hasOwnProperty.call(patch, 'appearance')
@@ -82,11 +117,11 @@ export function normalizeUpdateInput(patch: ProfileUpdateInput): ProfileUpdateIn
     ...(patch.favorite === undefined ? {} : { favorite: patch.favorite }),
     ...(Object.prototype.hasOwnProperty.call(patch, 'proxyId')
       ? { proxyId: normalizeUpdateProxyId(patch.proxyId) } : {}),
-    ...(Object.prototype.hasOwnProperty.call(patch, 'proxyUpstreamId') ? { proxyUpstreamId: patch.proxyUpstreamId } : {}),
+    ...(primaryUpstreamIds === undefined ? {} : upstreamFields(primaryUpstreamIds)),
     ...(Object.prototype.hasOwnProperty.call(patch, 'backupProxyId')
       ? { backupProxyId: patch.backupProxyId === '' || patch.backupProxyId === DIRECT_PROXY_ID
         ? undefined : patch.backupProxyId } : {}),
-    ...(Object.prototype.hasOwnProperty.call(patch, 'backupProxyUpstreamId') ? { backupProxyUpstreamId: patch.backupProxyUpstreamId } : {}),
+    ...(backupUpstreamIds === undefined ? {} : backupUpstreamFields(backupUpstreamIds)),
     ...(Object.prototype.hasOwnProperty.call(patch, 'proxyFailover') ? { proxyFailover: patch.proxyFailover } : {}),
     ...(patch.startupUrls === undefined ? {} : { startupUrls: normalizeStartupUrls(patch.startupUrls) }),
     ...(patch.notes === undefined ? {} : { notes: normalizeNotes(patch.notes) }),

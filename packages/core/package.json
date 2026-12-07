@@ -23,6 +23,10 @@
       "types": "./dist/proxy.d.ts",
       "import": "./dist/proxy.js"
     },
+    "./proxy-chain": {
+      "types": "./dist/proxy-chain.d.ts",
+      "import": "./dist/proxy-chain.js"
+    },
     "./audit": {
       "types": "./dist/audit.d.ts",
       "import": "./dist/audit.js"

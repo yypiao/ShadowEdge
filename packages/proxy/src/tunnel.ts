@@ -232,6 +232,30 @@ export interface UpstreamHop {
   password?: string;
 }
 
+type ProxyEndpoint = TunnelTarget & {
+  protocol: 'http' | 'socks5';
+  username?: string;
+  password?: string;
+};
+
+async function proxyHandshakeOver(
+  socket: Socket,
+  proxy: ProxyEndpoint,
+  target: TunnelTarget,
+  timeoutMs: number,
+): Promise<Socket> {
+  return proxy.protocol === 'socks5'
+    ? socks5HandshakeOver(socket, proxy, target, timeoutMs)
+    : httpConnectOver(socket, proxy, target, timeoutMs);
+}
+
+function selectedUpstreams(options: {
+  upstream?: UpstreamHop;
+  upstreams?: UpstreamHop[];
+}): UpstreamHop[] {
+  return options.upstreams ?? (options.upstream ? [options.upstream] : []);
+}
+
 /**
  * 经上游代理把 TCP 隧道打到第二跳代理的端口上。
  * 返回的 socket 已对准第二跳，调用方在其上继续跑第二跳自己的协议握手。
@@ -247,25 +271,28 @@ export async function connectViaUpstream(
 }
 
 /**
- * 统一隧道入口：可选上游一跳（本地翻墙代理），再跑目标代理自己的协议握手。
- * 覆盖「直连」「双跳（本地 → 海外静态）」两种拓扑。
+ * 统一隧道入口：upstreams 按入口 → 靠近出口的前一跳排序，最后与出口代理握手。
+ * 每一跳只连接下一跳的代理端口，目标网站请求始终由最终出口发出。
  */
 export async function openTunnel(
-  proxy: TunnelTarget & { protocol: 'http' | 'socks5'; username?: string; password?: string },
+  proxy: ProxyEndpoint,
   target: TunnelTarget,
-  options: TunnelOptions & { upstream?: UpstreamHop } = {},
+  options: TunnelOptions & { upstream?: UpstreamHop; upstreams?: UpstreamHop[] } = {},
 ): Promise<Socket> {
   const timeoutMs = options.timeoutMs ?? 10000;
-  if (!options.upstream) {
+  const upstreams = selectedUpstreams(options);
+  if (upstreams.length === 0) {
     return proxy.protocol === 'socks5'
       ? connectViaSocks5(proxy, target, { timeoutMs })
       : connectViaHttp(proxy, target, { timeoutMs });
   }
-  const socket = await connectViaUpstream(options.upstream, { host: proxy.host, port: proxy.port }, { timeoutMs });
+  let socket = await connectTcp(upstreams[0]!, timeoutMs, '前置代理连接');
   try {
-    return proxy.protocol === 'socks5'
-      ? await socks5HandshakeOver(socket, proxy, target, timeoutMs)
-      : await httpConnectOver(socket, proxy, target, timeoutMs);
+    for (const [index, upstream] of upstreams.entries()) {
+      const next = upstreams[index + 1] ?? proxy;
+      socket = await proxyHandshakeOver(socket, upstream, next, timeoutMs);
+    }
+    return await proxyHandshakeOver(socket, proxy, target, timeoutMs);
   } catch (error) {
     socket.destroy();
     throw error;
@@ -277,19 +304,28 @@ export async function openTunnel(
  * 已连上代理后的认证、目标握手或应用错误绝不换路重放。
  */
 export function createTunnelConnector(
-  proxy: TunnelTarget & { protocol: 'http' | 'socks5'; username?: string; password?: string },
-  options: TunnelOptions & { upstream?: UpstreamHop; fallbackUpstream?: UpstreamHop } = {},
+  proxy: ProxyEndpoint,
+  options: TunnelOptions & {
+    upstream?: UpstreamHop;
+    upstreams?: UpstreamHop[];
+    fallbackUpstream?: UpstreamHop;
+  } = {},
 ): (target: TunnelTarget) => Promise<Socket> {
   const timeoutMs = options.timeoutMs ?? 10000;
+  const explicitUpstreams = selectedUpstreams(options);
   let fallbackRequired = false;
   let pendingDecision: Promise<void> | undefined;
-  const openSelected = (target: TunnelTarget): Promise<Socket> => openTunnel(proxy, target, {
-    timeoutMs,
-    upstream: options.upstream ?? (fallbackRequired ? options.fallbackUpstream : undefined),
-  });
+  const openSelected = (target: TunnelTarget): Promise<Socket> => {
+    const upstreams = explicitUpstreams.length > 0
+      ? explicitUpstreams
+      : fallbackRequired && options.fallbackUpstream ? [options.fallbackUpstream] : [];
+    return openTunnel(proxy, target, { timeoutMs, upstreams });
+  };
 
   return async (target) => {
-    if (options.upstream || !options.fallbackUpstream || fallbackRequired) return openSelected(target);
+    if (explicitUpstreams.length > 0 || !options.fallbackUpstream || fallbackRequired) {
+      return openSelected(target);
+    }
     if (pendingDecision) {
       await pendingDecision;
       return openSelected(target);

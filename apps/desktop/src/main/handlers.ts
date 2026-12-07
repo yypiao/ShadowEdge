@@ -32,9 +32,14 @@ import type {
 import {
   CURRENT_FINGERPRINT_INJECTION_VERSION,
   CURRENT_PLATFORM_POLICY_CATALOG_VERSION,
+  compatUpstreamSelection,
   DIRECT_PROXY_ID,
+  getBackupUpstreamIds,
+  getProfileUpstreamIds,
   LOCAL_BACKUP_PROXY_ID,
+  normalizeUpstreamIds,
   STARTUP_IP_CHECK_URL,
+  selectedUpstreamIds,
   err,
   ok,
   ShadowEdgeError,
@@ -126,7 +131,9 @@ export interface HandlerDeps {
   /** 测试注入本地检查页；生产固定使用 Core 定义的出口 IP 检查地址。 */
   ipCheckUrl?: string;
   /** 测试注入确定性的链路探测；生产始终使用真实代理健康检查。 */
-  probeProxyHealth?: (proxyId: Uuid, forceRefresh: boolean, upstreamId?: Uuid) => Promise<ProxyHealth>;
+  probeProxyHealth?: (
+    proxyId: Uuid, forceRefresh: boolean, upstreamSelection?: Uuid | Uuid[],
+  ) => Promise<ProxyHealth>;
   /** 生产环境传 userData/rpa；测试缺省使用仓库已忽略的 data/rpa。 */
   rpaArtifactsDir?: string;
   /** 所有浏览器目录的唯一托管根；生产传 userData/profiles。 */
@@ -193,9 +200,12 @@ async function settleConcurrent<Input, Output>(
 export async function resolveDesktopProxy(
   deps: HandlerDeps,
   proxyId: Uuid,
-  upstreamId?: Uuid,
+  upstreamSelection?: Uuid | Uuid[],
 ): Promise<ResolvedUpstreamProxy> {
-  if (upstreamId === proxyId) {
+  const upstreamIds = typeof upstreamSelection === 'string'
+    ? normalizeUpstreamIds([upstreamSelection])
+    : normalizeUpstreamIds(upstreamSelection);
+  if (upstreamIds.includes(proxyId)) {
     throw new ShadowEdgeError('E_PROXY_INVALID', '前置代理不能与出口代理相同');
   }
   const releases: Array<() => Promise<void>> = [];
@@ -211,15 +221,14 @@ export async function resolveDesktopProxy(
     if (firstError) throw firstError;
   };
   try {
-    let endpoint: ResolvedUpstreamProxy;
     let clashExit = false;
-    if (proxyId === LOCAL_BACKUP_PROXY_ID) {
-      // 内置本地代理不是代理库凭据；主备入口共用同一套自动发现与显式前置链路。
-      endpoint = { ...resolveLocalUpstream(), label: '本地代理' };
-    } else {
-      const credential = deps.proxyRepo.get(proxyId);
-      if (!credential) throw new ShadowEdgeError('E_PROXY_NOT_FOUND', `代理 ${proxyId} 不存在`);
-      clashExit = credential.provider === 'clash-verge';
+    const resolveEndpoint = async (id: Uuid): Promise<ResolvedUpstreamProxy> => {
+      if (id === LOCAL_BACKUP_PROXY_ID) {
+        // 内置本地代理不是代理库凭据；主备入口共用同一套自动发现与显式前置链路。
+        return { ...resolveLocalUpstream(), label: '本地代理' };
+      }
+      const credential = deps.proxyRepo.get(id);
+      if (!credential) throw new ShadowEdgeError('E_PROXY_NOT_FOUND', `代理 ${id} 不存在`);
       if (credential.provider === 'clash-verge') {
         if (!credential.externalRef) {
           throw new ShadowEdgeError('E_PROXY_INVALID', 'Clash Verge 节点引用缺失，请重新选择节点');
@@ -228,36 +237,34 @@ export async function resolveDesktopProxy(
           throw new ShadowEdgeError('E_PROXY_PROVIDER_UNAVAILABLE', 'Clash Verge 路由服务未启用', { retryable: true });
         }
         const lease = await deps.mihomoRoutes.acquire(credential.externalRef);
-        endpoint = { ...lease.endpoint, label: credential.label };
         releases.push(lease.release);
-      } else {
-        endpoint = {
-          protocol: credential.protocol === 'socks5' ? 'socks5' : 'http',
-          host: credential.host,
-          port: credential.port,
-          label: credential.label,
-          username: credential.username,
-          password: deps.proxyRepo.reveal(proxyId),
-        };
+        return { ...lease.endpoint, label: credential.label };
       }
-    }
-    let upstream: ResolvedUpstreamProxy['upstream'];
-    if (upstreamId) {
-      const resolvedHop = await resolveDesktopProxy(deps, upstreamId);
-      const {
-        upstream: _nestedUpstream,
-        fallbackUpstream: _fallbackUpstream,
-        label: _upstreamLabel,
-        release: upstreamRelease,
-        ...hop
-      } = resolvedHop;
-      if (upstreamRelease) releases.push(upstreamRelease);
-      upstream = hop;
+      return {
+        protocol: credential.protocol === 'socks5' ? 'socks5' : 'http',
+        host: credential.host,
+        port: credential.port,
+        label: credential.label,
+        username: credential.username,
+        password: deps.proxyRepo.reveal(id),
+      };
+    };
+    const endpoint = await resolveEndpoint(proxyId);
+    clashExit = proxyId !== LOCAL_BACKUP_PROXY_ID &&
+      deps.proxyRepo.get(proxyId)?.provider === 'clash-verge';
+    const upstreams: ResolvedUpstreamProxy['upstreams'] = [];
+    for (const upstreamId of upstreamIds) {
+      const resolvedHop = await resolveEndpoint(upstreamId);
+      const { label: _upstreamLabel, release: _upstreamRelease, ...hop } = resolvedHop;
+      upstreams.push(hop);
     }
     return {
       ...endpoint,
-      upstream,
-      fallbackUpstream: !upstream && proxyId !== LOCAL_BACKUP_PROXY_ID && !clashExit ? resolveLocalUpstream() : undefined,
+      // 旧字段表示“最靠近出口的前一跳”；单前置时与 upstreams[0] 相同。
+      upstream: upstreams.at(-1),
+      upstreams: upstreams.length > 0 ? upstreams : undefined,
+      fallbackUpstream: upstreams.length === 0 && proxyId !== LOCAL_BACKUP_PROXY_ID && !clashExit
+        ? resolveLocalUpstream() : undefined,
       release: releases.length > 0 ? release : undefined,
     };
   } catch (error) {
@@ -269,7 +276,9 @@ export async function resolveDesktopProxy(
 
 export function createDesktopKernel(
   deps: HandlerDeps,
-  resolveProxyExit?: (proxyId: Uuid, forceRefresh?: boolean, upstreamId?: Uuid) => Promise<ProxyHealth>,
+  resolveProxyExit?: (
+    proxyId: Uuid, forceRefresh?: boolean, upstreamSelection?: Uuid | Uuid[],
+  ) => Promise<ProxyHealth>,
   onBrowserExit?: (profileId: Uuid) => void,
 ): BrowserKernel {
   return new BrowserKernel({
@@ -338,7 +347,7 @@ export function createHandlers(deps: HandlerDeps): Handlers {
   });
   const kernel = deps.kernel ?? createDesktopKernel(
     deps,
-    (proxyId, forceRefresh, upstreamId) => getProxyHealth(proxyId, forceRefresh, upstreamId),
+    (proxyId, forceRefresh, upstreamIds) => getProxyHealth(proxyId, forceRefresh, upstreamIds),
     (profileId) => { void passkeys.detachProfile(profileId); },
   );
   const tabTrackers = new Map<Uuid, () => void>();
@@ -353,7 +362,7 @@ export function createHandlers(deps: HandlerDeps): Handlers {
   const proxyRecovery = new ProxyRecoveryMonitor({
     checkPrimary: (profileId, proxyId) => {
       const profile = deps.profileRepo.get(profileId);
-      return getProxyHealth(proxyId, true, profile?.proxyUpstreamId);
+      return getProxyHealth(proxyId, true, profile ? getProfileUpstreamIds(profile) : []);
     },
     emitHealth: (health) => deps.emit('proxy:health', health),
     isActive: (profileId) => kernel.isActive(profileId),
@@ -418,12 +427,21 @@ export function createHandlers(deps: HandlerDeps): Handlers {
   const HEALTH_CACHE_TTL_MS = 5 * 60 * 1000;
   const healthCache = new ProxyHealthCache(HEALTH_CACHE_TTL_MS);
 
-  const getProxyHealth = async (proxyId: Uuid, forceRefresh = false, upstreamId?: Uuid) => {
+  const getProxyHealth = async (
+    proxyId: Uuid,
+    forceRefresh = false,
+    upstreamSelection?: Uuid | Uuid[],
+  ) => {
+    const upstreamIds = typeof upstreamSelection === 'string'
+      ? normalizeUpstreamIds([upstreamSelection])
+      : normalizeUpstreamIds(upstreamSelection);
     if (proxyId !== LOCAL_BACKUP_PROXY_ID) requireProfileProxy(proxyId);
-    if (deps.probeProxyHealth) return deps.probeProxyHealth(proxyId, forceRefresh, upstreamId);
+    if (deps.probeProxyHealth) {
+      return deps.probeProxyHealth(proxyId, forceRefresh, compatUpstreamSelection(upstreamIds));
+    }
     return healthCache.get(proxyId, async () => {
-      const resolved = await resolveDesktopProxy(deps, proxyId, upstreamId);
-      const { upstream, fallbackUpstream, release, ...endpoint } = resolved;
+      const resolved = await resolveDesktopProxy(deps, proxyId, upstreamIds);
+      const { upstreams, fallbackUpstream, release, ...endpoint } = resolved;
       try {
         const stored = proxyId === LOCAL_BACKUP_PROXY_ID ? undefined : deps.proxyRepo.get(proxyId);
         if (proxyId !== LOCAL_BACKUP_PROXY_ID && !stored) {
@@ -440,20 +458,23 @@ export function createHandlers(deps: HandlerDeps): Handlers {
           protocol: endpoint.protocol, host: endpoint.host, port: endpoint.port,
           username: endpoint.username, tags: [],
         };
-        const options = stored?.provider === 'clash-verge' || proxyId === LOCAL_BACKUP_PROXY_ID
-          ? { upstream }
-          : { upstream, fallbackUpstream };
+        const options = upstreams && upstreams.length > 1
+          ? { upstreams, fallbackUpstream }
+          : { upstream: upstreams?.[0], fallbackUpstream };
         return await proxyManager.check(credential, endpoint.password, options);
       } finally {
         await release?.();
       }
-    }, forceRefresh, upstreamId);
+    }, forceRefresh, upstreamIds);
   };
 
   /** 用户主动检测需要看到“不可用”结果；启动闸门等内部调用仍接收异常。 */
-  const checkSavedProxy = async (proxyId: Uuid, upstreamId?: Uuid): Promise<ProxyHealth> => {
+  const checkSavedProxy = async (
+    proxyId: Uuid,
+    upstreamSelection?: Uuid | Uuid[],
+  ): Promise<ProxyHealth> => {
     try {
-      return await getProxyHealth(proxyId, true, upstreamId);
+      return await getProxyHealth(proxyId, true, upstreamSelection);
     } catch (error) {
       if (isShadowEdgeError(error) && error.code === 'E_PROXY_UNREACHABLE') {
         return {
@@ -472,11 +493,11 @@ export function createHandlers(deps: HandlerDeps): Handlers {
     proxyId: Uuid | undefined,
     overrides: Partial<FingerprintProfile> | undefined,
     timeoutMs?: number,
-    upstreamId?: Uuid,
+    upstreamIds?: Uuid[],
   ) => {
     if (!proxyId) return overrides;
     let timer: NodeJS.Timeout | undefined;
-    const request = getProxyHealth(proxyId, false, upstreamId);
+    const request = getProxyHealth(proxyId, false, upstreamIds);
     const health = await (timeoutMs === undefined ? request : Promise.race([
       request,
       new Promise<never>((_resolve, reject) => {
@@ -493,10 +514,10 @@ export function createHandlers(deps: HandlerDeps): Handlers {
   const geoFollowForPreviewOrCreate = async (
     proxyId: Uuid | undefined,
     overrides: Partial<FingerprintProfile> | undefined,
-    upstreamId?: Uuid,
+    upstreamIds?: Uuid[],
   ) => {
     try {
-      return await geoFollowOverrides(proxyId, overrides, 3000, upstreamId);
+      return await geoFollowOverrides(proxyId, overrides, 3000, upstreamIds);
     } catch (error) {
       if (error instanceof ShadowEdgeError && error.code === 'E_PROXY_UNREACHABLE') {
         return overrides;
@@ -516,11 +537,30 @@ export function createHandlers(deps: HandlerDeps): Handlers {
     if (!deps.proxyRepo.get(id)) throw new ShadowEdgeError('E_PROXY_NOT_FOUND', `代理 ${id} 不存在`);
   };
 
-  const requireProfileUpstream = (upstreamId: Uuid | undefined, exitId: Uuid | undefined): void => {
-    if (!upstreamId) return;
-    if (upstreamId === exitId) throw new ShadowEdgeError('E_PROXY_INVALID', '前置代理不能与出口代理相同');
-    if (upstreamId === LOCAL_BACKUP_PROXY_ID) return;
-    if (!deps.proxyRepo.get(upstreamId)) throw new ShadowEdgeError('E_PROXY_NOT_FOUND', `前置代理 ${upstreamId} 不存在`);
+  const requireProfileRoute = (
+    exitId: Uuid | undefined,
+    upstreamSelection: Uuid | Uuid[] | undefined,
+    label: string,
+  ): Uuid[] => {
+    const upstreamIds = typeof upstreamSelection === 'string'
+      ? normalizeUpstreamIds([upstreamSelection])
+      : normalizeUpstreamIds(upstreamSelection);
+    if (!exitId && upstreamIds.length > 0) {
+      throw new ShadowEdgeError('E_PROXY_INVALID', `${label}未配置出口，不能保留前置代理`);
+    }
+    if (exitId && upstreamIds.includes(exitId)) {
+      throw new ShadowEdgeError('E_PROXY_INVALID', `${label}前置链不能包含出口代理本身`);
+    }
+    if (exitId) requireProfileProxy(exitId);
+    for (const upstreamId of upstreamIds) {
+      if (upstreamId === exitId) {
+        throw new ShadowEdgeError('E_PROXY_INVALID', `${label}前置代理不能与出口代理相同`);
+      }
+      if (upstreamId !== LOCAL_BACKUP_PROXY_ID && !deps.proxyRepo.get(upstreamId)) {
+        throw new ShadowEdgeError('E_PROXY_NOT_FOUND', `${label}前置代理 ${upstreamId} 不存在`);
+      }
+    }
+    return upstreamIds;
   };
 
   const validateProxy = (input: ProxyCredentialInput): void => {
@@ -652,17 +692,32 @@ export function createHandlers(deps: HandlerDeps): Handlers {
     const profile = requireProfile(id);
     const normalized = normalizeUpdateInput(patch);
     requireGroup(normalized.groupId ?? undefined);
-    if (normalized.proxyId) requireProfileProxy(normalized.proxyId);
-    if (normalized.backupProxyId && normalized.backupProxyId !== LOCAL_BACKUP_PROXY_ID) requireProfileProxy(normalized.backupProxyId);
-    requireProfileUpstream(normalized.proxyUpstreamId, normalized.proxyId ?? profile.proxyId);
-    requireProfileUpstream(normalized.backupProxyUpstreamId, normalized.backupProxyId ?? profile.backupProxyId);
+    const nextPrimaryProxyId = Object.prototype.hasOwnProperty.call(normalized, 'proxyId')
+      ? normalized.proxyId : profile.proxyId;
+    const nextBackupProxyId = Object.prototype.hasOwnProperty.call(normalized, 'backupProxyId')
+      ? normalized.backupProxyId : profile.backupProxyId;
+    // 旧客户端只提交 proxyId=direct；清掉出口时必须沿用“同时清除前置”的语义。
+    const primaryUpstreamIds = nextPrimaryProxyId
+      ? requireProfileRoute(
+        nextPrimaryProxyId,
+        normalized.proxyUpstreamIds ?? getProfileUpstreamIds(profile),
+        '主线路',
+      )
+      : [];
+    const backupUpstreamIds = nextBackupProxyId
+      ? requireProfileRoute(
+        nextBackupProxyId,
+        normalized.backupProxyUpstreamIds ?? getBackupUpstreamIds(profile),
+        '备用线路',
+      )
+      : [];
     const { fingerprintOverrides, ...profilePatch } = normalized;
     let fingerprint = profile.fingerprint;
     if (options.followProxyGeo !== false && !profile.lastUsedAt && normalized.proxyId) {
       try {
         fingerprint = {
           ...profile.fingerprint,
-          ...await geoFollowOverrides(normalized.proxyId, undefined, 3000, normalized.proxyUpstreamId ?? profile.proxyUpstreamId),
+          ...await geoFollowOverrides(normalized.proxyId, undefined, 3000, primaryUpstreamIds),
         };
       } catch (error) {
         // 配置允许离线保存；启动闸门仍会强制验证代理，不能把编辑变成 96 秒网络等待。
@@ -719,10 +774,10 @@ export function createHandlers(deps: HandlerDeps): Handlers {
       id,
       updatedAt: new Date().toISOString(),
     };
-    if (!updated.proxyId) updated.proxyUpstreamId = undefined;
-    if (!updated.backupProxyId) updated.backupProxyUpstreamId = undefined;
-    requireProfileUpstream(updated.proxyUpstreamId, updated.proxyId);
-    requireProfileUpstream(updated.backupProxyUpstreamId, updated.backupProxyId);
+    updated.proxyUpstreamIds = updated.proxyId ? primaryUpstreamIds : [];
+    updated.proxyUpstreamId = updated.proxyId ? primaryUpstreamIds.at(-1) : undefined;
+    updated.backupProxyUpstreamIds = updated.backupProxyId ? backupUpstreamIds : [];
+    updated.backupProxyUpstreamId = updated.backupProxyId ? backupUpstreamIds.at(-1) : undefined;
     if (updated.backupProxyId && updated.backupProxyId === updated.proxyId) {
       throw new ShadowEdgeError('E_PROFILE_INVALID', '主代理与备用代理不能相同');
     }
@@ -844,10 +899,10 @@ export function createHandlers(deps: HandlerDeps): Handlers {
     'profile:create': async (rawInput) => {
       const input = normalizeCreateInput(rawInput);
       requireGroup(input.groupId);
-      if (input.proxyId) requireProfileProxy(input.proxyId);
-      if (input.backupProxyId && input.backupProxyId !== LOCAL_BACKUP_PROXY_ID) requireProfileProxy(input.backupProxyId);
-      requireProfileUpstream(input.proxyUpstreamId, input.proxyId);
-      requireProfileUpstream(input.backupProxyUpstreamId, input.backupProxyId);
+      const primaryUpstreamIds = requireProfileRoute(input.proxyId, input.proxyUpstreamIds, '主线路');
+      const backupUpstreamIds = requireProfileRoute(
+        input.backupProxyId, input.backupProxyUpstreamIds, '备用线路',
+      );
       if ((input.proxyUpstreamId && !input.proxyId) || (input.backupProxyUpstreamId && !input.backupProxyId)) {
         throw new ShadowEdgeError('E_PROFILE_INVALID', '前置代理必须跟随对应的主代理或备用代理配置');
       }
@@ -865,7 +920,7 @@ export function createHandlers(deps: HandlerDeps): Handlers {
       const id = randomUUID() as Uuid;
       const kernelVersion = defaultKernelVersion();
       const seed = input.fingerprintSeed ?? randomUUID();
-      const overrides = await geoFollowForPreviewOrCreate(input.proxyId, input.overrides, input.proxyUpstreamId);
+      const overrides = await geoFollowForPreviewOrCreate(input.proxyId, input.overrides, primaryUpstreamIds);
       const profile: BrowserProfile = {
         id,
         orgId: 'local',
@@ -888,9 +943,11 @@ export function createHandlers(deps: HandlerDeps): Handlers {
           catalogVersion: CURRENT_CATALOG_VERSION,
         }),
         proxyId: input.proxyId,
-        proxyUpstreamId: input.proxyUpstreamId,
+        proxyUpstreamIds: input.proxyId ? primaryUpstreamIds : [],
+        proxyUpstreamId: input.proxyId ? primaryUpstreamIds.at(-1) : undefined,
         backupProxyId: input.backupProxyId,
-        backupProxyUpstreamId: input.backupProxyUpstreamId,
+        backupProxyUpstreamIds: input.backupProxyId ? backupUpstreamIds : [],
+        backupProxyUpstreamId: input.backupProxyId ? backupUpstreamIds.at(-1) : undefined,
         proxyFailover: input.backupProxyId ? { enabled: input.proxyFailover?.enabled ?? true } : undefined,
         ownerId: 'local-user',
         sharedWith: [],
@@ -938,11 +995,18 @@ export function createHandlers(deps: HandlerDeps): Handlers {
       if (input.proxyUpstreamId !== undefined) {
         proxyPatch.proxyUpstreamId = normalizeBatchProxyId(input.proxyUpstreamId);
       }
+      if (input.proxyUpstreamIds !== undefined) {
+        proxyPatch.proxyUpstreamIds = input.proxyUpstreamIds === null ? [] : input.proxyUpstreamIds;
+      }
       if (input.backupProxyId !== undefined) {
         proxyPatch.backupProxyId = normalizeBatchProxyId(input.backupProxyId);
       }
       if (input.backupProxyUpstreamId !== undefined) {
         proxyPatch.backupProxyUpstreamId = normalizeBatchProxyId(input.backupProxyUpstreamId);
+      }
+      if (input.backupProxyUpstreamIds !== undefined) {
+        proxyPatch.backupProxyUpstreamIds = input.backupProxyUpstreamIds === null
+          ? [] : input.backupProxyUpstreamIds;
       }
       if (input.proxyFailover !== undefined) proxyPatch.proxyFailover = input.proxyFailover;
       if (input.groupId === undefined && addTags.length === 0 && removeTags.length === 0 &&
@@ -1014,7 +1078,7 @@ export function createHandlers(deps: HandlerDeps): Handlers {
       if (current.proxyId) checkPlatformRegion(
         { ...current, platformTag: selected.platformTag, platformSiteId: selected.id,
           platformPolicyVersion: CURRENT_PLATFORM_POLICY_CATALOG_VERSION, startupUrls: [selected.url] },
-        await getProxyHealth(current.proxyId, false, current.proxyUpstreamId),
+        await getProxyHealth(current.proxyId, false, getProfileUpstreamIds(current)),
       );
       const profile: BrowserProfile = {
         ...current,
@@ -1087,9 +1151,9 @@ export function createHandlers(deps: HandlerDeps): Handlers {
     'profile:checkProxyChain': async (profileId) => {
       const profile = requireProfile(profileId);
       const route = await handlers['profile:getProxyStatus'](profileId);
-      const inspect = async (proxyId: Uuid, upstreamId?: Uuid): Promise<ProxyHealth> => {
+      const inspect = async (proxyId: Uuid, upstreamIds: Uuid[] = []): Promise<ProxyHealth> => {
         try {
-          const health = await getProxyHealth(proxyId, true, upstreamId);
+          const health = await getProxyHealth(proxyId, true, upstreamIds);
           deps.emit('proxy:health', health);
           return health;
         } catch (error) {
@@ -1103,32 +1167,36 @@ export function createHandlers(deps: HandlerDeps): Handlers {
           return health;
         }
       };
-      const upstreamResults = new Map<Uuid, ProxyHealth>();
-      const inspectUpstream = async (upstreamId: Uuid | undefined) => {
-        if (!upstreamId) return undefined;
+      const upstreamResults = new Map<Uuid, Promise<ProxyHealth>>();
+      const inspectUpstream = (upstreamId: Uuid): Promise<ProxyHealth> => {
         const existing = upstreamResults.get(upstreamId);
         if (existing) return existing;
-        const upstreamHealth = await inspect(upstreamId);
-        upstreamResults.set(upstreamId, upstreamHealth);
-        return upstreamHealth;
+        const request = inspect(upstreamId);
+        upstreamResults.set(upstreamId, request);
+        return request;
       };
       // 主备完整链路仍串行；各自前置自检与完整链路并行，不缩短任何网络超时。
-      const primaryRequest = profile.proxyId ? inspect(profile.proxyId, profile.proxyUpstreamId) : undefined;
-      const primaryUpstreamRequest = inspectUpstream(profile.proxyUpstreamId);
+      const primaryIds = getProfileUpstreamIds(profile);
+      const backupIds = getBackupUpstreamIds(profile);
+      const primaryRequest = profile.proxyId ? inspect(profile.proxyId, primaryIds) : undefined;
+      const primaryUpstreamRequests = primaryIds.map(inspectUpstream);
       const primary = primaryRequest ? await primaryRequest : undefined;
-      const primaryUpstream = await primaryUpstreamRequest;
-      const backupRequest = profile.backupProxyId ? inspect(profile.backupProxyId, profile.backupProxyUpstreamId) : undefined;
-      const backupUpstreamRequest = inspectUpstream(profile.backupProxyUpstreamId);
+      const primaryUpstreams = await Promise.all(primaryUpstreamRequests);
+      const backupRequest = profile.backupProxyId
+        ? inspect(profile.backupProxyId, backupIds) : undefined;
+      const backupUpstreamRequests = backupIds.map(inspectUpstream);
       const backup = backupRequest ? await backupRequest : undefined;
-      const backupUpstream = await backupUpstreamRequest;
+      const backupUpstreams = await Promise.all(backupUpstreamRequests);
       return {
         profileId,
         checkedAt: new Date().toISOString(),
         route,
         primary,
         backup,
-        primaryUpstream,
-        backupUpstream,
+        primaryUpstreams,
+        backupUpstreams,
+        primaryUpstream: primaryUpstreams.at(-1),
+        backupUpstream: backupUpstreams.at(-1),
         restartRequired: kernel.isActive(profileId) && route.active !== 'primary',
       };
     },
@@ -1146,7 +1214,7 @@ export function createHandlers(deps: HandlerDeps): Handlers {
       }
       // 每次点击都绕过健康缓存；后台“已恢复”事件只用于展示，不能代替本次操作确认。
       if (profile.proxyId) {
-        const health = await getProxyHealth(profile.proxyId, true, profile.proxyUpstreamId);
+        const health = await getProxyHealth(profile.proxyId, true, getProfileUpstreamIds(profile));
         deps.emit('proxy:health', health);
         if (!health.reachable) {
           throw new ShadowEdgeError('E_PROXY_UNREACHABLE', '主代理完整链路仍不可用，已保持当前路由', {
@@ -1216,7 +1284,9 @@ export function createHandlers(deps: HandlerDeps): Handlers {
               const health = await getProxyHealth(
                 proxyId,
                 false,
-                proxyId === profile.proxyId ? profile.proxyUpstreamId : profile.backupProxyUpstreamId,
+                proxyId === profile.proxyId
+                  ? getProfileUpstreamIds(profile)
+                  : getBackupUpstreamIds(profile),
               );
               if (proxyId === profile.proxyId && health.reachable) primaryExitIp = health.exitIp;
               return health;
@@ -1467,7 +1537,7 @@ export function createHandlers(deps: HandlerDeps): Handlers {
     },
 
     'profileState:restore': async ({ profileId, versionId, confirmed }) => {
-      const profile = requireProfile(profileId);
+      requireProfile(profileId);
       if (!confirmed) throw new ShadowEdgeError('E_INVALID_INPUT', '请确认恢复此登录态版本');
       if (launchRequests.has(profileId) || kernel.isActive(profileId)) {
         throw new ShadowEdgeError('E_PROFILE_BUSY', '请先停止环境，再恢复登录态历史版本');
@@ -1573,17 +1643,24 @@ export function createHandlers(deps: HandlerDeps): Handlers {
       return { restored: true, summary };
     },
 
-    'fingerprint:preview': async ({ seed, proxyId, proxyUpstreamId, platform, overrides }) =>
+    'fingerprint:preview': async ({
+      seed, proxyId, proxyUpstreamIds, proxyUpstreamId, platform, overrides,
+    }) =>
       generateFingerprint({
         seed,
         platform: platform ?? 'host',
-        overrides: await geoFollowForPreviewOrCreate(proxyId, overrides, proxyUpstreamId),
+        overrides: await geoFollowForPreviewOrCreate(
+          proxyId,
+          overrides,
+          selectedUpstreamIds({ proxyUpstreamIds, proxyUpstreamId }),
+        ),
         catalogVersion: CURRENT_CATALOG_VERSION,
       }),
 
     'fingerprint:audit': async (id) => auditFingerprint(requireProfile(id).fingerprint),
-    'fingerprint:resolveProxyOverrides': async ({ proxyId, proxyUpstreamId }) => {
-      const health = await getProxyHealth(proxyId, true, proxyUpstreamId);
+    'fingerprint:resolveProxyOverrides': async ({ proxyId, proxyUpstreamIds, proxyUpstreamId }) => {
+      const upstreamIds = selectedUpstreamIds({ proxyUpstreamIds, proxyUpstreamId });
+      const health = await getProxyHealth(proxyId, true, upstreamIds);
       deps.emit('proxy:health', health);
       if (!health.reachable || !health.geo?.timezone) {
         throw new ShadowEdgeError('E_PROXY_UNREACHABLE', '未获取到主代理出口时区，请先检查完整代理链路', {
@@ -1670,7 +1747,7 @@ export function createHandlers(deps: HandlerDeps): Handlers {
       requireProfileProxy(id);
       const inUse = deps.profileRepo.list().find((profile) =>
         profile.proxyId === id || profile.backupProxyId === id ||
-        profile.proxyUpstreamId === id || profile.backupProxyUpstreamId === id);
+        getProfileUpstreamIds(profile).includes(id) || getBackupUpstreamIds(profile).includes(id));
       const upstreamInUse = deps.proxyRepo.list().some((proxy) => proxy.upstreamId === id);
       if (inUse || upstreamInUse) {
         throw new ShadowEdgeError('E_PROXY_IN_USE', '代理仍被环境或链路使用，不能删除');
@@ -1696,11 +1773,12 @@ export function createHandlers(deps: HandlerDeps): Handlers {
         return health;
       }, 3);
     },
-    'proxy:checkRoute': async ({ proxyId, upstreamId }) => {
-      requireProfileUpstream(upstreamId, proxyId);
-      const health = await checkSavedProxy(proxyId, upstreamId);
+    'proxy:checkRoute': async ({ proxyId, upstreamId, upstreamIds }) => {
+      const chain = selectedUpstreamIds({ proxyUpstreamIds: upstreamIds, proxyUpstreamId: upstreamId });
+      requireProfileRoute(proxyId, chain, '线路');
+      const health = await checkSavedProxy(proxyId, chain);
       // 带前置的结果属于特定环境链路，不能覆盖代理库中该出口的独立检测状态。
-      if (!upstreamId) deps.emit('proxy:health', health);
+      if (chain.length === 0) deps.emit('proxy:health', health);
       return health;
     },
     'proxy:checkDraft': async (input) => {
@@ -1818,7 +1896,7 @@ export function createHandlers(deps: HandlerDeps): Handlers {
       return result;
     },
     'passkey:list': async (accountId) => {
-      const account = requireAccount(accountId);
+      requireAccount(accountId);
       return deps.accountRepo.passkeys.list(accountId);
     },
     'passkey:register': async ({ accountId }) => {

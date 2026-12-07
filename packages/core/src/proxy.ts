@@ -15,3 +15,6 @@ export const DEFAULT_PROFILE_PROXY_ID = DIRECT_PROXY_ID;
 
 /** 新环境默认给直连主线路配置本机系统代理作为故障切换备用。 */
 export const DEFAULT_PROFILE_BACKUP_PROXY_ID = LOCAL_BACKUP_PROXY_ID;
+
+/** 单条主/备线路最多包含的代理节点数（含出口和内置本地代理）。 */
+export const MAX_PROXY_CHAIN_NODES = 8;

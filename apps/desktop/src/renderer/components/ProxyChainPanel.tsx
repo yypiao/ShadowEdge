@@ -9,6 +9,7 @@ import type {
   ProxyRouteReason,
 } from '@shadowedge/core';
 import { DIRECT_PROXY_ID } from '@shadowedge/core/proxy';
+import { getBackupUpstreamIds, getProfileUpstreamIds } from '@shadowedge/core/proxy-chain';
 import { Icon } from './Icon.js';
 import { ProxyLineCard } from './ProxyLineCard.js';
 import { presentProxyRoute } from './proxy-route-presentation.js';
@@ -105,7 +106,11 @@ export function ProxyChainPanel({
     setBusy('check');
     try {
       const checked = await check();
-      const failed = [checked.primary, checked.backup, checked.primaryUpstream, checked.backupUpstream]
+      const failed = [
+        checked.primary, checked.backup,
+        ...(checked.primaryUpstreams ?? (checked.primaryUpstream ? [checked.primaryUpstream] : [])),
+        ...(checked.backupUpstreams ?? (checked.backupUpstream ? [checked.backupUpstream] : [])),
+      ]
         .some((item) => item?.reachable === false);
       useStore.getState().toast(
         failed ? 'warn' : 'info',
@@ -144,10 +149,12 @@ export function ProxyChainPanel({
 
   const primaryHealth = result?.primary ?? (profile.proxyId ? health[profile.proxyId] : undefined);
   const backupHealth = result?.backup ?? (profile.backupProxyId ? health[profile.backupProxyId] : undefined);
-  const primaryUpstreamHealth = result?.primaryUpstream ??
-    (profile.proxyUpstreamId ? health[profile.proxyUpstreamId] : undefined);
-  const backupUpstreamHealth = result?.backupUpstream ??
-    (profile.backupProxyUpstreamId ? health[profile.backupProxyUpstreamId] : undefined);
+  const primaryUpstreamIds = getProfileUpstreamIds(profile);
+  const backupUpstreamIds = getBackupUpstreamIds(profile);
+  const primaryUpstreamHealths = primaryUpstreamIds.map((id, index) =>
+    result?.primaryUpstreams?.[index] ?? health[id]);
+  const backupUpstreamHealths = backupUpstreamIds.map((id, index) =>
+    result?.backupUpstreams?.[index] ?? health[id]);
   const presentation = activeRoute ? presentProxyRoute(activeRoute, primaryHealth) : undefined;
   const routeDetails = activeRoute?.routes.filter((item) => item.active !== 'primary') ?? [];
   const temporaryBackups = routeDetails.filter((item) => item.kind === 'temporary-host' && item.active === 'backup');
@@ -169,11 +176,13 @@ export function ProxyChainPanel({
 
       <div className="proxy-line-list">
         <ProxyLineCard kind="primary" proxyId={primaryProxyId} proxy={primary} proxies={proxies}
-          upstreamId={profile.proxyUpstreamId} health={primaryHealth} upstreamHealth={primaryUpstreamHealth}
+          upstreamIds={primaryUpstreamIds} health={primaryHealth}
+          upstreamHealths={primaryUpstreamHealths}
           route={activeRoute} checking={checking || busy === 'check'} />
         {profile.backupProxyId && (
           <ProxyLineCard kind="backup" proxyId={profile.backupProxyId} proxy={backup} proxies={proxies}
-            upstreamId={profile.backupProxyUpstreamId} health={backupHealth} upstreamHealth={backupUpstreamHealth}
+            upstreamIds={backupUpstreamIds} health={backupHealth}
+            upstreamHealths={backupUpstreamHealths}
             route={activeRoute} checking={checking || busy === 'check'} />
         )}
       </div>

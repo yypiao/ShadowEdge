@@ -12,15 +12,21 @@ interface Props {
   clashLoading: boolean;
   style: CSSProperties;
   onChange: (id: string) => void;
+  excludeIds?: string[];
   keepValue?: string;
   keepLabel?: string;
+  directLabel?: string;
   showCheck?: boolean;
+  allowQuickCreate?: boolean;
 }
 
 /** 前置属于环境链路；本地代理、手动节点与 Clash 独立线路均可按环境搭配。 */
 export function UpstreamProxySelect({
   ariaLabel, value, exitId, proxies, clashNodes, clashLoading, style, onChange,
   keepValue, keepLabel, showCheck,
+  directLabel = '不指定前置代理',
+  excludeIds = [],
+  allowQuickCreate = true,
 }: Props) {
   return (
     <ProxySelect
@@ -30,18 +36,20 @@ export function UpstreamProxySelect({
       clashNodes={clashNodes}
       clashLoading={clashLoading}
       onChange={(id) => {
-        if (id === exitId) {
-          useStore.getState().toast('warn', '前置代理不能与出口代理相同');
+        if (id === exitId || excludeIds.includes(id)) {
+          useStore.getState().toast('warn', '同一节点不能在一条代理链中重复出现');
           return;
         }
         onChange(id);
       }}
       style={style}
-      directLabel="不指定前置代理"
+      directLabel={directLabel}
       excludeId={exitId}
+      excludeIds={excludeIds}
       keepValue={keepValue}
       keepLabel={keepLabel}
       showCheck={showCheck}
+      allowQuickCreate={allowQuickCreate}
     />
   );
 }

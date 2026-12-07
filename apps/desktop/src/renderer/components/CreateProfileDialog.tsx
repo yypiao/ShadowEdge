@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { DEFAULT_PROFILE_APPEARANCE } from '@shadowedge/core/profile-appearance';
 import type { FingerprintProfile, PlatformPolicy } from '@shadowedge/core';
 import type { ProfileAppearance } from '@shadowedge/core/profile-appearance';
 import { ProxySelect } from './ProxySelect.js';
-import { UpstreamProxySelect } from './UpstreamProxySelect.js';
+import { ProxyChainEditor } from './ProxyChainEditor.js';
 import { useClashVergeNodes } from './useClashVergeNodes.js';
+import { useDialogFocus } from './useDialogFocus.js';
 import {
   DEFAULT_PROFILE_BACKUP_PROXY_ID,
   DEFAULT_PROFILE_PROXY_ID,
@@ -39,9 +40,9 @@ export function CreateProfileDialog({ onClose, onCreated }: Props) {
   const [siteId, setSiteId] = useState('');
   const [fpPlatform, setFpPlatform] = useState<FpPlatform>('host');
   const [proxyId, setProxyId] = useState(DEFAULT_PROFILE_PROXY_ID);
-  const [proxyUpstreamId, setProxyUpstreamId] = useState('');
+  const [proxyUpstreamIds, setProxyUpstreamIds] = useState<string[]>([]);
   const [backupProxyId, setBackupProxyId] = useState(DEFAULT_PROFILE_BACKUP_PROXY_ID);
-  const [backupProxyUpstreamId, setBackupProxyUpstreamId] = useState('');
+  const [backupProxyUpstreamIds, setBackupProxyUpstreamIds] = useState<string[]>([]);
   const [autoFailover, setAutoFailover] = useState(true);
   const [groupId, setGroupId] = useState('');
   const [tags, setTags] = useState('');
@@ -50,6 +51,8 @@ export function CreateProfileDialog({ onClose, onCreated }: Props) {
   const [seed, setSeed] = useState<string>(() => crypto.randomUUID());
   const [preview, setPreview] = useState<FingerprintProfile | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const submittingRef = useRef(false);
+  const dialogRef = useDialogFocus<HTMLDivElement>(onClose, submitting);
   const selectedSite = policies.find((policy) => policy.tag === platformTag)?.sites.find((item) => item.id === siteId);
   const hasPrimaryProxy = proxyId !== '' && proxyId !== DIRECT_PROXY_ID;
   const isDirectPrimary = !hasPrimaryProxy;
@@ -69,7 +72,7 @@ export function CreateProfileDialog({ onClose, onCreated }: Props) {
     window.shadowedge.api['fingerprint:preview']({
         seed,
         proxyId: geoProxyId,
-        proxyUpstreamId: proxyUpstreamId || undefined,
+        proxyUpstreamIds,
         platform: fpPlatform,
         overrides: selectedSite && !geoProxyId
           ? { languages: [...selectedSite.languages], timezone: selectedSite.timezone }
@@ -78,9 +81,10 @@ export function CreateProfileDialog({ onClose, onCreated }: Props) {
       .then((fp) => { if (!cancelled) setPreview(fp); })
       .catch(toastError);
     return () => { cancelled = true; };
-  }, [seed, geoProxyId, proxyUpstreamId, fpPlatform, selectedSite?.id]);
+  }, [seed, geoProxyId, proxyUpstreamIds, fpPlatform, selectedSite?.id]);
 
   const submit = useCallback(async () => {
+    if (submittingRef.current) return;
     if (!name.trim()) {
       useStore.getState().toast('warn', '请填写环境名称');
       return;
@@ -89,6 +93,7 @@ export function CreateProfileDialog({ onClose, onCreated }: Props) {
       useStore.getState().toast('warn', '创建数量必须是 1–50 的整数');
       return;
     }
+    submittingRef.current = true;
     setSubmitting(true);
     try {
       const base = {
@@ -96,10 +101,12 @@ export function CreateProfileDialog({ onClose, onCreated }: Props) {
         platformTag: platformTag === '通用' ? undefined : platformTag,
         platformSiteId: selectedSite?.id,
         proxyId: proxyId || DIRECT_PROXY_ID,
-        proxyUpstreamId: proxyUpstreamId || undefined,
+        proxyUpstreamIds,
+        proxyUpstreamId: proxyUpstreamIds.at(-1),
         // 空字符串是创建输入中的“明确不配置备用”；省略字段则会使用默认本机备用。
         backupProxyId,
-        backupProxyUpstreamId: backupProxyUpstreamId || undefined,
+        backupProxyUpstreamIds,
+        backupProxyUpstreamId: backupProxyUpstreamIds.at(-1),
         proxyFailover: { enabled: autoFailover },
         groupId: groupId || undefined,
         tags: tags.split(/[,，]/).map((tag) => tag.trim()).filter(Boolean),
@@ -135,6 +142,7 @@ export function CreateProfileDialog({ onClose, onCreated }: Props) {
             `批量创建失败：${firstError && !firstError.ok ? firstError.error.message : '未知错误'}`,
           );
           setSubmitting(false);
+          submittingRef.current = false;
           return;
         }
         useStore.getState().toast(
@@ -146,8 +154,9 @@ export function CreateProfileDialog({ onClose, onCreated }: Props) {
     } catch (error) {
       toastError(error);
       setSubmitting(false);
+      submittingRef.current = false;
     }
-  }, [name, appearance, count, platformTag, fpPlatform, proxyId, backupProxyId, backupProxyUpstreamId, proxyUpstreamId, autoFailover, groupId, tags, startupUrls, notes, seed, selectedSite, onCreated]);
+  }, [name, appearance, count, platformTag, fpPlatform, proxyId, backupProxyId, backupProxyUpstreamIds, proxyUpstreamIds, autoFailover, groupId, tags, startupUrls, notes, seed, selectedSite, onCreated]);
 
   const input: React.CSSProperties = {
     width: '100%', padding: '8px 10px', borderRadius: 6, border: '1px solid #d1d5db', fontSize: 13, boxSizing: 'border-box',
@@ -157,9 +166,9 @@ export function CreateProfileDialog({ onClose, onCreated }: Props) {
   return (
     <div className="dialog-backdrop"
       style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.4)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 100 }}
-      onClick={onClose}
+      onClick={() => { if (!submitting) onClose(); }}
     >
-      <div className="dialog-panel" role="dialog" aria-modal="true" aria-label="新建环境"
+      <div ref={dialogRef} className="dialog-panel" role="dialog" aria-modal="true" aria-label="新建环境"
         style={{ width: 560, maxHeight: '85vh', overflow: 'auto', background: '#fff', borderRadius: 12, padding: 24 }}
         onClick={(e) => e.stopPropagation()}
       >
@@ -241,7 +250,7 @@ export function CreateProfileDialog({ onClose, onCreated }: Props) {
         <span style={label}>主代理（默认宿主机直连）</span>
         <ProxySelect
           ariaLabel="主代理"
-          checkUpstreamId={proxyUpstreamId}
+          checkUpstreamIds={proxyUpstreamIds}
           style={input}
           value={proxyId}
           directValue={DIRECT_PROXY_ID}
@@ -250,13 +259,13 @@ export function CreateProfileDialog({ onClose, onCreated }: Props) {
           clashLoading={clashLoading}
           onChange={(id) => {
             setProxyId(id);
-            if (id === proxyUpstreamId) setProxyUpstreamId('');
+            setProxyUpstreamIds((current) => current.filter((upstreamId) => upstreamId !== id));
             if (id && id === backupProxyId) {
               setBackupProxyId('');
-              setBackupProxyUpstreamId('');
+              setBackupProxyUpstreamIds([]);
             }
             if (!id || id === DIRECT_PROXY_ID) {
-              setProxyUpstreamId('');
+              setProxyUpstreamIds([]);
             }
           }}
         />
@@ -273,14 +282,16 @@ export function CreateProfileDialog({ onClose, onCreated }: Props) {
           </div>
         )}
         {hasPrimaryProxy && <>
-          <span style={label}>主代理前置（可选）</span>
-          <UpstreamProxySelect ariaLabel="主代理前置" style={input} value={proxyUpstreamId} exitId={proxyId} proxies={proxies} clashNodes={clashNodes} clashLoading={clashLoading} onChange={setProxyUpstreamId} />
+          <span style={label}>主代理前置链（可选）</span>
+          <ProxyChainEditor ariaPrefix="主代理前置" style={input} exitId={proxyId}
+            upstreamIds={proxyUpstreamIds} onChange={setProxyUpstreamIds}
+            proxies={proxies} clashNodes={clashNodes} clashLoading={clashLoading} />
         </>}
 
         <span style={label}>备用代理（主代理无法连接时自动使用）</span>
         <ProxySelect
           ariaLabel="备用代理"
-          checkUpstreamId={backupProxyUpstreamId}
+          checkUpstreamIds={backupProxyUpstreamIds}
           style={input}
           value={backupProxyId}
           proxies={proxies}
@@ -288,7 +299,8 @@ export function CreateProfileDialog({ onClose, onCreated }: Props) {
           clashLoading={clashLoading}
           onChange={(id) => {
             setBackupProxyId(id);
-            if (!id || id === backupProxyUpstreamId) setBackupProxyUpstreamId('');
+            setBackupProxyUpstreamIds((current) => current.filter((upstreamId) => upstreamId !== id));
+            if (!id) setBackupProxyUpstreamIds([]);
           }}
           directLabel="不配置备用代理"
           excludeId={proxyId}
@@ -299,8 +311,10 @@ export function CreateProfileDialog({ onClose, onCreated }: Props) {
           </div>
         )}
         {backupProxyId && <>
-          <span style={label}>备用代理前置（可选）</span>
-          <UpstreamProxySelect ariaLabel="备用代理前置" style={input} value={backupProxyUpstreamId} exitId={backupProxyId} proxies={proxies} clashNodes={clashNodes} clashLoading={clashLoading} onChange={setBackupProxyUpstreamId} />
+          <span style={label}>备用代理前置链（可选）</span>
+          <ProxyChainEditor ariaPrefix="备用代理前置" style={input} exitId={backupProxyId}
+            upstreamIds={backupProxyUpstreamIds} onChange={setBackupProxyUpstreamIds}
+            proxies={proxies} clashNodes={clashNodes} clashLoading={clashLoading} />
         </>}
         {backupProxyId && (
           <label style={{ display: 'block', marginTop: 8, fontSize: 12, color: '#475569' }}>
@@ -341,7 +355,7 @@ export function CreateProfileDialog({ onClose, onCreated }: Props) {
         )}
 
         <div className="dialog-actions" style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 20 }}>
-          <button type="button" onClick={onClose} style={{ padding: '8px 16px', borderRadius: 6, border: '1px solid #d1d5db', background: '#fff', cursor: 'pointer' }}>
+          <button type="button" disabled={submitting} onClick={onClose} style={{ padding: '8px 16px', borderRadius: 6, border: '1px solid #d1d5db', background: '#fff', cursor: 'pointer' }}>
             取消
           </button>
           <button

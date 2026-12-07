@@ -250,7 +250,7 @@ export function BatchEditDialog({ profiles, groups, policies, onClose, onSaved }
         <div className="batch-edit-section">
           <h4>代理线路</h4>
           <p className="batch-edit-hint">未选择的线路保持原样；前置代理必须与对应出口不同。主备冲突的环境会单独失败，不影响其他环境。</p>
-          <label className="batch-edit-field">主代理（下次启动生效）
+          <div className="batch-edit-field">主代理（下次启动生效）
             <ProxySelect
               ariaLabel="批量修改主代理"
               value={primaryProxy}
@@ -267,9 +267,9 @@ export function BatchEditDialog({ profiles, groups, policies, onClose, onSaved }
               showProtocol={false}
               showCheck={false}
             />
-          </label>
+          </div>
           {primaryProxy !== DIRECT_PROXY_ID && (
-            <label className="batch-edit-field">主代理前置（可选）
+            <div className="batch-edit-field">主代理前置（可选）
               <UpstreamProxySelect
                 ariaLabel="批量修改主代理前置"
                 value={primaryUpstream}
@@ -283,9 +283,9 @@ export function BatchEditDialog({ profiles, groups, policies, onClose, onSaved }
                 keepLabel="主代理前置保持不变"
                 showCheck={false}
               />
-            </label>
+            </div>
           )}
-          <label className="batch-edit-field">备用代理（下次启动生效）
+          <div className="batch-edit-field">备用代理（下次启动生效）
             <ProxySelect
               ariaLabel="批量修改备用代理"
               value={backupProxy}
@@ -301,9 +301,9 @@ export function BatchEditDialog({ profiles, groups, policies, onClose, onSaved }
               showProtocol={false}
               showCheck={false}
             />
-          </label>
+          </div>
           {backupProxy !== '' && (
-            <label className="batch-edit-field">备用代理前置（可选）
+            <div className="batch-edit-field">备用代理前置（可选）
               <UpstreamProxySelect
                 ariaLabel="批量修改备用代理前置"
                 value={backupUpstream}
@@ -317,7 +317,7 @@ export function BatchEditDialog({ profiles, groups, policies, onClose, onSaved }
                 keepLabel="备用代理前置保持不变"
                 showCheck={false}
               />
-            </label>
+            </div>
           )}
           <label className="batch-edit-field">主备自动故障切换
             <select aria-label="批量修改故障切换" value={failover} onChange={(event) => setFailover(event.target.value)}>
@@ -326,7 +326,7 @@ export function BatchEditDialog({ profiles, groups, policies, onClose, onSaved }
               <option value={DISABLED}>停用：不自动切换到备用</option>
             </select>
           </label>
-          <p className="batch-edit-hint">故障切换仅对已配置备用代理的环境生效；清除主代理或备用代理时，对应前置会一并清除。</p>
+          <p className="batch-edit-hint">批量选择单个前置会替换环境已有的多级链；选择“保持不变”则完整保留原链路。清除主代理或备用代理时，对应前置会一并清除。</p>
         </div>
 
         <div className="dialog-actions batch-edit-actions">

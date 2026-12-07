@@ -12,9 +12,14 @@ import type {
 } from '@shadowedge/core';
 import {
   CURRENT_PLATFORM_POLICY_CATALOG_VERSION,
+  backupUpstreamFields,
+  getBackupUpstreamIds,
+  getProfileUpstreamIds,
   LOCAL_BACKUP_PROXY_ID,
+  MAX_PROXY_CHAIN_NODES,
   resolveFingerprintInjectionVersion,
   ShadowEdgeError,
+  upstreamFields,
 } from '@shadowedge/core';
 import { deriveKek, EnvelopeCrypto } from '@shadowedge/crypto';
 import { auditFingerprint } from '@shadowedge/fingerprint';
@@ -114,10 +119,10 @@ export async function exportProfileBackup(
   const proxies = new Map<Uuid, BackupProxy>();
   for (const proxy of [
     ...backupProxy(deps.proxyRepo, profile.proxyId),
-    ...backupProxy(deps.proxyRepo, profile.proxyUpstreamId),
+    ...getProfileUpstreamIds(profile).map((id) => backupProxy(deps.proxyRepo, id)),
     ...backupProxy(deps.proxyRepo, profile.backupProxyId),
-    ...backupProxy(deps.proxyRepo, profile.backupProxyUpstreamId),
-  ]) proxies.set(proxy.id, proxy);
+    ...getBackupUpstreamIds(profile).map((id) => backupProxy(deps.proxyRepo, id)),
+  ].flat()) proxies.set(proxy.id, proxy);
   const payload: BackupPayload = {
     profile,
     proxyResourceRoutes: deps.profileRepo.listProxyResourceRoutes(profileId),
@@ -177,10 +182,27 @@ export function importProfileBackup(
   const id = randomUUID() as Uuid;
   const now = new Date().toISOString();
   const sourceProxies = new Map(payload.proxies.map((proxy) => [proxy.id, proxy]));
-  const primaryUpstreamId = payload.profile.proxyUpstreamId ??
-    (payload.profile.proxyId ? sourceProxies.get(payload.profile.proxyId)?.upstreamId : undefined);
-  const backupUpstreamId = payload.profile.backupProxyUpstreamId ??
-    (payload.profile.backupProxyId ? sourceProxies.get(payload.profile.backupProxyId)?.upstreamId : undefined);
+  const sourceChain = (kind: 'primary' | 'backup'): Uuid[] => {
+    const ids = kind === 'primary'
+      ? payload.profile.proxyUpstreamIds
+      : payload.profile.backupProxyUpstreamIds;
+    if (ids !== undefined) return ids;
+    const legacyId = kind === 'primary'
+      ? payload.profile.proxyUpstreamId
+      : payload.profile.backupProxyUpstreamId;
+    if (legacyId) return [legacyId];
+    const exitId = kind === 'primary' ? payload.profile.proxyId : payload.profile.backupProxyId;
+    const nodeUpstreamId = exitId ? sourceProxies.get(exitId)?.upstreamId : undefined;
+    return nodeUpstreamId ? [nodeUpstreamId] : [];
+  };
+  const remapProxyId = (id: Uuid): Uuid => {
+    if (id === LOCAL_BACKUP_PROXY_ID) return id;
+    const remapped = proxyIds.get(id);
+    if (!remapped) throw new ShadowEdgeError('E_BACKUP_INVALID', `代理 ${id} 未包含在备份中`);
+    return remapped;
+  };
+  const primaryUpstreamIds = sourceChain('primary').map(remapProxyId);
+  const backupUpstreamIds = sourceChain('backup').map(remapProxyId);
   const profile: BrowserProfile = {
     ...payload.profile,
     id,
@@ -190,15 +212,11 @@ export function importProfileBackup(
     proxyId: payload.profile.proxyId === LOCAL_BACKUP_PROXY_ID
       ? LOCAL_BACKUP_PROXY_ID
       : payload.profile.proxyId ? proxyIds.get(payload.profile.proxyId) : undefined,
-    proxyUpstreamId: primaryUpstreamId === LOCAL_BACKUP_PROXY_ID
-      ? LOCAL_BACKUP_PROXY_ID
-      : primaryUpstreamId ? proxyIds.get(primaryUpstreamId) : undefined,
+    ...upstreamFields(primaryUpstreamIds),
     backupProxyId: payload.profile.backupProxyId === LOCAL_BACKUP_PROXY_ID
       ? LOCAL_BACKUP_PROXY_ID
       : payload.profile.backupProxyId ? proxyIds.get(payload.profile.backupProxyId) : undefined,
-    backupProxyUpstreamId: backupUpstreamId === LOCAL_BACKUP_PROXY_ID
-      ? LOCAL_BACKUP_PROXY_ID
-      : backupUpstreamId ? proxyIds.get(backupUpstreamId) : undefined,
+    ...backupUpstreamFields(backupUpstreamIds),
     kernelVersion: payload.profile.kernelVersion ?? deps.defaultKernelVersion,
     injectionVersion: resolveFingerprintInjectionVersion(payload.profile.injectionVersion),
     platformPolicyVersion: payload.profile.platformPolicyVersion ??
@@ -361,6 +379,12 @@ export function isBrowserProfile(value: unknown): value is BrowserProfile {
     (value.backupProxyId !== undefined && typeof value.backupProxyId !== 'string') ||
     (value.proxyUpstreamId !== undefined && typeof value.proxyUpstreamId !== 'string') ||
     (value.backupProxyUpstreamId !== undefined && typeof value.backupProxyUpstreamId !== 'string') ||
+    (value.proxyUpstreamIds !== undefined &&
+      (!Array.isArray(value.proxyUpstreamIds) ||
+        !value.proxyUpstreamIds.every((id) => typeof id === 'string'))) ||
+    (value.backupProxyUpstreamIds !== undefined &&
+      (!Array.isArray(value.backupProxyUpstreamIds) ||
+        !value.backupProxyUpstreamIds.every((id) => typeof id === 'string'))) ||
     (value.proxyFailover !== undefined && (!isRecord(value.proxyFailover) || typeof value.proxyFailover.enabled !== 'boolean')) ||
     !isRecord(value.storage) || typeof value.storage.userDataDir !== 'string' ||
     !['chromium-patched', 'chromium-cdp', 'firefox-gecko'].includes(String(value.kernel)) ||
@@ -450,8 +474,12 @@ function optionalStringOrArray(
 }
 
 function validateProxyGraph(payload: BackupPayload): void {
-  if (payload.proxies.length > 8) {
-    throw new ShadowEdgeError('E_BACKUP_INVALID', '备份代理链超过 8 跳');
+  // 单环境最多有主、备两条独立链；旧版 8 个节点的总上限会误伤两条合法链。
+  if (payload.proxies.length > MAX_PROXY_CHAIN_NODES * 2) {
+    throw new ShadowEdgeError(
+      'E_BACKUP_INVALID',
+      `备份代理节点超过 ${MAX_PROXY_CHAIN_NODES * 2} 个`,
+    );
   }
   const ids = new Set<Uuid>();
   for (const proxy of payload.proxies) {
@@ -473,15 +501,26 @@ function validateProxyGraph(payload: BackupPayload): void {
     throw new ShadowEdgeError('E_BACKUP_INVALID', '主代理与备用代理不能相同');
   }
   const byId = new Map(payload.proxies.map((proxy) => [proxy.id, proxy]));
-  for (const [upstreamId, exitId, label] of [
-    [payload.profile.proxyUpstreamId, payload.profile.proxyId, '主'],
-    [payload.profile.backupProxyUpstreamId, payload.profile.backupProxyId, '备'],
+  for (const [upstreamIds, exitId, label] of [
+    [payload.profile.proxyUpstreamIds ??
+      (payload.profile.proxyUpstreamId ? [payload.profile.proxyUpstreamId] : []),
+      payload.profile.proxyId, '主'],
+    [payload.profile.backupProxyUpstreamIds ??
+      (payload.profile.backupProxyUpstreamId ? [payload.profile.backupProxyUpstreamId] : []),
+      payload.profile.backupProxyId, '备'],
   ] as const) {
-    if (!upstreamId) continue;
-    if (!exitId || (upstreamId !== LOCAL_BACKUP_PROXY_ID && !ids.has(upstreamId))) {
-      throw new ShadowEdgeError('E_BACKUP_INVALID', `环境${label}代理前置未包含在备份中`);
+    const seen = new Set<Uuid>();
+    if (upstreamIds.length >= MAX_PROXY_CHAIN_NODES) {
+      throw new ShadowEdgeError('E_BACKUP_INVALID', `环境${label}代理链超过 ${MAX_PROXY_CHAIN_NODES} 个节点（含出口）`);
     }
-    if (upstreamId === exitId) throw new ShadowEdgeError('E_BACKUP_INVALID', `环境${label}代理前置不能与出口相同`);
+    for (const upstreamId of upstreamIds) {
+      if (!exitId || (upstreamId !== LOCAL_BACKUP_PROXY_ID && !ids.has(upstreamId))) {
+        throw new ShadowEdgeError('E_BACKUP_INVALID', `环境${label}代理前置未包含在备份中`);
+      }
+      if (upstreamId === exitId) throw new ShadowEdgeError('E_BACKUP_INVALID', `环境${label}代理前置不能与出口相同`);
+      if (seen.has(upstreamId)) throw new ShadowEdgeError('E_BACKUP_INVALID', `环境${label}代理前置链存在重复节点`);
+      seen.add(upstreamId);
+    }
   }
   for (const proxy of payload.proxies) {
     if (proxy.provider === 'clash-verge' && proxy.upstreamId) {

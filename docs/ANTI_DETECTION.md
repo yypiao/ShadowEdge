@@ -84,7 +84,7 @@ ShadowEdge 分两阶段推进：当前阶段以 **Patchright + 主世界 init sc
 - **QUIC 禁用** —— `--disable-quic`，避免 UDP 绕过 HTTP 代理。
 - **出口地理对齐** —— 启动前用 `ProxyHealth.geo` 校正环境的 timezone / languages / geolocation；出口与画像时区严格一致，二者都有坐标时距离不得超过 1000 km，避免 IP 地理库的城市级偏差误伤正常环境。
 - **IP 质量风控** —— 出口 IP 若被标记为数据中心或黑名单，启动前告警。
-- **链式代理** —— `upstreamId` 支持住宅代理 + 中转的双跳，隐藏中转机房特征。
+- **链式代理** —— 环境级 `proxyUpstreamIds` / `backupProxyUpstreamIds` 支持入口、中转和出口的有序多跳链；旧节点级 `upstreamId` 仅用于迁移。
 
 ## 4. 行为层（Phase 4+）
 

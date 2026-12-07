@@ -220,6 +220,7 @@ export interface IpcApi {
   'fingerprint:preview': (input: {
     seed: string;
     proxyId?: Uuid;
+    proxyUpstreamIds?: Uuid[];
     proxyUpstreamId?: Uuid;
     platform?: Platform | 'host';
     overrides?: Partial<FingerprintProfile>;
@@ -228,6 +229,7 @@ export interface IpcApi {
   /** 实时读取主代理出口并生成可确认的地理纠偏项，不直接修改环境。 */
   'fingerprint:resolveProxyOverrides': (input: {
     proxyId: Uuid;
+    proxyUpstreamIds?: Uuid[];
     proxyUpstreamId?: Uuid;
   }) => FingerprintEnvironmentOverrides;
   'audit:list': (query?: LocalAuditQuery) => LocalAuditEvent[];

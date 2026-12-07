@@ -12,6 +12,8 @@ export interface HealthCheckOptions {
   timeoutMs?: number;
   /** 显式固定第一跳上游，用于历史双跳链路。 */
   upstream?: UpstreamHop;
+  /** 完整前置链，按入口 → 出口前一跳排序。 */
+  upstreams?: UpstreamHop[];
   /** 仅在直连代理 TCP 建连失败时使用的自动本地链路。 */
   fallbackUpstream?: UpstreamHop;
   /** 测试注入点：替换隧道请求实现，单测用。 */
@@ -152,7 +154,12 @@ export async function checkProxyHealth(
   const protocol: 'http' | 'socks5' = credential.protocol === 'socks5' ? 'socks5' : 'http';
   const connector = createTunnelConnector({
     host: credential.host, port: credential.port, protocol, username: credential.username, password,
-  }, { timeoutMs, upstream: options.upstream, fallbackUpstream: options.fallbackUpstream });
+  }, {
+    timeoutMs,
+    upstream: options.upstream,
+    upstreams: options.upstreams,
+    fallbackUpstream: options.fallbackUpstream,
+  });
 
   for (const endpoint of ENDPOINTS) {
     // 住宅代理晚高峰抖动明显（T3 实测 t2 曾整组超时、数秒后恢复），每端点重试一次再回退

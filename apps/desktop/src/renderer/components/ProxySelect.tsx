@@ -1,7 +1,7 @@
-import { useState, type CSSProperties } from 'react';
-import type { ClashVergeNode, ProxyCredential } from '@shadowedge/core';
+import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent } from 'react';
+import type { ClashVergeNode, ProxyCredential, ProxyProtocol } from '@shadowedge/core';
 import { DIRECT_PROXY_ID, LOCAL_BACKUP_PROXY_ID } from '@shadowedge/core/proxy';
-import { toastError, useStore } from '../store.js';
+import { errorMessage, toastError, useStore } from '../store.js';
 import { proxyOptionLabel } from './proxy-display.js';
 import { ProxyCheckControl } from './ProxyCheckControl.js';
 
@@ -22,19 +22,60 @@ interface Props {
   keepValue?: string;
   keepLabel?: string;
   excludeId?: string;
+  excludeIds?: string[];
   showProtocol?: boolean;
   showCheck?: boolean;
-  /** 出口代理已选择的前置；检测出口时按真实双跳链路探测。 */
+  /** 出口代理已选择的前置链；检测出口时按真实完整链路探测。 */
   checkUpstreamId?: string;
+  checkUpstreamIds?: string[];
+  allowQuickCreate?: boolean;
 }
 
 export function ProxySelect({
   ariaLabel, value, proxies, clashNodes, clashLoading, onChange, style,
   directLabel = '不使用代理（直连）', directValue = '', keepValue, keepLabel,
-  excludeId, showProtocol = true, showCheck = true, checkUpstreamId,
+  excludeId, excludeIds = [], showProtocol = true, showCheck = true,
+  checkUpstreamId, checkUpstreamIds, allowQuickCreate = true,
 }: Props) {
   const [busy, setBusy] = useState(false);
+  const [quickOpen, setQuickOpen] = useState(false);
+  const [draftId, setDraftId] = useState('');
+  const [protocol, setProtocol] = useState<Extract<ProxyProtocol, 'http' | 'socks5'>>('http');
+  const [host, setHost] = useState('');
+  const [port, setPort] = useState('');
+  const [username, setUsername] = useState('');
+  const [password, setPassword] = useState('');
+  const [label, setLabel] = useState('');
+  const [quickError, setQuickError] = useState('');
+  const quickSavingRef = useRef(false);
+  const quickToggleRef = useRef<HTMLButtonElement>(null);
+  const quickWasOpenRef = useRef(false);
   const setProxies = useStore((state) => state.setProxies);
+  const excluded = new Set([...excludeIds, ...(excludeId ? [excludeId] : [])]);
+  const upstreamIds = checkUpstreamIds ?? (checkUpstreamId ? [checkUpstreamId] : []);
+
+  useEffect(() => {
+    if (quickWasOpenRef.current && !quickOpen) quickToggleRef.current?.focus();
+    quickWasOpenRef.current = quickOpen;
+  }, [quickOpen]);
+
+  const resetQuick = (): void => {
+    setQuickOpen(false);
+    setDraftId('');
+    setHost('');
+    setPort('');
+    setUsername('');
+    setPassword('');
+    setLabel('');
+    setQuickError('');
+  };
+
+  const openQuick = (): void => {
+    setDraftId(crypto.randomUUID());
+    setQuickError('');
+    setQuickOpen(true);
+  };
+
   const change = async (selected: string): Promise<void> => {
     if (!selected.startsWith(CLASH_PREFIX)) {
       onChange(selected);
@@ -56,8 +97,61 @@ export function ProxySelect({
       setBusy(false);
     }
   };
+
+  const saveQuick = async (): Promise<void> => {
+    if (quickSavingRef.current) return;
+    const portNumber = Number(port);
+    const trimmedHost = host.trim();
+    if (!trimmedHost || /\s/.test(trimmedHost) || !Number.isInteger(portNumber) ||
+      portNumber < 1 || portNumber > 65535) {
+      setQuickError('请填写有效的代理 IP / 主机和 1–65535 端口');
+      return;
+    }
+    quickSavingRef.current = true;
+    setBusy(true);
+    setQuickError('');
+    try {
+      const saved = await window.shadowedge.api['proxy:upsert']({
+        id: draftId,
+        label: label.trim() || `${trimmedHost}:${portNumber}`,
+        protocol,
+        host: trimmedHost,
+        port: portNumber,
+        username: username.trim() || undefined,
+        password: password || undefined,
+        provider: 'manual',
+        tags: [],
+      });
+      const current = useStore.getState().proxies;
+      setProxies([...current.filter((proxy) => proxy.id !== saved.id), saved]);
+      useStore.getState().clearProxyHealth(saved.id);
+      onChange(saved.id);
+      useStore.getState().toast('info', `已保存并选择代理 ${saved.label}`);
+      resetQuick();
+    } catch (error) {
+      setQuickError(errorMessage(error));
+    } finally {
+      quickSavingRef.current = false;
+      setBusy(false);
+    }
+  };
+
+  const onQuickKeyDown = (event: KeyboardEvent<HTMLDivElement>): void => {
+    if (event.key === 'Enter') {
+      // 按钮自身的 Enter/Space 应由浏览器处理，尤其不能让“取消”变成保存。
+      if (event.target instanceof HTMLButtonElement) return;
+      event.preventDefault();
+      event.stopPropagation();
+      void saveQuick();
+    } else if (event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      if (!busy) resetQuick();
+    }
+  };
+
   return (
-    <>
+    <div className="proxy-select-field">
       <select
         aria-label={ariaLabel}
         style={style}
@@ -67,11 +161,11 @@ export function ProxySelect({
       >
         {keepValue !== undefined && <option value={keepValue}>{keepLabel ?? '保持不变'}</option>}
         <option value={directValue}>{directLabel}</option>
-        {excludeId !== LOCAL_BACKUP_PROXY_ID && (
+        {!excluded.has(LOCAL_BACKUP_PROXY_ID) && (
           <option value={LOCAL_BACKUP_PROXY_ID}>本地代理（系统自动发现）</option>
         )}
         <optgroup label="已添加代理">
-          {proxies.filter((proxy) => proxy.id !== excludeId).map((proxy) => (
+          {proxies.filter((proxy) => !excluded.has(proxy.id)).map((proxy) => (
             <option key={proxy.id} value={proxy.id}>{proxyOptionLabel(proxy, showProtocol)}</option>
           ))}
         </optgroup>
@@ -83,18 +177,84 @@ export function ProxySelect({
           ))}
         </optgroup>
       </select>
-      {busy && <div style={{ marginTop: 4, color: '#1976d2', fontSize: 11 }}>正在保存节点引用，不会复制订阅凭据…</div>}
+      {allowQuickCreate && !quickOpen && (
+        <button
+          ref={quickToggleRef}
+          type="button"
+          className="proxy-quick-toggle"
+          disabled={busy}
+          onClick={openQuick}
+        >
+          ＋ 直接填写代理 IP / 端口
+        </button>
+      )}
+      {busy && !quickOpen && (
+        <div className="form-hint" role="status">正在保存节点引用，不会复制订阅凭据…</div>
+      )}
+      {quickOpen && (
+        <div className="proxy-quick-form" onKeyDown={onQuickKeyDown}>
+          <div className="proxy-quick-grid">
+            <label className="proxy-quick-protocol">协议
+              <select aria-label={`${ariaLabel}快捷协议`} value={protocol}
+                disabled={busy}
+                onChange={(event) => setProtocol(event.target.value === 'socks5' ? 'socks5' : 'http')}>
+                <option value="http">HTTP</option>
+                <option value="socks5">SOCKS5</option>
+              </select>
+            </label>
+            <label className="proxy-quick-host">代理 IP / 主机
+              <input aria-label={`${ariaLabel}快捷主机`} autoFocus value={host}
+                disabled={busy}
+                placeholder="例如 203.0.113.10" autoComplete="off" spellCheck={false}
+                onChange={(event) => setHost(event.target.value)} />
+            </label>
+            <label className="proxy-quick-port">端口
+              <input aria-label={`${ariaLabel}快捷端口`} value={port} inputMode="numeric"
+                disabled={busy}
+                placeholder="8080" autoComplete="off"
+                onChange={(event) => setPort(event.target.value)} />
+            </label>
+            <label className="proxy-quick-name">名称（可选）
+              <input aria-label={`${ariaLabel}快捷名称`} value={label}
+                disabled={busy}
+                placeholder="默认使用 IP:端口" autoComplete="off"
+                onChange={(event) => setLabel(event.target.value)} />
+            </label>
+            <div className="proxy-quick-auth">
+              <label>用户名（可选）
+                <input aria-label={`${ariaLabel}快捷用户名`} value={username}
+                  disabled={busy} autoComplete="off"
+                  onChange={(event) => setUsername(event.target.value)} />
+              </label>
+              <label>密码（可选）
+                <input aria-label={`${ariaLabel}快捷密码`} type="password" value={password}
+                  disabled={busy}
+                  autoComplete="new-password" onChange={(event) => setPassword(event.target.value)} />
+              </label>
+            </div>
+          </div>
+          <p className="form-hint">点击保存会同时加入代理库并自动选中；名称可留空，密码经系统密钥加密，不会写入环境或日志。</p>
+          {quickError && <p className="form-message danger" role="alert">{quickError}</p>}
+          <div className="proxy-quick-actions">
+            <button type="button" className="button small primary" disabled={busy}
+              onClick={() => void saveQuick()}>
+              {busy ? '保存中…' : '保存为代理并使用'}
+            </button>
+            <button type="button" className="button small" disabled={busy} onClick={resetQuick}>取消</button>
+          </div>
+        </div>
+      )}
       {showCheck && value && value !== DIRECT_PROXY_ID && value !== directValue && value !== keepValue && (
         <ProxyCheckControl
           ariaLabel={`全量检测${ariaLabel}`}
-          resetKey={`${value}\0${checkUpstreamId ?? ''}`}
+          resetKey={`${value}\0${upstreamIds.join('\0')}`}
           disabled={busy}
           check={() => window.shadowedge.api['proxy:checkRoute']({
             proxyId: value,
-            upstreamId: checkUpstreamId || undefined,
+            upstreamIds,
           })}
         />
       )}
-    </>
+    </div>
   );
 }

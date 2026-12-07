@@ -157,7 +157,10 @@ export interface ProxyHealth {
 /** 按环境中的实际主备/前置关系检测一条已保存线路。 */
 export interface ProxyRouteCheckInput {
   proxyId: Uuid;
+  /** 旧版单前置；新调用使用 upstreamIds。 */
   upstreamId?: Uuid;
+  /** 按流量入口 → 出口前一跳排序，不含 proxyId。 */
+  upstreamIds?: Uuid[];
 }
 
 export interface ProxyCheckManyInput {
@@ -200,11 +203,15 @@ export interface BrowserProfile {
   injectionVersion?: FingerprintInjectionVersion;
   fingerprint: FingerprintProfile;
   proxyId?: Uuid;
-  /** 环境级主代理前置；不再跟随代理节点共享。 */
+  /** 主链路前置，按流量入口 → 出口前一跳排序；不含 proxyId。 */
+  proxyUpstreamIds?: Uuid[];
+  /** 旧版单前置，始终等于 proxyUpstreamIds 的最后一项（最靠近出口）。 */
   proxyUpstreamId?: Uuid;
   /** 主代理无法建连时的备用出口；临时决策不持久化，固定资源规则独立保存。 */
   backupProxyId?: Uuid;
-  /** 环境级备用代理前置，可与主代理前置不同。 */
+  /** 备用链路前置，顺序规则同 proxyUpstreamIds。 */
+  backupProxyUpstreamIds?: Uuid[];
+  /** 旧版单前置，始终等于 backupProxyUpstreamIds 的最后一项。 */
   backupProxyUpstreamId?: Uuid;
   proxyFailover?: ProxyFailoverPolicy;
   /** 环境归属人；转让需走审计流程。 */
@@ -313,6 +320,9 @@ export interface ProfileProxyChainStatus {
   route: ProfileProxyStatus;
   primary?: ProxyHealth;
   backup?: ProxyHealth;
+  /** 每个前置节点自身的直连探测，顺序与 proxyUpstreamIds 一致。 */
+  primaryUpstreams?: ProxyHealth[];
+  backupUpstreams?: ProxyHealth[];
   /** 前置节点自身的直连探测；主/备出口结果仍表示包含前置的完整链路。 */
   primaryUpstream?: ProxyHealth;
   backupUpstream?: ProxyHealth;
@@ -505,9 +515,12 @@ export interface ProfileCreateInput {
   tags?: string[];
   /** 缺省为 DEFAULT_PROFILE_PROXY_ID；DIRECT_PROXY_ID 或空字符串表示直连，持久化时为 undefined。 */
   proxyId?: Uuid;
+  /** 显式提交完整前置链；空数组清除全部前置。 */
+  proxyUpstreamIds?: Uuid[];
   proxyUpstreamId?: Uuid;
   /** 缺省在直连主线路下使用 DEFAULT_PROFILE_BACKUP_PROXY_ID；空字符串表示明确不配置备用。 */
   backupProxyId?: Uuid;
+  backupProxyUpstreamIds?: Uuid[];
   backupProxyUpstreamId?: Uuid;
   proxyFailover?: ProxyFailoverPolicy;
   startupUrls?: string[];
@@ -554,9 +567,12 @@ export interface ProfileUpdateInput {
   favorite?: boolean;
   /** DIRECT_PROXY_ID、空字符串或 undefined（更新字段时）表示直连；undefined 在创建字段中表示使用默认值。 */
   proxyId?: Uuid;
+  /** undefined 表示不修改；空数组明确清除全部前置。 */
+  proxyUpstreamIds?: Uuid[];
   proxyUpstreamId?: Uuid;
   /** 更新时传空字符串或 undefined 清除备用；不传字段表示保持不变。 */
   backupProxyId?: Uuid;
+  backupProxyUpstreamIds?: Uuid[];
   backupProxyUpstreamId?: Uuid;
   proxyFailover?: ProxyFailoverPolicy;
   startupUrls?: string[];
@@ -581,8 +597,10 @@ export interface ProfileBatchUpdateInput {
   /** 追加启动页并去重，保留原有一键站点关联；不能与 startupUrls 同时传入。 */
   addStartupUrls?: string[];
   proxyId?: Uuid | null;
+  proxyUpstreamIds?: Uuid[] | null;
   proxyUpstreamId?: Uuid | null;
   backupProxyId?: Uuid | null;
+  backupProxyUpstreamIds?: Uuid[] | null;
   backupProxyUpstreamId?: Uuid | null;
   /** 仅修改自动切换开关；清除备用代理时会同时清除该策略。 */
   proxyFailover?: ProxyFailoverPolicy;

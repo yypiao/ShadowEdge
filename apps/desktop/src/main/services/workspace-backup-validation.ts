@@ -97,6 +97,7 @@ function parseResource(value: unknown, index: number): WorkspaceBackupResourcePa
         if (error instanceof ShadowEdgeError && error.code === 'E_BACKUP_INVALID') throw error;
         invalid('Passkey 完整凭据无效');
       }
+      break;
     }
     case 'rpa-workflow':
       if (!isBackupWorkflow(value.value) || value.value.id !== resourceId) invalid('自动化工作流资源无效');
@@ -139,7 +140,13 @@ function validateRelations(resources: WorkspaceBackupResourcePayload[], states: 
     if (resource.resourceType === 'profile') {
       const profile = resource.value;
       if (profile.groupId && !groups.has(profile.groupId)) invalid('环境引用了不存在的分组');
-      for (const proxyId of [profile.proxyId, profile.proxyUpstreamId, profile.backupProxyId, profile.backupProxyUpstreamId]) {
+      for (const proxyId of [
+        profile.proxyId,
+        ...(profile.proxyUpstreamIds ?? (profile.proxyUpstreamId ? [profile.proxyUpstreamId] : [])),
+        profile.backupProxyId,
+        ...(profile.backupProxyUpstreamIds ??
+          (profile.backupProxyUpstreamId ? [profile.backupProxyUpstreamId] : [])),
+      ]) {
         if (proxyId && proxyId !== LOCAL_BACKUP_PROXY_ID && !proxies.has(proxyId)) invalid('环境引用了不存在的代理');
       }
     }

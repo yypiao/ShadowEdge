@@ -1,11 +1,12 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { resolveProfileAppearance } from '@shadowedge/core/profile-appearance';
 import type { BrowserProfile } from '@shadowedge/core';
+import { getBackupUpstreamIds, getProfileUpstreamIds } from '@shadowedge/core/proxy-chain';
 import type { ProfileAppearance } from '@shadowedge/core/profile-appearance';
 import { DIRECT_PROXY_ID, LOCAL_BACKUP_PROXY_ID } from '@shadowedge/core/proxy';
 import { toastError, useStore } from '../store.js';
 import { ProxySelect } from './ProxySelect.js';
-import { UpstreamProxySelect } from './UpstreamProxySelect.js';
+import { ProxyChainEditor } from './ProxyChainEditor.js';
 import { useClashVergeNodes } from './useClashVergeNodes.js';
 import { useDialogFocus } from './useDialogFocus.js';
 import { ProfileAppearanceEditor } from './ProfileAppearanceEditor.js';
@@ -24,9 +25,11 @@ export function EditProfileDialog({ profile, onClose, onSaved, focusFingerprint 
   const [appearance, setAppearance] = useState<ProfileAppearance>(resolveProfileAppearance(profile));
   const [platformTag, setPlatformTag] = useState(profile.platformTag ?? '');
   const [proxyId, setProxyId] = useState(profile.proxyId ?? DIRECT_PROXY_ID);
-  const [proxyUpstreamId, setProxyUpstreamId] = useState(profile.proxyUpstreamId ?? '');
+  const [proxyUpstreamIds, setProxyUpstreamIds] = useState<string[]>(() => getProfileUpstreamIds(profile));
   const [backupProxyId, setBackupProxyId] = useState(profile.backupProxyId ?? '');
-  const [backupProxyUpstreamId, setBackupProxyUpstreamId] = useState(profile.backupProxyUpstreamId ?? '');
+  const [backupProxyUpstreamIds, setBackupProxyUpstreamIds] = useState<string[]>(
+    () => getBackupUpstreamIds(profile),
+  );
   const [autoFailover, setAutoFailover] = useState(profile.proxyFailover?.enabled ?? true);
   const [groupId, setGroupId] = useState(profile.groupId ?? '');
   const [tags, setTags] = useState(profile.tags.join(', '));
@@ -39,6 +42,7 @@ export function EditProfileDialog({ profile, onClose, onSaved, focusFingerprint 
   const [accuracy, setAccuracy] = useState(String(profile.fingerprint.geolocation?.accuracy ?? 50));
   const [geoBusy, setGeoBusy] = useState(false);
   const [busy, setBusy] = useState(false);
+  const submittingRef = useRef(false);
   const hasPrimaryProxy = proxyId !== '' && proxyId !== DIRECT_PROXY_ID;
   const dialogRef = useDialogFocus<HTMLFormElement>(onClose, busy);
 
@@ -47,7 +51,7 @@ export function EditProfileDialog({ profile, onClose, onSaved, focusFingerprint 
     setGeoBusy(true);
     try {
       const suggestion = await window.shadowedge.api['fingerprint:resolveProxyOverrides']({
-        proxyId, proxyUpstreamId: proxyUpstreamId || undefined,
+        proxyId, proxyUpstreamIds,
       });
       if (suggestion.timezone) setTimezone(suggestion.timezone);
       if (suggestion.languages) setLanguages(suggestion.languages.join(', '));
@@ -63,6 +67,7 @@ export function EditProfileDialog({ profile, onClose, onSaved, focusFingerprint 
   };
 
   const submit = async () => {
+    if (submittingRef.current) return;
     const parsedLanguages = languages.split(',').map((language) => language.trim()).filter(Boolean);
     const hasLatitude = Boolean(latitude.trim());
     const hasLongitude = Boolean(longitude.trim());
@@ -70,6 +75,7 @@ export function EditProfileDialog({ profile, onClose, onSaved, focusFingerprint 
       useStore.getState().toast('warn', '请填写有效时区和语言；经纬度需要同时填写或同时留空');
       return;
     }
+    submittingRef.current = true;
     setBusy(true);
     try {
       await window.shadowedge.api['profile:update']({
@@ -79,9 +85,11 @@ export function EditProfileDialog({ profile, onClose, onSaved, focusFingerprint 
           appearance,
           platformTag: platformTag.trim() || null,
           proxyId: proxyId || DIRECT_PROXY_ID,
-          proxyUpstreamId: proxyUpstreamId || undefined,
+          proxyUpstreamIds,
+          proxyUpstreamId: proxyUpstreamIds.at(-1),
           backupProxyId: backupProxyId || undefined,
-          backupProxyUpstreamId: backupProxyUpstreamId || undefined,
+          backupProxyUpstreamIds,
+          backupProxyUpstreamId: backupProxyUpstreamIds.at(-1),
           proxyFailover: { enabled: autoFailover },
           groupId: groupId || null,
           tags: tags.split(/[,，]/).map((tag) => tag.trim()).filter(Boolean),
@@ -102,6 +110,7 @@ export function EditProfileDialog({ profile, onClose, onSaved, focusFingerprint 
     } catch (error) {
       toastError(error);
       setBusy(false);
+      submittingRef.current = false;
     }
   };
 
@@ -134,7 +143,7 @@ export function EditProfileDialog({ profile, onClose, onSaved, focusFingerprint 
         <div style={label}>主代理（下次启动生效）
           <ProxySelect
             ariaLabel="编辑环境代理"
-            checkUpstreamId={proxyUpstreamId}
+            checkUpstreamIds={proxyUpstreamIds}
             style={input}
             value={proxyId}
             directValue={DIRECT_PROXY_ID}
@@ -144,15 +153,13 @@ export function EditProfileDialog({ profile, onClose, onSaved, focusFingerprint 
             showProtocol={false}
             onChange={(id) => {
               setProxyId(id);
-              if (id === proxyUpstreamId) setProxyUpstreamId('');
+              setProxyUpstreamIds((current) => current.filter((upstreamId) => upstreamId !== id));
               if (id && id === backupProxyId) {
                 setBackupProxyId('');
-                setBackupProxyUpstreamId('');
+                setBackupProxyUpstreamIds([]);
               }
-              if (!id) {
-                setProxyUpstreamId('');
-              } else if (id === DIRECT_PROXY_ID) {
-                setProxyUpstreamId('');
+              if (!id || id === DIRECT_PROXY_ID) {
+                setProxyUpstreamIds([]);
               }
             }}
           />
@@ -162,13 +169,15 @@ export function EditProfileDialog({ profile, onClose, onSaved, focusFingerprint 
             直连可作为主线路，并允许保留备用代理；仅在主线路连接失败时切换。
           </div>
         )}
-        {hasPrimaryProxy && <div style={label}>主代理前置（可选，下次启动生效）
-          <UpstreamProxySelect ariaLabel="编辑主代理前置" style={input} value={proxyUpstreamId} exitId={proxyId} proxies={proxies} clashNodes={clashNodes} clashLoading={clashLoading} onChange={setProxyUpstreamId} />
+        {hasPrimaryProxy && <div style={label}>主代理前置链（可选，下次启动生效）
+          <ProxyChainEditor ariaPrefix="编辑主代理前置" style={input} exitId={proxyId}
+            upstreamIds={proxyUpstreamIds} onChange={setProxyUpstreamIds}
+            proxies={proxies} clashNodes={clashNodes} clashLoading={clashLoading} />
         </div>}
         <div style={label}>备用代理（下次启动生效）
           <ProxySelect
             ariaLabel="编辑备用代理"
-            checkUpstreamId={backupProxyUpstreamId}
+            checkUpstreamIds={backupProxyUpstreamIds}
             style={input}
             value={backupProxyId}
             proxies={proxies}
@@ -177,14 +186,17 @@ export function EditProfileDialog({ profile, onClose, onSaved, focusFingerprint 
             showProtocol={false}
             onChange={(id) => {
               setBackupProxyId(id);
-              if (!id || id === backupProxyUpstreamId) setBackupProxyUpstreamId('');
+              setBackupProxyUpstreamIds((current) => current.filter((upstreamId) => upstreamId !== id));
+              if (!id) setBackupProxyUpstreamIds([]);
             }}
             directLabel="不配置备用代理"
             excludeId={proxyId}
           />
         </div>
-        {backupProxyId && <div style={label}>备用代理前置（可选，下次启动生效）
-          <UpstreamProxySelect ariaLabel="编辑备用代理前置" style={input} value={backupProxyUpstreamId} exitId={backupProxyId} proxies={proxies} clashNodes={clashNodes} clashLoading={clashLoading} onChange={setBackupProxyUpstreamId} />
+        {backupProxyId && <div style={label}>备用代理前置链（可选，下次启动生效）
+          <ProxyChainEditor ariaPrefix="编辑备用代理前置" style={input} exitId={backupProxyId}
+            upstreamIds={backupProxyUpstreamIds} onChange={setBackupProxyUpstreamIds}
+            proxies={proxies} clashNodes={clashNodes} clashLoading={clashLoading} />
         </div>}
         {backupProxyId && <label style={{ display: 'block', marginTop: 10, fontSize: 12, color: '#475569' }}>
           <input type="checkbox" checked={autoFailover} onChange={(event) => setAutoFailover(event.target.checked)} /> 主代理无法连接时自动切换

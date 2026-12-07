@@ -84,4 +84,23 @@ describe('代理健康缓存', () => {
     expect((await cache.get('first', loader)).exitIp).toBe('1.1.1.4');
     expect(calls).toBe(4);
   });
+
+  it('修改任一前置节点会失效所有包含它的完整链路缓存', async () => {
+    const cache = new ProxyHealthCache(100, () => 0);
+    let calls = 0;
+    const loader = async () => {
+      calls += 1;
+      return health('exit');
+    };
+    await cache.get('exit', loader, false, ['entry', 'middle']);
+    await cache.get('other-exit', loader, false, ['middle']);
+    await cache.get('exit', loader, false, ['entry']);
+    expect(calls).toBe(3);
+
+    cache.invalidate('middle');
+    expect((await cache.get('exit', loader, false, ['entry', 'middle'])).cache?.hit).toBe(false);
+    expect((await cache.get('other-exit', loader, false, ['middle'])).cache?.hit).toBe(false);
+    expect((await cache.get('exit', loader, false, ['entry'])).cache?.hit).toBe(true);
+    expect(calls).toBe(5);
+  });
 });

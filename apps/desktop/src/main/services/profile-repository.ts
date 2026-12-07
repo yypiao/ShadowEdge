@@ -1,5 +1,11 @@
 import type { BrowserProfile, ProxyResourceRoute, ProxyResourceRouteInput, Uuid } from '@shadowedge/core';
-import { resolveFingerprintInjectionVersion, ShadowEdgeError } from '@shadowedge/core';
+import {
+  getBackupUpstreamIds,
+  getProfileUpstreamIds,
+  normalizeUpstreamIds,
+  resolveFingerprintInjectionVersion,
+  ShadowEdgeError,
+} from '@shadowedge/core';
 import { allRows, getRow, localWorkspaceId, type ShadowEdgeDb } from './db.js';
 
 interface ProfileRow {
@@ -24,8 +30,10 @@ interface ProfileRow {
   catalog_version: string | null;
   proxy_id: string | null;
   proxy_upstream_id: string | null;
+  proxy_upstream_ids: string | null;
   backup_proxy_id: string | null;
   backup_proxy_upstream_id: string | null;
+  backup_proxy_upstream_ids: string | null;
   proxy_failover_enabled: number;
   owner_id: string;
   shared_with: string;
@@ -67,6 +75,16 @@ function rowToProxyResourceRoute(row: ProxyResourceRouteRow): ProxyResourceRoute
 }
 
 function rowToProfile(row: ProfileRow): BrowserProfile {
+  const storedPrimaryIds = row.proxy_upstream_ids === null
+    ? (row.proxy_upstream_id ? [row.proxy_upstream_id] : [])
+    : normalizeUpstreamIds(JSON.parse(row.proxy_upstream_ids) as unknown);
+  const proxyUpstreamIds = storedPrimaryIds.length === 0 && row.proxy_upstream_id
+    ? [row.proxy_upstream_id] : storedPrimaryIds;
+  const storedBackupIds = row.backup_proxy_upstream_ids === null
+    ? (row.backup_proxy_upstream_id ? [row.backup_proxy_upstream_id] : [])
+    : normalizeUpstreamIds(JSON.parse(row.backup_proxy_upstream_ids) as unknown);
+  const backupProxyUpstreamIds = storedBackupIds.length === 0 && row.backup_proxy_upstream_id
+    ? [row.backup_proxy_upstream_id] : storedBackupIds;
   return {
     id: row.id,
     displayOrder: row.display_order ?? undefined,
@@ -87,9 +105,11 @@ function rowToProfile(row: ProfileRow): BrowserProfile {
     kernel: row.kernel as BrowserProfile['kernel'],
     fingerprint: rowToFingerprint(row),
     proxyId: row.proxy_id ?? undefined,
-    proxyUpstreamId: row.proxy_upstream_id ?? undefined,
+    proxyUpstreamIds,
+    proxyUpstreamId: proxyUpstreamIds.at(-1),
     backupProxyId: row.backup_proxy_id ?? undefined,
-    backupProxyUpstreamId: row.backup_proxy_upstream_id ?? undefined,
+    backupProxyUpstreamIds,
+    backupProxyUpstreamId: backupProxyUpstreamIds.at(-1),
     proxyFailover: row.backup_proxy_id ? { enabled: row.proxy_failover_enabled !== 0 } : undefined,
     ownerId: row.owner_id,
     sharedWith: JSON.parse(row.shared_with) as BrowserProfile['sharedWith'],
@@ -225,6 +245,11 @@ export class ProfileRepository {
     }
     const existing = raw ? this.getIncludingDeleted(profile.id) : undefined;
     const injectionVersion = resolveFingerprintInjectionVersion(profile.injectionVersion);
+    // 仓储是所有导入/同步路径的共同落点：无出口时不保留悬空前置，链长与重复项统一校验。
+    const proxyUpstreamIds = profile.proxyId
+      ? normalizeUpstreamIds(getProfileUpstreamIds(profile)) : [];
+    const backupProxyUpstreamIds = profile.backupProxyId
+      ? normalizeUpstreamIds(getBackupUpstreamIds(profile)) : [];
     const nextOrder = getRow<{ next_order: number }>(
       this.handle.db,
       'SELECT COALESCE(MAX(display_order), 0) + 1 AS next_order FROM profiles WHERE workspace_id = ?',
@@ -241,9 +266,9 @@ export class ProfileRepository {
     };
     this.handle.db
       .prepare(
-        `INSERT INTO profiles (id, display_order, workspace_id, org_id, name, appearance, platform_tag, platform_site_id, platform_policy_version, kernel_version, kernel_upgrade_source_id, injection_version, group_id, tags, favorite, deleted_at, kernel, fingerprint, catalog_version, proxy_id, proxy_upstream_id, backup_proxy_id, backup_proxy_upstream_id, proxy_failover_enabled,
+        `INSERT INTO profiles (id, display_order, workspace_id, org_id, name, appearance, platform_tag, platform_site_id, platform_policy_version, kernel_version, kernel_upgrade_source_id, injection_version, group_id, tags, favorite, deleted_at, kernel, fingerprint, catalog_version, proxy_id, proxy_upstream_id, proxy_upstream_ids, backup_proxy_id, backup_proxy_upstream_id, backup_proxy_upstream_ids, proxy_failover_enabled,
            owner_id, shared_with, storage, startup_urls, notes, status, last_used_at, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(id) DO UPDATE SET
            display_order=excluded.display_order,
            workspace_id=excluded.workspace_id, org_id=excluded.org_id, name=excluded.name, appearance=excluded.appearance,
@@ -254,8 +279,9 @@ export class ProfileRepository {
            injection_version=excluded.injection_version,
            group_id=excluded.group_id, tags=excluded.tags, favorite=excluded.favorite, deleted_at=excluded.deleted_at, kernel=excluded.kernel, fingerprint=excluded.fingerprint,
            catalog_version=excluded.catalog_version, proxy_id=excluded.proxy_id,
-           proxy_upstream_id=excluded.proxy_upstream_id,
+           proxy_upstream_id=excluded.proxy_upstream_id, proxy_upstream_ids=excluded.proxy_upstream_ids,
            backup_proxy_id=excluded.backup_proxy_id, backup_proxy_upstream_id=excluded.backup_proxy_upstream_id,
+           backup_proxy_upstream_ids=excluded.backup_proxy_upstream_ids,
            proxy_failover_enabled=excluded.proxy_failover_enabled,
            owner_id=excluded.owner_id, shared_with=excluded.shared_with,
            storage=excluded.storage, startup_urls=excluded.startup_urls, notes=excluded.notes,
@@ -282,9 +308,11 @@ export class ProfileRepository {
         JSON.stringify(profile.fingerprint),
         profile.fingerprint.catalogVersion,
         profile.proxyId ?? null,
-        profile.proxyUpstreamId ?? null,
+        proxyUpstreamIds.at(-1) ?? null,
+        JSON.stringify(proxyUpstreamIds),
         profile.backupProxyId ?? null,
-        profile.backupProxyUpstreamId ?? null,
+        backupProxyUpstreamIds.at(-1) ?? null,
+        JSON.stringify(backupProxyUpstreamIds),
         profile.proxyFailover?.enabled === false ? 0 : 1,
         profile.ownerId,
         JSON.stringify(profile.sharedWith),

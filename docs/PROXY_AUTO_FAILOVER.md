@@ -48,8 +48,8 @@ TikTok 视频连接 → 中国主代理建连失败或传流中断 → 自动使
 7. 只有确认应用数据尚未发送时才允许透明重试；已部分发送的请求不得换代理重放。
 8. 备用生效时必须在浏览器每个页面顶部持续提示；T75 起复用路由工具条显示紧凑状态，已验证的备用出口 IP、失败域名和多出口详情统一在主应用代理链路面板展示。
 9. 当前会话不自动在主备之间反复恢复，下一次启动仍从主代理开始。主代理后台恢复探测、恢复提示和手动切回属于后续增强，当前未宣称已实现。
-10. 第一版支持两跳链路，不宣称任意多跳、SSH 或 WireGuard 已实现。
-11. 不提供上级代理选择框。普通代理优先直连；直连代理失败时才尝试系统本地代理，两者均失败则明确报错，不重放应用请求。
+10. 历史第一版只支持两跳；2026-12-06 起主、备均支持最多 7 个前置（合计 8 个节点，含出口）的有序 HTTP/SOCKS5 链，仍不支持 SSH 或 WireGuard。
+11. 普通代理优先直连；未配置显式前置时，直连代理 TCP 建连失败才尝试系统本地代理，两者均失败则明确报错，不重放应用请求。配置显式前置链时按链逐跳建连，不叠加自动本地旁路。
 12. 密码编辑时可以直接显示、修改和复制明文，但磁盘保存、备份和日志仍必须加密或脱敏，不要求用户管理密钥。
 
 ## 3. 非目标与能力边界
@@ -90,7 +90,7 @@ HTTPS 建连成功后，中继自身只能看到加密字节流，无法可靠�
 - 代理库不提供“前置代理”配置；节点不能被某个环境的前置选择污染。
 - 提供“检查”和批量导入入口，校验协议、主机、端口和凭据格式；代理库中的手动检查只检查该出口自身。
 
-环境通过 `proxyUpstreamId` / `backupProxyUpstreamId` 分别持久化主、备前置，凭据继续逐节点加密保存，真实双跳隧道按固定路由连接；未配置前置代理的新旧普通代理统一采用直连优先、本地链路旁路兜底。`ProxyCredential.upstreamId` 已废弃，仅用于旧数据迁移。
+环境通过 `proxyUpstreamIds` / `backupProxyUpstreamIds` 分别持久化主、备有序前置，旧 `proxyUpstreamId` / `backupProxyUpstreamId` 始终同步为数组最后一项（最靠近出口的一跳）。凭据继续逐节点加密保存，真实多跳隧道按固定路由连接；未配置前置代理的新旧普通代理统一采用直连优先、本地链路旁路兜底。`ProxyCredential.upstreamId` 已废弃，仅用于旧数据迁移。新建和编辑环境时也可以直接填写 IP / 端口 / 账密，保存后复用 `proxy:upsert` 加密入库并自动选中。
 
 #### 系统自动本地代理
 
@@ -219,6 +219,10 @@ ALTER TABLE profiles ADD COLUMN backup_proxy_id TEXT;
 ALTER TABLE profiles ADD COLUMN proxy_failover_enabled INTEGER NOT NULL DEFAULT 1;
 ALTER TABLE profiles ADD COLUMN proxy_upstream_id TEXT;
 ALTER TABLE profiles ADD COLUMN backup_proxy_upstream_id TEXT;
+
+-- migration 29
+ALTER TABLE profiles ADD COLUMN proxy_upstream_ids TEXT;
+ALTER TABLE profiles ADD COLUMN backup_proxy_upstream_ids TEXT;
 ```
 
 migration 17 还会从旧 `proxies.upstream_id` 回填引用该节点的主、备环境，然后清空节点级前置。新写入只能通过环境字段完成。
@@ -226,11 +230,12 @@ migration 17 还会从旧 `proxies.upstream_id` 回填引用该节点的主、�
 规则：
 
 - 旧环境没有 `backupProxyId`，行为与升级前完全一致。
-- 主、备代理 ID、各自的前置 ID 和自动切换配置随环境持久化、加密备份及个人配置同步迁移。
+- 主、备代理 ID、完整前置 ID 数组和自动切换配置随环境持久化、加密备份及个人配置同步迁移；旧单前置字段保留兼容。
 - 备用路由决策只保存在当前进程内存，不写 SQLite；重启后从主代理重新判断。
 - 备份/导入必须包含主、备出口及各自前置；旧备份的节点级前置会转换成环境字段。导入校验缺失引用、自引用、Clash 前置限制和历史链循环；密码继续使用信封加密。
 - 系统本地代理是本机运行能力，不作为用户凭据导出；换机器后由新机器自动发现。
-- 删除代理前检查其是否被用作主代理、备用代理、主前置或备用前置。
+- 删除代理前检查其是否被用作主代理、备用代理，或出现在任一主/备前置数组中。
+- 健康缓存键包含出口和完整前置顺序；编辑任一前置节点都会清除所有经过该节点的链路缓存。
 
 ## 7. 运行架构
 
@@ -238,8 +243,8 @@ migration 17 还会从旧 `proxies.upstream_id` 回填引用该节点的主、�
 Chromium（每环境独立）
   → 127.0.0.1 随机端口的 RoutingRelay（每环境独立）
       → RouteDecisionStore（profile + scheme + host + port）
-      → PrimaryConnector（优先直连，TCP 失败后才使用 LocalUpstreamProvider）
-      → BackupConnector（优先直连，TCP 失败后才使用 LocalUpstreamProvider）
+      → PrimaryConnector（入口前置 → … → 出口；无前置时优先直连，TCP 失败后才用 LocalUpstreamProvider）
+      → BackupConnector（独立的备用前置链 → 备用出口）
       → RouteStatusReporter → 主进程 → IPC → 浏览器状态条
 ```
 

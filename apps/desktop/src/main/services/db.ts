@@ -513,6 +513,14 @@ const MIGRATIONS: Migration[] = [
     name: 'profile_favorite',
     sql: `ALTER TABLE profiles ADD COLUMN favorite INTEGER NOT NULL DEFAULT 0;`,
   },
+  {
+    id: 29,
+    name: 'profile_multi_hop_proxy_chains',
+    sql: `
+      ALTER TABLE profiles ADD COLUMN proxy_upstream_ids TEXT;
+      ALTER TABLE profiles ADD COLUMN backup_proxy_upstream_ids TEXT;
+    `,
+  },
 ];
 
 function tx(db: DatabaseSync, fn: () => void): void {

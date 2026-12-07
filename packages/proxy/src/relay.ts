@@ -19,6 +19,8 @@ export interface RelayProxy {
 export interface RelayOptions {
   /** 显式固定上级链路；设置后不做直连探测。 */
   upstream?: UpstreamHop;
+  /** 完整前置链，按入口 → 出口前一跳排序。 */
+  upstreams?: UpstreamHop[];
   /** 直连代理失败时才启用的自动本地链路。 */
   fallbackUpstream?: UpstreamHop;
   /** 高级路由入口；环回/内网直连仍优先，调用方负责主备建连与安全重试。 */
@@ -116,6 +118,7 @@ export async function startRelay(
       {
         timeoutMs,
         upstream: options.upstream,
+        upstreams: options.upstreams,
         fallbackUpstream: options.fallbackUpstream,
       },
     )

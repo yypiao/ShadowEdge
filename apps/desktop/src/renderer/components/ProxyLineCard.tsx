@@ -8,8 +8,10 @@ interface Props {
   proxy?: ProxyCredential;
   proxies: ProxyCredential[];
   upstreamId?: string;
+  upstreamIds?: string[];
   health?: ProxyHealth;
   upstreamHealth?: ProxyHealth;
+  upstreamHealths?: ProxyHealth[];
   route?: ProfileProxyStatus;
   checking: boolean;
 }
@@ -31,7 +33,7 @@ function HealthBadge({ health, checking, chain = false }: {
 }
 
 function Hop({ label, name, endpoint, health, checking }: {
-  label: '前置' | '出口';
+  label: string;
   name: string;
   endpoint: string;
   health?: ProxyHealth;
@@ -44,7 +46,7 @@ function Hop({ label, name, endpoint, health, checking }: {
         <strong title={name}>{name}</strong>
         <span title={endpoint}>{endpoint}</span>
       </div>
-      {label === '前置' && <HealthBadge health={health} checking={checking} />}
+      {label !== '出口' && <HealthBadge health={health} checking={checking} />}
     </div>
   );
 }
@@ -59,23 +61,27 @@ function effectiveLabel(kind: Props['kind'], route?: ProfileProxyStatus): string
 }
 
 export function ProxyLineCard({
-  kind, proxyId, proxy, proxies, upstreamId, health, upstreamHealth, route, checking,
+  kind, proxyId, proxy, proxies, upstreamId, upstreamIds, health, upstreamHealth,
+  upstreamHealths, route, checking,
 }: Props) {
   const local = proxyId === LOCAL_BACKUP_PROXY_ID;
   const direct = proxyId === DIRECT_PROXY_ID;
-  const upstream = upstreamId && upstreamId !== LOCAL_BACKUP_PROXY_ID
-    ? proxies.find((item) => item.id === upstreamId)
-    : undefined;
-  const upstreamMissing = Boolean(upstreamId && upstreamId !== LOCAL_BACKUP_PROXY_ID && !upstream);
+  const chainIds = upstreamIds ?? (upstreamId ? [upstreamId] : []);
   const title = kind === 'primary' ? '主线路' : '备用线路';
   const exitName = direct ? '宿主机直连' : local ? '本地代理' : proxy ? proxyNameLabel(proxy) : '代理凭据不可用';
   const exitEndpoint = direct ? '不经过自定义代理' : local ? '系统自动发现' : proxy ? proxyEndpointLabel(proxy) : '请重新选择代理';
-  const upstreamName = upstreamId === LOCAL_BACKUP_PROXY_ID
-    ? '本地代理'
-    : upstream ? proxyNameLabel(upstream) : '前置代理不可用';
-  const upstreamEndpoint = upstreamId === LOCAL_BACKUP_PROXY_ID
-    ? '系统自动发现'
-    : upstream ? proxyEndpointLabel(upstream) : '请重新选择前置';
+  const hops = chainIds.map((id, index) => {
+    const isLocal = id === LOCAL_BACKUP_PROXY_ID;
+    const upstream = !isLocal ? proxies.find((item) => item.id === id) : undefined;
+    return {
+      id,
+      name: isLocal ? '本地代理' : upstream ? proxyNameLabel(upstream) : '前置代理不可用',
+      endpoint: isLocal ? '系统自动发现' : upstream ? proxyEndpointLabel(upstream) : '请重新选择前置',
+      missing: !isLocal && !upstream,
+      health: upstreamHealths?.[index] ?? (index === chainIds.length - 1 ? upstreamHealth : undefined),
+    };
+  });
+  const failedHop = hops.find((hop) => hop.missing || hop.health?.reachable === false);
 
   return (
     <section className="proxy-line-card" data-kind={kind} aria-label={title}>
@@ -95,22 +101,22 @@ export function ProxyLineCard({
           </span>
         </summary>
         <div className="proxy-hops">
-          {upstreamId && (
-            <>
-              <Hop label="前置" name={upstreamName} endpoint={upstreamEndpoint}
-                health={upstreamHealth} checking={checking} />
+          {hops.map((hop, index) => (
+            <div key={`${hop.id}-${index}`}>
+              <Hop label={hops.length === 1 ? '前置' : `前置 ${index + 1}`}
+                name={hop.name} endpoint={hop.endpoint} health={hop.health} checking={checking} />
               <div className="proxy-hop-connector" aria-hidden="true"><span />↓</div>
-            </>
-          )}
+            </div>
+          ))}
           <Hop label="出口" name={exitName} endpoint={exitEndpoint} checking={checking} />
         </div>
       </details>
-      {!direct && (upstreamMissing || health?.reachable === false || upstreamHealth?.reachable === false) && (
-        <div className="proxy-line-diagnostic" title={health?.error ?? upstreamHealth?.error}>
-          {upstreamMissing
+      {!direct && (failedHop || health?.reachable === false) && (
+        <div className="proxy-line-diagnostic" title={health?.error ?? failedHop?.health?.error}>
+          {failedHop?.missing
             ? '前置配置已失效，请编辑环境重新选择。'
-            : upstreamHealth?.reachable === false
-              ? `前置异常：${upstreamHealth.error ?? '连接失败'}`
+            : failedHop?.health?.reachable === false
+              ? `前置异常：${failedHop.health.error ?? '连接失败'}`
               : `链路异常：${health?.error ?? '连接失败'}`}
         </div>
       )}

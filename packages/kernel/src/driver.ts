@@ -1,5 +1,6 @@
 import type { BrowserProfile, LaunchOptions, ProfileProxyStatus, TabNetworkRouting, TabProxyMode, Uuid } from '@shadowedge/core';
 import type { BrowserContext, Page } from 'patchright';
+import type { UpstreamHop } from '@shadowedge/proxy';
 
 /** 给 Chromium 的代理配置：永远指向本机中继（T8），驱动不感知真实代理。 */
 export interface ResolvedProxy {
@@ -19,7 +20,7 @@ export interface ResolvedUpstreamProxy {
   port: number;
   username?: string;
   password?: string;
-  /** 双跳链路的第一跳（如本地翻墙代理）。 */
+  /** 旧版单前置；新配置使用 upstreams。 */
   upstream?: {
     protocol: 'http' | 'socks5';
     host: string;
@@ -27,6 +28,8 @@ export interface ResolvedUpstreamProxy {
     username?: string;
     password?: string;
   };
+  /** 完整前置链，按入口 → 出口前一跳排序。 */
+  upstreams?: UpstreamHop[];
   /** 未配置显式上级时，仅在直连代理失败后才使用的本地代理链路。 */
   fallbackUpstream?: {
     protocol: 'http' | 'socks5';

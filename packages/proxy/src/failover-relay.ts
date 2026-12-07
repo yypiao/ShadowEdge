@@ -15,6 +15,7 @@ import { connectDirect, createTunnelConnector, type TunnelTarget, type UpstreamH
 interface FailoverRoute {
   proxy: RelayProxy;
   upstream?: UpstreamHop;
+  upstreams?: UpstreamHop[];
   fallbackUpstream?: UpstreamHop;
 }
 
@@ -45,6 +46,7 @@ export interface FailoverRelayOptions {
   backupProxyId: Uuid;
   backup: FailoverRoute;
   upstream?: UpstreamHop;
+  upstreams?: UpstreamHop[];
   fallbackUpstream?: UpstreamHop;
   timeoutMs?: number;
   enabled?: boolean;
@@ -414,11 +416,13 @@ export async function startFailoverRelay(
   const connectors = {
     primary: primary
       ? createTunnelConnector({ ...primary }, {
-        timeoutMs, upstream: options.upstream, fallbackUpstream: options.fallbackUpstream,
+        timeoutMs, upstream: options.upstream, upstreams: options.upstreams,
+        fallbackUpstream: options.fallbackUpstream,
       })
       : (target: TunnelTarget) => connectDirect(target, { timeoutMs }),
     backup: createTunnelConnector({ ...options.backup.proxy }, {
-      timeoutMs, upstream: options.backup.upstream, fallbackUpstream: options.backup.fallbackUpstream,
+      timeoutMs, upstream: options.backup.upstream, upstreams: options.backup.upstreams,
+      fallbackUpstream: options.backup.fallbackUpstream,
     }),
   };
   const connect = (which: 'primary' | 'backup', target: TunnelTarget): Promise<Socket> =>
@@ -508,6 +512,7 @@ export async function startFailoverRelay(
 
   const relay = await startRelay(primary, {
     upstream: options.upstream,
+    upstreams: options.upstreams,
     fallbackUpstream: options.fallbackUpstream,
     timeoutMs,
     tunnel: connectWithFailover,

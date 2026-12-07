@@ -585,8 +585,12 @@ export function ProfilesPage() {
         recordChainResult(result.value);
       }
       const unhealthy = checked.filter((chain) =>
-        [chain.primary, chain.backup, chain.primaryUpstream, chain.backupUpstream]
-          .some((health) => health?.reachable === false));
+        [
+          chain.primary,
+          chain.backup,
+          ...(chain.primaryUpstreams ?? (chain.primaryUpstream ? [chain.primaryUpstream] : [])),
+          ...(chain.backupUpstreams ?? (chain.backupUpstream ? [chain.backupUpstream] : [])),
+        ].some((health) => health?.reachable === false));
       const failures = batchFailures(results, checkTargets);
       const unhealthyNames = checked.flatMap((chain) => {
         if (!unhealthy.includes(chain)) return [];
