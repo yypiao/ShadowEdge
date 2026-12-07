@@ -35,6 +35,8 @@ describe('环境分组、编辑与删除', () => {
   let proxyProbeFailure: boolean;
   let launchCount: number;
   let driverLaunchBarrier: Promise<void> | undefined;
+  let inventoryFileName: string;
+  let inventoryContents: string;
 
   beforeEach(() => {
     dir = mkdtempSync(join(tmpdir(), 'shadowedge-profile-management-'));
@@ -56,6 +58,8 @@ describe('环境分组、编辑与删除', () => {
     proxyProbeFailure = false;
     launchCount = 0;
     driverLaunchBarrier = undefined;
+    inventoryFileName = '';
+    inventoryContents = '';
     handlers = createHandlers({
       ipCheckUrl: 'about:blank',
       logger: createConsoleLogger({ test: 'profile-management' }), emit: () => undefined,
@@ -65,6 +69,11 @@ describe('环境分组、编辑与删除', () => {
       audit: new AuditLog(handle), sessions: new SessionRepository(handle),
       kernelRuntime: new KernelRuntimeService(join(dir, 'config'), {}), kernel,
       profilesDir: join(dir, 'profiles'),
+      saveProfileInventory: async (fileName, contents) => {
+        inventoryFileName = fileName;
+        inventoryContents = contents;
+        return join(dir, 'inventory.csv');
+      },
       probeProxyHealth: async (proxyId) => {
         if (proxyProbeFailure) {
           throw new ShadowEdgeError('E_PROXY_UNREACHABLE', 'test proxy unavailable', { retryable: true });
@@ -113,6 +122,48 @@ describe('环境分组、编辑与删除', () => {
     await expect(handlers['profile:update']({
       id: profile.id, patch: { startupUrls: ['file:///etc/passwd'] },
     })).rejects.toMatchObject({ code: 'E_PROFILE_INVALID' });
+  });
+
+  it('按当前顺序导出环境清单，转义表格公式且不输出备注、指纹或登录态', async () => {
+    const group = await handlers['profileGroup:save']({ name: '美区,重点' });
+    const first = await handlers['profile:create']({
+      name: '=危险店铺名',
+      groupId: group.id,
+      platformTag: 'amazon',
+      tags: ['重点', '待复核,欧洲'],
+      notes: '不应导出的私人备注',
+      startupUrls: ['https://example.com/?token=should-not-export'],
+      fingerprintSeed: 'fingerprint-secret-seed',
+    });
+    const second = await handlers['profile:create']({ name: 'second-shop' });
+    await handlers['profile:update']({ id: second.id, patch: { favorite: true } });
+
+    const result = await handlers['profile:exportInventory']({
+      profileIds: [second.id, first.id, second.id],
+    });
+
+    expect(result).toMatchObject({
+      saved: true,
+      path: join(dir, 'inventory.csv'),
+      exportedCount: 2,
+    });
+    expect(inventoryFileName).toMatch(/^shadowedge-environments-\d{4}-\d{2}-\d{2}\.csv$/);
+    expect(inventoryContents.startsWith('\uFEFF"环境ID","环境名称","平台"')).toBe(true);
+    expect(inventoryContents).toContain('"\'=危险店铺名"');
+    expect(inventoryContents).toContain('"美区,重点"');
+    expect(inventoryContents).toContain('"重点、待复核,欧洲"');
+    expect(inventoryContents).toContain('"是","空闲"');
+    expect(inventoryContents.indexOf(second.id)).toBeLessThan(inventoryContents.indexOf(first.id));
+    expect(inventoryContents.split(second.id)).toHaveLength(2);
+    expect(inventoryContents).not.toContain('不应导出的私人备注');
+    expect(inventoryContents).not.toContain('should-not-export');
+    expect(inventoryContents).not.toContain('fingerprint-secret-seed');
+    expect(inventoryContents).not.toContain('proxyId');
+
+    const auditEvents = await handlers['audit:list']({ targetType: 'profile', limit: 200 });
+    expect(auditEvents.some((event) => event.action === 'profile:exportInventory')).toBe(true);
+    await expect(handlers['profile:exportInventory']({ profileIds: [] }))
+      .rejects.toMatchObject({ code: 'E_INVALID_INPUT' });
   });
 
   it('仅开放时区、语言和坐标纠偏，核心画像不可随补丁篡改', async () => {

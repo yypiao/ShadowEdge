@@ -22,6 +22,7 @@ import type {
   ProfileGroupInput,
   ProfileGroup,
   ProfileBackupExportResult,
+  ProfileInventoryExportResult,
   ProfileBackupImportResult,
   ProfileReorderInput,
   ProfileStateVersion,
@@ -178,6 +179,9 @@ export interface IpcApi {
     profileId: Uuid;
     passphrase: string;
   }) => ProfileBackupExportResult;
+  'profile:exportInventory': (input: {
+    profileIds: Uuid[];
+  }) => ProfileInventoryExportResult;
   'profile:import': (input: {
     passphrase: string;
     name?: string;
@@ -369,6 +373,7 @@ export const IPC_CHANNELS: IpcChannel[] = [
   'profile:close',
   'profile:closeMany',
   'profile:export',
+  'profile:exportInventory',
   'profile:import',
   'profileState:listVersions',
   'profileState:checkpoint',

@@ -29,6 +29,7 @@ const ACTION_LABELS: Record<string, string> = {
   'profile:exit': '环境自行退出',
   'profile:close': '关闭环境',
   'profile:export': '导出环境',
+  'profile:exportInventory': '导出环境清单',
   'profile:import': '导入环境',
   'workspace:exportBackup': '导出工作区备份',
   'workspace:restoreBackup': '恢复工作区备份',

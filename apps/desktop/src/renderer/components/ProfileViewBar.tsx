@@ -25,6 +25,9 @@ interface Props {
   storageIssue: SavedViewsStorageIssue;
   favoriteCount: number;
   recentCount: number;
+  resultCount: number;
+  exporting: boolean;
+  onExport: () => void;
   platformTag: string | null;
   platformOptions: PlatformFilterOption[];
   unassignedPlatformCount: number;
@@ -40,7 +43,7 @@ interface Props {
 
 export function ProfileViewBar({
   filters, sortMode, columns, pageSize, views, storageIssue, favoriteCount, recentCount,
-  platformTag, platformOptions, unassignedPlatformCount, onPlatformChange,
+  resultCount, exporting, onExport, platformTag, platformOptions, unassignedPlatformCount, onPlatformChange,
   onToggleFavorites, onToggleRecent, onClearFilters, onSaveNew, onApply, onRename, onDelete,
 }: Props) {
   const activeView = views.find((view) => matchesSavedProfileView(view, filters, sortMode, columns, pageSize));
@@ -104,6 +107,13 @@ export function ProfileViewBar({
         })}
       </div>
       <div className="profile-view-actions">
+        <button type="button" className="button small profile-view-export"
+          disabled={resultCount === 0 || exporting}
+          aria-label={`导出当前筛选的 ${resultCount} 个环境`}
+          title={resultCount === 0 ? '当前没有可导出的环境' : `导出当前筛选后的全部 ${resultCount} 个环境；CSV 不含密码、Cookie、代理凭据或指纹详情`}
+          onClick={onExport}>
+          <Icon name="download" size={12} />{exporting ? '导出中…' : '导出结果'}
+        </button>
         {filtering && <button type="button" className="profile-view-clear" onClick={onClearFilters}>清除筛选</button>}
         <button type="button" className="button small profile-view-save" disabled={saveDisabled} title={saveTitle} onClick={onSaveNew}>
           <Icon name="plus" size={12} />{atLimit ? '视图已满' : '保存视图'}

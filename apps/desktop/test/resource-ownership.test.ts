@@ -114,6 +114,7 @@ describe('G0.3 当前工作区资源归属与负向授权', () => {
       handlers['profile:launch']({ profileId: foreign.id }),
       handlers['profile:close'](foreign.id),
       handlers['profile:export']({ profileId: foreign.id, passphrase: 'correct-horse-battery' }),
+      handlers['profile:exportInventory']({ profileIds: [local.id, foreign.id] }),
       handlers['profileState:listVersions'](foreign.id),
       handlers['profile:restore'](foreignDeleted.id),
       handlers['profile:deletePermanent'](foreignDeleted.id),

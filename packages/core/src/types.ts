@@ -445,6 +445,13 @@ export interface ProfileBackupExportResult {
   opfsFileCount: number;
 }
 
+/** 当前筛选结果的非敏感清单导出；不包含代理地址、凭据、指纹或登录态。 */
+export interface ProfileInventoryExportResult {
+  saved: boolean;
+  path?: string;
+  exportedCount: number;
+}
+
 export interface ProfileBackupImportResult {
   imported: boolean;
   profile?: BrowserProfile;

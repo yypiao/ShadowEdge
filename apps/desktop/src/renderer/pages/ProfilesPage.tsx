@@ -107,6 +107,7 @@ export function ProfilesPage() {
   const [savedViewsState, setSavedViewsState] = useState(loadSavedProfileViews);
   const [viewNameDialog, setViewNameDialog] = useState<ViewNameDialogState | null>(null);
   const [favoritePending, setFavoritePending] = useState<Set<string>>(new Set());
+  const [exportingInventory, setExportingInventory] = useState(false);
   const [trashProfiles, setTrashProfiles] = useState<BrowserProfile[]>([]);
   const [newGroupName, setNewGroupName] = useState('');
   const [policies, setPolicies] = useState<PlatformPolicy[]>([]);
@@ -437,6 +438,26 @@ export function ProfilesPage() {
   );
   const checkTargets = selectedProfiles.filter((profile) => profile.proxyId || profile.backupProxyId);
 
+  const exportInventory = async () => {
+    if (exportingInventory || visibleProfiles.length === 0) return;
+    setExportingInventory(true);
+    try {
+      const result = await window.shadowedge.api['profile:exportInventory']({
+        profileIds: visibleProfiles.map((profile) => profile.id),
+      });
+      if (result.saved) {
+        useStore.getState().toast(
+          'info',
+          `已导出 ${result.exportedCount} 个环境的管理清单（CSV，不含登录态和代理凭据）`,
+        );
+      }
+    } catch (error) {
+      toastError(error);
+    } finally {
+      setExportingInventory(false);
+    }
+  };
+
   useEffect(() => {
     setPage((current) => current === pagination.page ? current : pagination.page);
   }, [pagination.page]);
@@ -696,11 +717,11 @@ export function ProfilesPage() {
         </div>
         <div className="profile-toolbar">
           <div className="search-field"><Icon name="search" size={15} /><input className="input" aria-label="搜索环境" maxLength={200} placeholder="搜索名称、平台或标签…" value={keyword} onChange={(event) => { setKeyword(event.target.value); setPage(1); setSelectedIds(new Set()); }} /></div>
-          <select className="select toolbar-select" aria-label="按分组筛选" value={groupFilter} onChange={(event) => { setGroupFilter(event.target.value); setPage(1); setSelectedIds(new Set()); }}>
+          <select className="select toolbar-select profile-group-filter" aria-label="按分组筛选" value={groupFilter} onChange={(event) => { setGroupFilter(event.target.value); setPage(1); setSelectedIds(new Set()); }}>
             <option value="">全部分组</option>
             {groups.map((group) => <option key={group.id} value={group.id}>{group.name}</option>)}
           </select>
-          <select className="select toolbar-select" aria-label="按标签筛选" value={tagFilter} onChange={(event) => { setTagFilter(event.target.value); setPage(1); setSelectedIds(new Set()); }}>
+          <select className="select toolbar-select profile-tag-filter" aria-label="按标签筛选" value={tagFilter} onChange={(event) => { setTagFilter(event.target.value); setPage(1); setSelectedIds(new Set()); }}>
             <option value="">全部标签</option>
             {availableTags.map((tag) => <option key={tag} value={tag}>{tag}</option>)}
           </select>
@@ -728,6 +749,9 @@ export function ProfilesPage() {
             storageIssue={savedViewsState.issue}
             favoriteCount={favoriteCount}
             recentCount={recentCount}
+            resultCount={visibleProfiles.length}
+            exporting={exportingInventory}
+            onExport={() => void exportInventory()}
             platformTag={platformTagFilter}
             platformOptions={platformSummary.options}
             unassignedPlatformCount={platformSummary.unassignedCount}
@@ -919,7 +943,11 @@ export function ProfilesPage() {
                         <span className="profile-tag accent">{profile.platformTag ?? '通用环境'}</span>
                         <span className="profile-tag"><Icon name="globe" size={10} />{proxyLabel(profile.proxyId) ?? '直连'}</span>
                         {profile.backupProxyId && <span className="profile-tag">备用：{proxyLabel(profile.backupProxyId)}</span>}
-                        {userTags.slice(0, 4).map((tag) => <span className="profile-tag user-tag" key={tag}>{tag}</span>)}
+                        {userTags.slice(0, 4).map((tag) => (
+                          <span className="profile-tag user-tag" key={tag} title={tag}>
+                            <span className="profile-tag-text">{tag}</span>
+                          </span>
+                        ))}
                         {userTags.length > 4 && (
                           <span className="profile-tag user-tag" title={`更多标签：${userTags.slice(4).join('、')}`}
                             aria-label={`还有 ${userTags.length - 4} 个标签：${userTags.slice(4).join('、')}`}>+{userTags.length - 4}</span>

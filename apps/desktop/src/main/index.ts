@@ -31,6 +31,7 @@ import { selectKernelPackageDialog } from './services/kernel-distribution-dialog
 import { RpaRepository } from './services/rpa-repository.js';
 import { StorageStateRepository } from './services/storage-state-repository.js';
 import { readProfileBackupDialog, saveProfileBackupDialog } from './services/backup-dialog.js';
+import { saveProfileInventoryDialog } from './services/inventory-export-dialog.js';
 import { GroupRepository } from './services/group-repository.js';
 import { migrateProfileDirectories } from './services/profile-directory.js';
 import { recoverWorkspaceBackupDirectories } from './services/workspace-backup.js';
@@ -291,6 +292,7 @@ function registerIpc(): void {
       if (error) throw new ShadowEdgeError('E_INTERNAL', `无法打开 RPA 产物: ${error}`);
     },
     saveProfileBackup: saveProfileBackupDialog,
+    saveProfileInventory: saveProfileInventoryDialog,
     readProfileBackup: readProfileBackupDialog,
     onRpaScheduler: (scheduler) => {
       closeActiveRpaScheduler = () => scheduler.stop();

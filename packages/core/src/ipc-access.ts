@@ -75,6 +75,7 @@ export const IPC_ACCESS_RULES: Readonly<Record<IpcChannel, IpcAccessRule>> = {
   'profile:close': resource('profile:stop'),
   'profile:closeMany': resource('profile:stop'),
   'profile:export': resource('profile:export'),
+  'profile:exportInventory': resource('profile:export'),
   'profile:import': resource('profile:write'),
   'profileState:listVersions': resource('profile:read'),
   'profileState:checkpoint': resource('profile:write'),

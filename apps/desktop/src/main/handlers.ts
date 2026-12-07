@@ -77,6 +77,7 @@ import type { AccountRepository } from './services/account-repository.js';
 import type { RpaRepository } from './services/rpa-repository.js';
 import type { StorageStateRepository } from './services/storage-state-repository.js';
 import { exportProfileBackup, importProfileBackup } from './services/profile-backup.js';
+import { buildProfileInventoryCsv } from './services/profile-inventory-export.js';
 import { autofillAccount } from './services/account-autofill.js';
 import { PasskeyManager } from './services/passkey-manager.js';
 import { runLaunchGate } from './services/launch-gate.js';
@@ -141,6 +142,7 @@ export interface HandlerDeps {
   /** 生产由 Electron shell 打开；测试注入 spy，渲染层不接触本地路径。 */
   openArtifact?: (path: string) => Promise<void>;
   saveProfileBackup?: (fileName: string, contents: string) => Promise<string | undefined>;
+  saveProfileInventory?: (fileName: string, contents: string) => Promise<string | undefined>;
   readProfileBackup?: () => Promise<string | undefined>;
   /** 生产环境接管定时器生命周期；单元测试可手动 tick，避免后台访问已关闭数据库。 */
   onRpaScheduler?: (scheduler: RpaScheduler) => void;
@@ -1491,6 +1493,35 @@ export function createHandlers(deps: HandlerDeps): Handlers {
         indexedDbCount: backup.indexedDbCount,
         opfsFileCount: backup.opfsFileCount,
       };
+    },
+
+    'profile:exportInventory': async ({ profileIds }) => {
+      const uniqueIds = [...new Set(profileIds)];
+      if (uniqueIds.length === 0) {
+        throw new ShadowEdgeError('E_INVALID_INPUT', '没有可导出的环境');
+      }
+      // 先逐项验证当前工作区归属，任何一项失败都不写出残缺清单。
+      const selected = uniqueIds.map(requireProfile);
+      const contents = buildProfileInventoryCsv(selected, deps.groupRepo.list());
+      if (!deps.saveProfileInventory) {
+        throw new ShadowEdgeError('E_INTERNAL', '当前环境不支持保存环境清单');
+      }
+      const date = new Date().toISOString().slice(0, 10);
+      let path: string | undefined;
+      try {
+        path = await deps.saveProfileInventory(`shadowedge-environments-${date}.csv`, contents);
+      } catch (error) {
+        if (isShadowEdgeError(error)) throw error;
+        throw new ShadowEdgeError('E_INTERNAL', '无法保存环境清单，请检查保存位置和文件权限后重试', {
+          cause: error,
+          retryable: true,
+        });
+      }
+      deps.audit.record('profile:exportInventory', 'profile', undefined, {
+        saved: path !== undefined,
+        profileCount: selected.length,
+      });
+      return { saved: path !== undefined, path, exportedCount: selected.length };
     },
 
     'profile:import': async ({ passphrase, name, contents }) => {
