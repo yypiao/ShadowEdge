@@ -1220,6 +1220,9 @@ body:has(.dialog-backdrop) .toast-stack .toast:not(:last-child) { display: none;
 .profile-view-presets .recent-preset.active svg { color: #5866c6; }
 .profile-view-presets .recent-preset span { color: #98a0af; font-size: 9px; }
 .profile-view-divider { flex: 0 0 1px; width: 1px; height: 18px; background: #e2e5ec; }
+.profile-platform-view { display: inline-flex; flex: 0 0 auto; align-items: center; gap: 5px; height: 30px; padding: 0 7px; border: 1px solid #e2e5ec; border-radius: 7px; color: #8b94a5; background: #fff; }
+.profile-platform-view:focus-within { border-color: #9ca7ee; box-shadow: 0 0 0 3px rgba(101,116,232,.08); }
+.profile-platform-view select { max-width: 175px; height: 26px; padding: 0; border: 0; outline: none; color: #626c7f; background: transparent; font-size: 10px; cursor: pointer; }
 .saved-view-chips { display: flex; flex: 1 1 220px; flex-wrap: wrap; align-items: center; gap: 5px; min-width: 0; }
 .saved-view-empty { color: #a0a7b5; font-size: 9px; white-space: nowrap; }
 .saved-view-chip { display: inline-flex; align-items: center; max-width: 230px; overflow: hidden; border: 1px solid #e2e5ec; border-radius: 7px; background: #fff; }

@@ -10,6 +10,10 @@ import {
 } from '../pages/profile-filter-views.js';
 import type { ProfileSortMode } from '../pages/profile-view-preferences.js';
 import type { ProfileColumnPreferences } from '../pages/profile-table-preferences.js';
+import {
+  parsePlatformFilterOptionValue, platformFilterOptionValue,
+  type PlatformFilterOption,
+} from '../pages/profile-platform-filters.js';
 
 interface Props {
   filters: ProfileFilters;
@@ -19,6 +23,10 @@ interface Props {
   storageIssue: SavedViewsStorageIssue;
   favoriteCount: number;
   recentCount: number;
+  platformTag: string | null;
+  platformOptions: PlatformFilterOption[];
+  unassignedPlatformCount: number;
+  onPlatformChange: (platformTag: string | null) => void;
   onToggleFavorites: () => void;
   onToggleRecent: () => void;
   onClearFilters: () => void;
@@ -30,6 +38,7 @@ interface Props {
 
 export function ProfileViewBar({
   filters, sortMode, columns, views, storageIssue, favoriteCount, recentCount,
+  platformTag, platformOptions, unassignedPlatformCount, onPlatformChange,
   onToggleFavorites, onToggleRecent, onClearFilters, onSaveNew, onApply, onRename, onDelete,
 }: Props) {
   const activeView = views.find((view) => matchesSavedProfileView(view, filters, sortMode, columns));
@@ -55,6 +64,20 @@ export function ProfileViewBar({
           <Icon name="clock" size={12} />最近打开 <span>{recentCount}</span>
         </button>
       </div>
+      <label className="profile-platform-view" title="按业务平台筛选，可随常用视图保存">
+        <Icon name="layers" size={12} />
+        <span className="sr-only">平台视图</span>
+        <select aria-label="平台视图" value={platformFilterOptionValue(platformTag)}
+          onChange={(event) => onPlatformChange(parsePlatformFilterOptionValue(event.target.value))}>
+          <option value={platformFilterOptionValue('')}>全部平台</option>
+          <option value={platformFilterOptionValue(null)}>未设置平台 ({unassignedPlatformCount})</option>
+          {platformOptions.map((option) => (
+            <option key={option.key} value={platformFilterOptionValue(option.key)}>
+              {option.label} ({option.count})
+            </option>
+          ))}
+        </select>
+      </label>
       <span className="profile-view-divider" aria-hidden="true" />
       <div className="saved-view-chips" aria-label="已保存的筛选视图">
         {views.length === 0 && <span className="saved-view-empty">暂无常用视图</span>}

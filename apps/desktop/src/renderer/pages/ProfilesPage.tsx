@@ -29,6 +29,9 @@ import {
   type ProfileFilters, type SavedProfileView,
 } from './profile-filter-views.js';
 import {
+  matchesPlatformFilter, summarizePlatformFilters,
+} from './profile-platform-filters.js';
+import {
   initialProfileColumns, persistProfileColumns,
   type ProfileColumnPreferences,
 } from './profile-table-preferences.js';
@@ -91,6 +94,7 @@ export function ProfilesPage() {
   const [keyword, setKeyword] = useState('');
   const [groupFilter, setGroupFilter] = useState('');
   const [tagFilter, setTagFilter] = useState('');
+  const [platformTagFilter, setPlatformTagFilter] = useState<string | null>(EMPTY_PROFILE_FILTERS.platformTag);
   const [favoritesOnly, setFavoritesOnly] = useState(false);
   const [recentOnly, setRecentOnly] = useState(false);
   const [view, setView] = useState<'active' | 'trash'>('active');
@@ -196,6 +200,7 @@ export function ProfilesPage() {
       setSelectedIds(new Set());
       setGroupFilter('');
       setTagFilter('');
+      setPlatformTagFilter(EMPTY_PROFILE_FILTERS.platformTag);
       setKeyword('');
       setFavoritesOnly(false);
       setRecentOnly(false);
@@ -213,6 +218,7 @@ export function ProfilesPage() {
     setKeyword(EMPTY_PROFILE_FILTERS.keyword);
     setGroupFilter(EMPTY_PROFILE_FILTERS.groupId);
     setTagFilter(EMPTY_PROFILE_FILTERS.tag);
+    setPlatformTagFilter(EMPTY_PROFILE_FILTERS.platformTag);
     setFavoritesOnly(EMPTY_PROFILE_FILTERS.favoritesOnly);
     setRecentOnly(EMPTY_PROFILE_FILTERS.recentOnly);
     setPage(1);
@@ -223,6 +229,7 @@ export function ProfilesPage() {
     setKeyword(view.filters.keyword);
     setGroupFilter(view.filters.groupId);
     setTagFilter(view.filters.tag);
+    setPlatformTagFilter(view.filters.platformTag);
     setFavoritesOnly(view.filters.favoritesOnly);
     setRecentOnly(view.filters.recentOnly);
     changeSortMode(view.sortMode);
@@ -396,12 +403,15 @@ export function ProfilesPage() {
     (!groupFilter || profile.groupId === groupFilter) &&
     (!tagFilter || profile.tags.includes(tagFilter)) &&
     (!normalizedKeyword || profile.name.toLowerCase().includes(normalizedKeyword) ||
+      (profile.platformTag ?? '').toLowerCase().includes(normalizedKeyword) ||
       profile.tags.some((tag) => tag.toLowerCase().includes(normalizedKeyword)));
   const filters: ProfileFilters = {
-    keyword, groupId: groupFilter, tag: tagFilter, favoritesOnly, recentOnly,
+    keyword, groupId: groupFilter, tag: tagFilter, platformTag: platformTagFilter,
+    favoritesOnly, recentOnly,
   };
   const visibleProfiles = sortProfiles(
     profiles.filter((profile) => matchesFilters(profile) &&
+      matchesPlatformFilter(profile, platformTagFilter) &&
       (!favoritesOnly || profile.favorite) && (!recentOnly || hasRecentUse(profile))),
     sortMode,
   );
@@ -410,6 +420,7 @@ export function ProfilesPage() {
   const visibleTrashProfiles = trashProfiles.filter(matchesFilters);
   const favoriteCount = profiles.filter((profile) => profile.favorite).length;
   const recentCount = profiles.filter(hasRecentUse).length;
+  const platformSummary = summarizePlatformFilters(profiles, policies, platformTagFilter);
   const availableTags = [...new Set([...profiles, ...trashProfiles].flatMap((profile) => profile.tags))]
     .sort((left, right) => left.localeCompare(right, 'zh-CN'));
   const selectedProfiles = visibleProfiles.filter((profile) => selectedIds.has(profile.id));
@@ -682,7 +693,7 @@ export function ProfilesPage() {
           <button type="button" className={view === 'trash' ? 'active' : ''} onClick={() => { setView('trash'); setSelectedIds(new Set()); setPage(1); void refreshTrash(); }}>回收站 ({trashProfiles.length})</button>
         </div>
         <div className="profile-toolbar">
-          <div className="search-field"><Icon name="search" size={15} /><input className="input" aria-label="搜索环境" maxLength={200} placeholder="搜索名称或标签…" value={keyword} onChange={(event) => { setKeyword(event.target.value); setPage(1); setSelectedIds(new Set()); }} /></div>
+          <div className="search-field"><Icon name="search" size={15} /><input className="input" aria-label="搜索环境" maxLength={200} placeholder="搜索名称、平台或标签…" value={keyword} onChange={(event) => { setKeyword(event.target.value); setPage(1); setSelectedIds(new Set()); }} /></div>
           <select className="select toolbar-select" aria-label="按分组筛选" value={groupFilter} onChange={(event) => { setGroupFilter(event.target.value); setPage(1); setSelectedIds(new Set()); }}>
             <option value="">全部分组</option>
             {groups.map((group) => <option key={group.id} value={group.id}>{group.name}</option>)}
@@ -714,6 +725,14 @@ export function ProfilesPage() {
             storageIssue={savedViewsState.issue}
             favoriteCount={favoriteCount}
             recentCount={recentCount}
+            platformTag={platformTagFilter}
+            platformOptions={platformSummary.options}
+            unassignedPlatformCount={platformSummary.unassignedCount}
+            onPlatformChange={(next) => {
+              setPlatformTagFilter(next);
+              setPage(1);
+              setSelectedIds(new Set());
+            }}
             onToggleFavorites={() => {
               setFavoritesOnly((current) => !current);
               setPage(1);
@@ -812,8 +831,8 @@ export function ProfilesPage() {
                   ? '启动并使用过的环境会按最近打开时间集中显示在这里；新环境仍可在“全部”中找到。'
                   : favoritesOnly && favoriteCount === 0
                   ? '点击环境卡片或列表名称旁的星标，即可把常用环境集中到这里。'
-                  : '没有符合当前搜索、分组、标签、星标或最近打开条件的环境。'}</p>
-                {(keyword || groupFilter || tagFilter || favoritesOnly || recentOnly) && (
+                  : '没有符合当前搜索、平台、分组、标签、星标或最近打开条件的环境。'}</p>
+                {(keyword || groupFilter || tagFilter || platformTagFilter !== '' || favoritesOnly || recentOnly) && (
                   <button type="button" className="button" onClick={clearFilters}>清除全部筛选</button>
                 )}
               </div>

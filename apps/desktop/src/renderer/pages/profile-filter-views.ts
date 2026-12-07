@@ -15,6 +15,8 @@ export interface ProfileFilters {
   keyword: string;
   groupId: string;
   tag: string;
+  /** '' 表示全部平台，null 表示未设置平台，其余为归一化平台标识。 */
+  platformTag: string | null;
   favoritesOnly: boolean;
   recentOnly: boolean;
 }
@@ -38,6 +40,7 @@ export const EMPTY_PROFILE_FILTERS: ProfileFilters = {
   keyword: '',
   groupId: '',
   tag: '',
+  platformTag: '',
   favoritesOnly: false,
   recentOnly: false,
 };
@@ -59,8 +62,16 @@ function parseFilters(value: unknown): ProfileFilters | null {
   if (keyword === undefined || groupId === undefined || tag === undefined) return null;
   if (value.favoritesOnly !== undefined && typeof value.favoritesOnly !== 'boolean') return null;
   if (value.recentOnly !== undefined && typeof value.recentOnly !== 'boolean') return null;
+  let platformTag: string | null = '';
+  if (value.platformTag === null) {
+    platformTag = null;
+  } else if (value.platformTag !== undefined) {
+    const parsedPlatform = boundedString(value.platformTag, 64);
+    if (parsedPlatform === undefined) return null;
+    platformTag = parsedPlatform.trim().toLocaleLowerCase();
+  }
   return {
-    keyword, groupId, tag,
+    keyword, groupId, tag, platformTag,
     favoritesOnly: value.favoritesOnly === true,
     recentOnly: value.recentOnly === true,
   };
@@ -137,7 +148,7 @@ export function persistSavedProfileViews(views: SavedProfileView[]): boolean {
 
 export function hasProfileFilters(filters: ProfileFilters): boolean {
   return Boolean(filters.keyword.trim() || filters.groupId || filters.tag ||
-    filters.favoritesOnly || filters.recentOnly);
+    filters.platformTag !== '' || filters.favoritesOnly || filters.recentOnly);
 }
 
 export function hasSavableProfileView(
@@ -151,7 +162,8 @@ export function hasSavableProfileView(
 
 export function sameProfileFilters(left: ProfileFilters, right: ProfileFilters): boolean {
   return left.keyword === right.keyword && left.groupId === right.groupId &&
-    left.tag === right.tag && left.favoritesOnly === right.favoritesOnly &&
+    left.tag === right.tag && left.platformTag === right.platformTag &&
+    left.favoritesOnly === right.favoritesOnly &&
     left.recentOnly === right.recentOnly;
 }
 

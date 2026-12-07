@@ -17,6 +17,7 @@ const filters: ProfileFilters = {
   keyword: 'Amazon',
   groupId: 'group-1',
   tag: '美区',
+  platformTag: 'amazon',
   favoritesOnly: true,
   recentOnly: false,
 };
@@ -40,6 +41,8 @@ describe('常用环境筛选视图', () => {
     expect(hasProfileFilters({ ...EMPTY_PROFILE_FILTERS, keyword: '  ' })).toBe(false);
     expect(hasProfileFilters({ ...EMPTY_PROFILE_FILTERS, favoritesOnly: true })).toBe(true);
     expect(hasProfileFilters({ ...EMPTY_PROFILE_FILTERS, recentOnly: true })).toBe(true);
+    expect(hasProfileFilters({ ...EMPTY_PROFILE_FILTERS, platformTag: 'amazon' })).toBe(true);
+    expect(hasProfileFilters({ ...EMPTY_PROFILE_FILTERS, platformTag: null })).toBe(true);
     expect(hasSavableProfileView(EMPTY_PROFILE_FILTERS, 'manual')).toBe(false);
     expect(hasSavableProfileView(EMPTY_PROFILE_FILTERS, 'name')).toBe(true);
     expect(hasSavableProfileView(EMPTY_PROFILE_FILTERS, 'manual', {
@@ -50,6 +53,7 @@ describe('常用环境筛选视图', () => {
     expect(matchesSavedProfileView(saved, filters, 'recent')).toBe(true);
     expect(matchesSavedProfileView(saved, { ...filters, keyword: 'eBay' }, 'recent')).toBe(false);
     expect(matchesSavedProfileView(saved, { ...filters, recentOnly: true }, 'recent')).toBe(false);
+    expect(matchesSavedProfileView(saved, { ...filters, platformTag: 'tiktok' }, 'recent')).toBe(false);
     expect(matchesSavedProfileView(saved, filters, 'manual')).toBe(false);
     expect(matchesSavedProfileView(saved, filters, 'recent', {
       ...defaultProfileColumns(), status: false,
@@ -111,6 +115,26 @@ describe('常用环境筛选视图', () => {
     ]));
     expect(invalid.views).toEqual([]);
     expect(invalid.invalid).toBe(true);
+  });
+
+  it('平台条件可保存，旧视图缺少该字段时显示全部平台', () => {
+    const unassigned = view({
+      name: '未设置平台',
+      filters: { ...EMPTY_PROFILE_FILTERS, platformTag: null },
+    });
+    expect(decodeSavedProfileViews(JSON.stringify([unassigned])).views[0]?.filters.platformTag).toBeNull();
+
+    const legacyFilters = { ...EMPTY_PROFILE_FILTERS } as Partial<ProfileFilters>;
+    delete legacyFilters.platformTag;
+    const legacy = { ...view(), filters: legacyFilters };
+    const decoded = decodeSavedProfileViews(JSON.stringify([legacy]));
+    expect(decoded.invalid).toBe(false);
+    expect(decoded.views[0]?.filters.platformTag).toBe('');
+
+    const invalid = { ...view(), filters: { ...EMPTY_PROFILE_FILTERS, platformTag: 7 } };
+    const rejected = decodeSavedProfileViews(JSON.stringify([invalid]));
+    expect(rejected.views).toEqual([]);
+    expect(rejected.invalid).toBe(true);
   });
 
   it('损坏 JSON、重复 ID/名称和异常字段不会让整个视图列表失效', () => {
