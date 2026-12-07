@@ -5,6 +5,7 @@ import { PageHeader } from '../components/PageHeader.js';
 import { ProxyEditorDialog } from '../components/ProxyEditorDialog.js';
 import { errorMessage, toastError, useStore } from '../store.js';
 import { proxyTypeLabel } from '../components/proxy-display.js';
+import { filterProxies, parseProxyStatusFilter, type ProxyStatusFilter } from './proxy-filters.js';
 
 const SOURCE_LABELS = { 'spamhaus-zen': 'Spamhaus ZEN', spamcop: 'SpamCop' } as const;
 
@@ -40,6 +41,9 @@ export function ProxiesPage() {
   const batchPending = useRef<Set<string>>(new Set());
   const [copying, setCopying] = useState<Record<string, boolean>>({});
   const [editor, setEditor] = useState<ProxyCredential | 'new' | null>(null);
+  const [keyword, setKeyword] = useState('');
+  const [statusFilter, setStatusFilter] = useState<ProxyStatusFilter>('all');
+  const searchRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => window.shadowedge.on['proxy:health']((health) => {
     if (!batchPending.current.delete(health.proxyId)) return;
@@ -144,6 +148,13 @@ export function ProxiesPage() {
   const healthyCount = currentHealth.filter((health) => health.reachable).length;
   const riskyCount = currentHealth.filter((health) => health.risk?.status === 'high' || health.risk?.status === 'caution').length;
   const anyChecking = batchChecking || Object.values(checking).some(Boolean);
+  const hasFilters = keyword.trim().length > 0 || statusFilter !== 'all';
+  const visibleProxies = filterProxies(proxies, proxyHealth, { keyword, status: statusFilter });
+  const resetFilters = () => {
+    setKeyword('');
+    setStatusFilter('all');
+    searchRef.current?.focus();
+  };
 
   return (
     <div className="content-container">
@@ -179,14 +190,30 @@ export function ProxiesPage() {
           {batchChecking && batchProgress && <span className="form-hint" role="status">已完成 {batchProgress.done}/{batchProgress.total} 条，结束后统一汇总…</span>}
           <span className="count-badge">{proxies.length}</span>
         </div></div>
+        {proxies.length > 0 && <div className="proxy-filter-bar" role="search" aria-label="筛选代理线路">
+          <div className="search-field"><Icon name="search" size={14} /><input ref={searchRef} className="input" aria-label="搜索代理"
+            maxLength={200} placeholder="搜索名称、主机、端口或协议…" value={keyword}
+            onChange={(event) => setKeyword(event.target.value)} /></div>
+          <select className="select toolbar-select" aria-label="按检测状态筛选" value={statusFilter}
+            onChange={(event) => setStatusFilter(parseProxyStatusFilter(event.target.value))}>
+            <option value="all">全部状态</option>
+            <option value="healthy">连接可用</option>
+            <option value="unavailable">连接异常</option>
+            <option value="unchecked">尚未检测</option>
+          </select>
+          {hasFilters && <button type="button" className="button small" onClick={resetFilters}>清除筛选</button>}
+          {hasFilters && <span className="proxy-filter-result" role="status" aria-live="polite">匹配 {visibleProxies.length} / {proxies.length} 条</span>}
+        </div>}
         {proxies.length === 0 ? (
           <div className="surface-card empty-state compact"><div className="empty-icon"><Icon name="globe" size={23} /></div><h3>暂无代理线路</h3><p>新建或批量导入代理后，可在此处做全量检测。</p></div>
+        ) : visibleProxies.length === 0 ? (
+          <div className="surface-card empty-state compact"><div className="empty-icon"><Icon name="search" size={23} /></div><h3>没有匹配的代理线路</h3><p>试试其他名称、主机或检测状态。</p><button type="button" className="button small" onClick={resetFilters}>清除筛选</button></div>
         ) : (
-          <div className="proxy-list">{proxies.map((proxy) => {
+          <div className="proxy-list">{visibleProxies.map((proxy) => {
             const health = proxyHealth[proxy.id];
             const riskTone = health?.risk?.status === 'high' ? 'danger' : health?.risk?.status === 'caution' || health?.risk?.status === 'unknown' ? 'warning' : '';
             return (
-              <article key={proxy.id} className="surface-card proxy-card">
+              <article key={proxy.id} className="surface-card proxy-card" data-proxy-id={proxy.id}>
                 <div className="proxy-card-main">
                   <div className="resource-icon"><Icon name="globe" size={18} /></div>
                   <div className="proxy-identity"><div className="proxy-name-row"><strong>{proxy.label}</strong><span className="type-badge">{proxy.provider === 'clash-verge' ? proxyTypeLabel(proxy) ?? '节点' : proxy.protocol.toUpperCase()}</span></div>

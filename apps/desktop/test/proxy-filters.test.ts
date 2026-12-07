@@ -1,0 +1,68 @@
+import { describe, expect, it } from 'vitest';
+import type { ProxyCredential, ProxyHealth } from '@shadowedge/core';
+import { filterProxies, parseProxyStatusFilter, type ProxyFilters } from '../src/renderer/pages/proxy-filters.js';
+
+function proxy(id: string, label: string, host: string, tags: string[] = []): ProxyCredential {
+  return {
+    id, orgId: 'local', label, host, port: 8080, protocol: 'http', tags,
+  };
+}
+
+function health(proxyId: string, reachable: boolean): ProxyHealth {
+  return { proxyId, checkedAt: '2026-12-07T08:00:00.000Z', reachable };
+}
+
+const proxies = [
+  proxy('us-1', '美国住宅-01', '10.0.0.1', ['美区', '住宅']),
+  proxy('jp-1', '日本机房', '10.0.0.2', ['日区']),
+  proxy('eu-1', '欧洲静态', '10.0.0.3'),
+];
+
+describe('代理线路筛选', () => {
+  it('按名称、主机、端口、协议和节点引用搜索，忽略首尾空格与大小写', () => {
+    const byLabel = filterProxies(proxies, {}, { keyword: ' 日本 ', status: 'all' });
+    expect(byLabel.map((item) => item.id)).toEqual(['jp-1']);
+
+    const byHost = filterProxies(proxies, {}, { keyword: '10.0.0.3', status: 'all' });
+    expect(byHost.map((item) => item.id)).toEqual(['eu-1']);
+
+    const byProtocol = filterProxies(proxies, {}, { keyword: 'HTTP', status: 'all' });
+    expect(byProtocol).toHaveLength(3);
+
+    const byPort = filterProxies(proxies, {}, { keyword: '8080', status: 'all' });
+    expect(byPort).toHaveLength(3);
+
+    const clash = { ...proxy('clash-1', 'Clash', '127.0.0.1'), externalRef: 'Tokyo-01' };
+    const byNodeRef = filterProxies([clash], {}, { keyword: 'tokyo', status: 'all' });
+    expect(byNodeRef.map((item) => item.id)).toEqual(['clash-1']);
+  });
+
+  it('按最近一次检测结果筛选，没有健康记录的线路归为尚未检测', () => {
+    const healthById = {
+      'us-1': health('us-1', true),
+      'jp-1': health('jp-1', false),
+    };
+    const apply = (status: ProxyFilters['status']) =>
+      filterProxies(proxies, healthById, { keyword: '', status }).map((item) => item.id);
+
+    expect(apply('healthy')).toEqual(['us-1']);
+    expect(apply('unavailable')).toEqual(['jp-1']);
+    expect(apply('unchecked')).toEqual(['eu-1']);
+    expect(apply('all')).toEqual(['us-1', 'jp-1', 'eu-1']);
+  });
+
+  it('关键词和状态组合，无匹配时返回空数组且不修改原列表', () => {
+    const result = filterProxies(proxies, { 'us-1': health('us-1', true) }, {
+      keyword: '日本', status: 'healthy',
+    });
+    expect(result).toEqual([]);
+    expect(proxies).toHaveLength(3);
+  });
+
+  it('非法状态值回退为全部，避免异常下拉值隐藏全部线路', () => {
+    expect(parseProxyStatusFilter('healthy')).toBe('healthy');
+    expect(parseProxyStatusFilter('unavailable')).toBe('unavailable');
+    expect(parseProxyStatusFilter('unchecked')).toBe('unchecked');
+    expect(parseProxyStatusFilter('unexpected')).toBe('all');
+  });
+});

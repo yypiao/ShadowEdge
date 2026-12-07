@@ -391,6 +391,10 @@ body:has(.dialog-backdrop) .toast-stack .toast:not(:last-child) { display: none;
 .proxy-address { margin-top: 5px; color: #8e96a7; font-family: "SFMono-Regular", Consolas, monospace; font-size: 9px; }
 .proxy-actions { display: flex; align-items: center; gap: 6px; margin-left: 5px; }
 .proxy-section-summary { display: flex; align-items: center; gap: 10px; }
+.proxy-filter-bar { display: flex; align-items: center; gap: 9px; margin: -3px 0 14px; padding: 11px 12px; border-radius: 9px; background: #f7f8fb; }
+.proxy-filter-bar .search-field { flex: 1 1 280px; max-width: 460px; }
+.proxy-filter-bar .toolbar-select { width: 140px; }
+.proxy-filter-result { margin-left: auto; color: #98a0af; font-size: 10px; white-space: nowrap; }
 .route-banner { display: flex; align-items: center; gap: 7px; margin: 0 17px 13px; padding: 8px 10px; border-radius: 7px; color: #6272bd; background: #f2f4fd; font-size: 9px; }
 .route-banner small { margin-left: auto; color: #9299ae; }
 .route-banner.danger { color: #bd4e5b; background: #fff1f2; }
@@ -703,6 +707,11 @@ body:has(.dialog-backdrop) .toast-stack .toast:not(:last-child) { display: none;
   .rpa-workspace { grid-template-columns: 185px minmax(0, 1fr); }
   .automation-bottom-grid { grid-template-columns: 1fr; }
   .settings-layout { grid-template-columns: 155px minmax(0, 1fr); }
+}
+@media (max-width: 850px) {
+  .proxy-filter-bar { flex-wrap: wrap; }
+  .proxy-filter-bar .search-field { flex-basis: 100%; max-width: none; }
+  .proxy-filter-result { margin-left: 0; }
 }
 @media (max-width: 1060px) {
   .rpa-workspace { grid-template-columns: 1fr; }
