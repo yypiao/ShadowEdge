@@ -10,10 +10,11 @@ const STATUS_LABEL: Record<RpaRun['status'], string> = {
 };
 
 export function RpaPage() {
-  const { profiles } = useStore();
+  const profiles = useStore((state) => state.profiles);
+  const runs = useStore((state) => state.rpaRuns);
+  const setRpaRuns = useStore((state) => state.setRpaRuns);
   const [workflows, setWorkflows] = useState<RpaWorkflow[]>([]);
   const [draft, setDraft] = useState<RpaWorkflow>(() => createWorkflowDraft());
-  const [runs, setRuns] = useState<RpaRun[]>([]);
   const [selectedProfiles, setSelectedProfiles] = useState<Set<string>>(new Set());
   const [inputsText, setInputsText] = useState('{\n  "name": "Ada"\n}');
   const [progress, setProgress] = useState<Record<string, { step: string; percent: number }>>({});
@@ -31,8 +32,8 @@ export function RpaPage() {
   const persisted = workflows.some((workflow) => workflow.id === draft.id);
 
   const refreshRuns = useCallback(async () => {
-    setRuns(await window.shadowedge.api['rpa:listRuns']({ limit: 100 }));
-  }, []);
+    setRpaRuns(await window.shadowedge.api['rpa:listRuns']({ limit: 100 }));
+  }, [setRpaRuns]);
   const refreshWorkflows = useCallback(async () => {
     setWorkflows(await window.shadowedge.api['rpa:list'](undefined));
   }, []);
@@ -41,9 +42,9 @@ export function RpaPage() {
   }, []);
 
   useEffect(() => {
-    void refreshWorkflows().catch(toastError);
-    void refreshRuns().catch(toastError);
-    void refreshSchedules().catch(toastError);
+    void refreshWorkflows().catch((error: unknown) => toastError(error, { source: 'rpa' }));
+    void refreshRuns().catch((error: unknown) => toastError(error, { source: 'rpa' }));
+    void refreshSchedules().catch((error: unknown) => toastError(error, { source: 'rpa' }));
     return window.shadowedge.on['rpa:progress']((event) => {
       setProgress((current) => ({
         ...current,
@@ -56,13 +57,6 @@ export function RpaPage() {
     setScheduleProfileIds(currentSchedule?.profileIds ?? []);
     setScheduleInterval(currentSchedule?.intervalMinutes ?? 5);
   }, [draft.id, schedules]);
-
-  const hasActive = runs.some((run) => run.status === 'queued' || run.status === 'running');
-  useEffect(() => {
-    if (!hasActive) return;
-    const timer = setInterval(() => void refreshRuns().catch(toastError), 500);
-    return () => clearInterval(timer);
-  }, [hasActive, refreshRuns]);
 
   const runningProfiles = profiles.filter((profile) => profile.status === 'running');
   useEffect(() => {
@@ -82,20 +76,21 @@ export function RpaPage() {
         throw new Error('输入参数必须是 JSON 对象');
       }
     } catch (error) {
-      toastError(error);
+      toastError(error, { source: 'rpa' });
       return;
     }
     setSubmitting(true);
     try {
-      await window.shadowedge.api['rpa:run']({
+      const createdRuns = await window.shadowedge.api['rpa:run']({
         workflowId: draft.id,
         profileIds: runnableProfileIds,
         inputs,
       });
+      useStore.getState().mergeRpaRuns(createdRuns);
       await refreshRuns();
-      useStore.getState().toast('info', 'RPA 运行已提交');
+      useStore.getState().toast('info', 'RPA 运行已提交', { source: 'rpa' });
     } catch (error) {
-      toastError(error);
+      toastError(error, { source: 'rpa' });
     } finally {
       setSubmitting(false);
     }
@@ -110,9 +105,9 @@ export function RpaPage() {
         startUrl: recordStartUrl.trim(),
       });
       setRecording(true);
-      useStore.getState().toast('info', '录制已开始，请在目标 Chromium 环境中操作，完成后返回这里停止');
+      useStore.getState().toast('info', '录制已开始，请在目标 Chromium 环境中操作，完成后返回这里停止', { source: 'rpa' });
     } catch (error) {
-      toastError(error);
+      toastError(error, { source: 'rpa' });
     } finally {
       setRecordingBusy(false);
     }
@@ -135,7 +130,7 @@ export function RpaPage() {
         omitted > 0 ? `录制已生成；跳过 ${result.ignoredPasswordFields} 个密码字段、${result.droppedActions} 个超限操作` : '录制已生成，可编辑、保存并回放',
       );
     } catch (error) {
-      toastError(error);
+      toastError(error, { source: 'rpa' });
     } finally {
       setRecordingBusy(false);
     }
@@ -160,9 +155,9 @@ export function RpaPage() {
         inputs,
       });
       await refreshSchedules();
-      useStore.getState().toast('info', enabled ? '定时任务已启用' : '定时任务已停用');
+      useStore.getState().toast('info', enabled ? '定时任务已启用' : '定时任务已停用', { source: 'rpa' });
     } catch (error) {
-      toastError(error);
+      toastError(error, { source: 'rpa' });
     } finally {
       setScheduleBusy(false);
     }

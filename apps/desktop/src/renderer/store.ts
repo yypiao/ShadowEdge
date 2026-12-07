@@ -7,9 +7,16 @@ export interface Toast {
   message: string;
 }
 
+export type SidebarTab = 'profiles' | 'proxies' | 'accounts' | 'rpa' | 'team' | 'audit' | 'settings';
+
+export interface ToastOptions {
+  source?: SidebarTab;
+}
+
 export interface AppNotification extends Toast {
   createdAt: string;
   read: boolean;
+  source: SidebarTab;
 }
 
 export const MAX_SESSION_NOTIFICATIONS = 50;
@@ -22,18 +29,21 @@ interface AppState {
   proxyHealth: Record<string, ProxyHealth>;
   proxyRoutes: Record<string, ProfileProxyStatus>;
   rpaRuns: RpaRun[];
-  sidebar: 'profiles' | 'proxies' | 'accounts' | 'rpa' | 'team' | 'audit' | 'settings';
+  sidebar: SidebarTab;
   toasts: Toast[];
   notifications: AppNotification[];
-  setSidebar: (tab: AppState['sidebar']) => void;
+  setSidebar: (tab: SidebarTab) => void;
   setProfiles: (profiles: BrowserProfile[]) => void;
   setGroups: (groups: ProfileGroup[]) => void;
   setProxies: (proxies: ProxyCredential[]) => void;
   setProxyHealth: (health: ProxyHealth) => void;
   clearProxyHealth: (proxyId: string) => void;
   setProxyRoute: (status: ProfileProxyStatus) => void;
-  toast: (level: Toast['level'], message: string) => void;
+  setRpaRuns: (runs: RpaRun[]) => void;
+  mergeRpaRuns: (runs: RpaRun[]) => void;
+  toast: (level: Toast['level'], message: string, options?: ToastOptions) => void;
   dismissToast: (id: number) => void;
+  markNotificationRead: (id: number) => void;
   markAllNotificationsRead: () => void;
   clearNotifications: () => void;
   clearRpaRun: (id: string) => void;
@@ -41,7 +51,7 @@ interface AppState {
 
 let toastSeq = 0;
 
-export const useStore = create<AppState>((set) => ({
+export const useStore = create<AppState>((set, get) => ({
   version: '0.1.0',
   profiles: [],
   groups: [],
@@ -65,11 +75,33 @@ export const useStore = create<AppState>((set) => ({
   }),
   setProxyRoute: (status) =>
     set((state) => ({ proxyRoutes: { ...state.proxyRoutes, [status.profileId]: status } })),
-  toast: (level, message) => {
+  setRpaRuns: (runs) => {
+    const previousActive = new Set(get().rpaRuns
+      .filter((run) => run.status === 'queued' || run.status === 'running')
+      .map((run) => run.id));
+    const newlyFailed = runs.filter((run) => run.status === 'failed' && previousActive.has(run.id));
+    set({ rpaRuns: runs });
+    if (newlyFailed.length > 0) {
+      const message = newlyFailed.length === 1
+        ? '1 个 RPA 任务运行失败，可前往自动化页查看原因'
+        : `${newlyFailed.length} 个 RPA 任务运行失败，可前往自动化页查看原因`;
+      get().toast('error', message, { source: 'rpa' });
+    }
+  },
+  mergeRpaRuns: (incoming) => {
+    if (incoming.length === 0) return;
+    const incomingIds = new Set(incoming.map((run) => run.id));
+    get().setRpaRuns([
+      ...incoming,
+      ...get().rpaRuns.filter((run) => !incomingIds.has(run.id)),
+    ].slice(0, 100));
+  },
+  toast: (level, message, options) => {
     toastSeq += 1;
     const id = toastSeq;
+    const source = options?.source ?? get().sidebar;
     const notification: AppNotification = {
-      id, level, message, createdAt: new Date().toISOString(), read: false,
+      id, level, message, createdAt: new Date().toISOString(), read: false, source,
     };
     set((state) => ({
       toasts: [
@@ -84,6 +116,11 @@ export const useStore = create<AppState>((set) => ({
     }, 5000);
   },
   dismissToast: (id) => set((state) => ({ toasts: state.toasts.filter((t) => t.id !== id) })),
+  markNotificationRead: (id) => set((state) => ({
+    notifications: state.notifications.map((item) => item.id === id && !item.read
+      ? { ...item, read: true }
+      : item),
+  })),
   markAllNotificationsRead: () => set((state) => ({
     notifications: state.notifications.every((item) => item.read)
       ? state.notifications
@@ -100,6 +137,6 @@ export function errorMessage(error: unknown): string {
 }
 
 /** 统一把 IPC 错误转成 toast，避免每个页面各写一套 try/catch 样板。 */
-export function toastError(error: unknown): void {
-  useStore.getState().toast('error', errorMessage(error));
+export function toastError(error: unknown, options?: ToastOptions): void {
+  useStore.getState().toast('error', errorMessage(error), options);
 }

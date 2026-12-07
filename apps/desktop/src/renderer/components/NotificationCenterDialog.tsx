@@ -1,10 +1,11 @@
 import { Icon } from './Icon.js';
 import { useDialogFocus } from './useDialogFocus.js';
-import { MAX_SESSION_NOTIFICATIONS, useStore, type AppNotification } from '../store.js';
+import { MAX_SESSION_NOTIFICATIONS, useStore, type AppNotification, type SidebarTab } from '../store.js';
 
 interface Props {
+  currentSidebar: SidebarTab;
   onClose: () => void;
-  onOpenAudit: () => void;
+  onOpenPage: (tab: SidebarTab) => void;
 }
 
 const LEVEL_LABELS: Record<AppNotification['level'], string> = {
@@ -13,14 +14,25 @@ const LEVEL_LABELS: Record<AppNotification['level'], string> = {
   error: '错误',
 };
 
+const PAGE_LABELS: Record<SidebarTab, string> = {
+  profiles: '环境管理',
+  proxies: '代理线路',
+  accounts: '账号凭据',
+  rpa: '自动化',
+  team: '团队与权限',
+  audit: '操作日志',
+  settings: '设置',
+};
+
 function formatTime(value: string): string {
   const date = new Date(value);
   return Number.isNaN(date.getTime()) ? '' : date.toLocaleTimeString('zh-CN', { hour12: false });
 }
 
-export function NotificationCenterDialog({ onClose, onOpenAudit }: Props) {
+export function NotificationCenterDialog({ currentSidebar, onClose, onOpenPage }: Props) {
   const notifications = useStore((state) => state.notifications);
   const markAllRead = useStore((state) => state.markAllNotificationsRead);
+  const markRead = useStore((state) => state.markNotificationRead);
   const clearNotifications = useStore((state) => state.clearNotifications);
   const dialogRef = useDialogFocus<HTMLDivElement>(onClose);
   const unreadCount = notifications.filter((item) => !item.read).length;
@@ -70,6 +82,17 @@ export function NotificationCenterDialog({ onClose, onOpenAudit }: Props) {
                   )}
                 </div>
                 <p>{item.message}</p>
+                {item.level !== 'info' && item.source !== currentSidebar && (
+                  <button type="button" className="notification-source-action"
+                    aria-label={`前往${PAGE_LABELS[item.source]}处理这条消息`}
+                    onClick={() => {
+                      markRead(item.id);
+                      onOpenPage(item.source);
+                    }}>
+                    前往{PAGE_LABELS[item.source]}
+                    <Icon name="chevron" size={11} />
+                  </button>
+                )}
               </div>
             </article>
           ))}
@@ -81,7 +104,7 @@ export function NotificationCenterDialog({ onClose, onOpenAudit }: Props) {
             <Icon name="trash" size={13} />清空记录
           </button>
           <div className="notification-footer-actions">
-            <button type="button" className="button small" onClick={onOpenAudit}>
+            <button type="button" className="button small" onClick={() => onOpenPage('audit')}>
               <Icon name="scroll" size={13} />查看操作日志
             </button>
             <button type="button" className="button small primary" onClick={onClose}>完成</button>

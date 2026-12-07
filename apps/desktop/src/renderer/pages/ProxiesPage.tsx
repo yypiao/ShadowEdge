@@ -58,10 +58,10 @@ export function ProxiesPage() {
     setImporting(true);
     try {
       const saved = await window.shadowedge.api['proxy:importBulk']({ text: importText, format: 'line' });
-      useStore.getState().toast('info', `已导入 ${saved.length} 个代理，可点击“全量检测”验证可用性`);
+      useStore.getState().toast('info', `已导入 ${saved.length} 个代理，可点击“全量检测”验证可用性`, { source: 'proxies' });
       setImportText('');
       await refresh();
-    } catch (error) { toastError(error); }
+    } catch (error) { toastError(error, { source: 'proxies' }); }
     finally { setImporting(false); }
   };
   const check = async (id: string) => {
@@ -74,8 +74,13 @@ export function ProxiesPage() {
     try {
       const health = await window.shadowedge.api['proxy:check'](id);
       setProxyHealth(health);
+      if (!health.reachable) {
+        const label = proxies.find((proxy) => proxy.id === id)?.label ?? '所选线路';
+        useStore.getState().toast('warn', `代理「${label}」当前不可用，可检查线路或更换节点`, { source: 'proxies' });
+      }
     } catch (error) {
       setCheckErrors((prev) => ({ ...prev, [id]: errorMessage(error) }));
+      toastError(error, { source: 'proxies' });
     }
     finally { setChecking((prev) => ({ ...prev, [id]: false })); }
   };
@@ -106,9 +111,9 @@ export function ProxiesPage() {
       setCheckErrors(nextErrors);
       const level = unavailable > 0 || failed > 0 ? 'warn' : 'info';
       useStore.getState().toast(level,
-        `全量检测完成：可用 ${available}，不可用 ${unavailable}，检测失败 ${failed}`);
+        `全量检测完成：可用 ${available}，不可用 ${unavailable}，检测失败 ${failed}`, { source: 'proxies' });
     } catch (error) {
-      toastError(error);
+      toastError(error, { source: 'proxies' });
     } finally {
       setChecking((prev) => {
         const next = { ...prev };
@@ -123,7 +128,7 @@ export function ProxiesPage() {
   const remove = async (proxy: ProxyCredential) => {
     if (!window.confirm(`确定删除代理「${proxy.label}」吗？`)) return;
     try { await window.shadowedge.api['proxy:delete'](proxy.id); await refresh(); }
-    catch (error) { toastError(error); }
+    catch (error) { toastError(error, { source: 'proxies' }); }
   };
   const duplicate = async (proxy: ProxyCredential) => {
     setCopying((prev) => ({ ...prev, [proxy.id]: true }));
@@ -131,7 +136,7 @@ export function ProxiesPage() {
       const password = await window.shadowedge.api['proxy:revealSecret'](proxy.id);
       await window.shadowedge.api['proxy:upsert']({ ...proxy, id: crypto.randomUUID(), label: `${proxy.label} 副本`, password });
       await refresh();
-    } catch (error) { toastError(error); }
+    } catch (error) { toastError(error, { source: 'proxies' }); }
     finally { setCopying((prev) => ({ ...prev, [proxy.id]: false })); }
   };
 

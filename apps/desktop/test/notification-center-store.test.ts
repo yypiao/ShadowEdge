@@ -1,14 +1,19 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { RpaRun } from '@shadowedge/core';
 import {
   MAX_SESSION_NOTIFICATIONS,
   useStore,
 } from '../src/renderer/store.js';
 
+function rpaRun(id: string, status: RpaRun['status']): RpaRun {
+  return { id, workflowId: 'workflow-1', profileId: 'profile-1', status, artifacts: [] };
+}
+
 describe('本次会话消息中心', () => {
   beforeEach(() => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-12-07T08:00:00.000Z'));
-    useStore.setState({ toasts: [], notifications: [] });
+    useStore.setState({ toasts: [], notifications: [], rpaRuns: [], sidebar: 'profiles' });
   });
 
   afterEach(() => {
@@ -58,6 +63,22 @@ describe('本次会话消息中心', () => {
     expect(useStore.getState().notifications).toBe(read);
   });
 
+  it('单条消息可独立标为已读，来源默认取当前页面并可显式指定', () => {
+    useStore.setState({ sidebar: 'proxies' });
+    useStore.getState().toast('warn', '代理不可用');
+    useStore.getState().toast('error', '任务失败', { source: 'rpa' });
+
+    const [rpaMessage, proxyMessage] = useStore.getState().notifications;
+    expect(proxyMessage).toMatchObject({ source: 'proxies', read: false });
+    expect(rpaMessage).toMatchObject({ source: 'rpa', read: false });
+
+    useStore.getState().markNotificationRead(proxyMessage!.id);
+    expect(useStore.getState().notifications).toEqual([
+      expect.objectContaining({ id: rpaMessage!.id, read: false }),
+      expect.objectContaining({ id: proxyMessage!.id, read: true }),
+    ]);
+  });
+
   it('清空消息中心不影响当前 toast，后续新消息仍可继续记录', () => {
     useStore.getState().toast('error', '暂时失败');
     useStore.getState().clearNotifications();
@@ -71,5 +92,35 @@ describe('本次会话消息中心', () => {
       message: '重试成功',
       read: false,
     });
+  });
+
+  it('只在活动 RPA 任务转为失败时提醒，历史失败和重复状态不提醒', () => {
+    useStore.getState().setRpaRuns([rpaRun('historical', 'failed')]);
+    expect(useStore.getState().notifications).toHaveLength(0);
+
+    useStore.getState().setRpaRuns([rpaRun('run-1', 'running'), rpaRun('run-2', 'queued')]);
+    expect(useStore.getState().notifications).toHaveLength(0);
+
+    useStore.getState().setRpaRuns([rpaRun('run-1', 'failed'), rpaRun('run-2', 'failed')]);
+    expect(useStore.getState().notifications).toHaveLength(1);
+    expect(useStore.getState().notifications[0]).toMatchObject({
+      level: 'error',
+      source: 'rpa',
+      message: '2 个 RPA 任务运行失败，可前往自动化页查看原因',
+    });
+
+    useStore.getState().setRpaRuns([rpaRun('run-1', 'failed'), rpaRun('run-2', 'failed')]);
+    expect(useStore.getState().notifications).toHaveLength(1);
+  });
+
+  it('合并新提交的 RPA 任务时按 ID 更新，不重复保留运行记录', () => {
+    useStore.getState().setRpaRuns([rpaRun('run-1', 'running'), rpaRun('run-2', 'succeeded')]);
+    useStore.getState().mergeRpaRuns([rpaRun('run-1', 'queued'), rpaRun('run-3', 'queued')]);
+
+    expect(useStore.getState().rpaRuns.map((run) => [run.id, run.status])).toEqual([
+      ['run-1', 'queued'],
+      ['run-3', 'queued'],
+      ['run-2', 'succeeded'],
+    ]);
   });
 });

@@ -3,7 +3,7 @@ import junjieMark from '../assets/junjie-mark.png';
 import { Icon, type IconName } from '../components/Icon.js';
 import { Toasts } from '../components/Toasts.js';
 import { NotificationCenterDialog } from '../components/NotificationCenterDialog.js';
-import { errorMessage, useStore } from '../store.js';
+import { errorMessage, toastError, useStore, type SidebarTab } from '../store.js';
 import { ProfilesPage } from './ProfilesPage.js';
 import { AccountsPage } from './AccountsPage.js';
 import { ProxiesPage } from './ProxiesPage.js';
@@ -19,7 +19,7 @@ type InitialLoad =
 
 const NAV_SECTIONS: ReadonlyArray<{
   label: string;
-  items: ReadonlyArray<{ key: 'profiles' | 'proxies' | 'accounts' | 'rpa' | 'team' | 'audit' | 'settings'; label: string; icon: IconName }>;
+  items: ReadonlyArray<{ key: SidebarTab; label: string; icon: IconName }>;
 }> = [
   { label: '工作空间', items: [
     { key: 'profiles', label: '环境管理', icon: 'layers' },
@@ -37,7 +37,8 @@ const NAV_SECTIONS: ReadonlyArray<{
 ];
 
 export function App() {
-  const { sidebar, setSidebar, profiles, proxies, setProfiles, setGroups, setProxies, setProxyHealth, setProxyRoute, toast } = useStore();
+  const { sidebar, setSidebar, profiles, proxies, rpaRuns, setProfiles, setGroups, setProxies,
+    setProxyHealth, setProxyRoute, setRpaRuns, toast } = useStore();
   const [initialLoad, setInitialLoad] = useState<InitialLoad>({ status: 'loading' });
   const [notificationCenterOpen, setNotificationCenterOpen] = useState(false);
   const unreadNotificationCount = useStore((state) => state.notifications.filter((item) => !item.read).length);
@@ -74,11 +75,44 @@ export function App() {
       }),
       window.shadowedge.on['proxy:health'](setProxyHealth),
       window.shadowedge.on['proxy:routeChanged'](setProxyRoute),
-      window.shadowedge.on['app:toast']((payload) => toast(payload.level, payload.message)),
+      window.shadowedge.on['app:toast']((payload) => toast(payload.level, payload.message, { source: 'profiles' })),
       window.shadowedge.on['configurationBinding:changed'](() => { void loadInitialData(true); }),
     ];
     return () => unsubscribers.forEach((unsubscribe) => unsubscribe());
   }, [loadInitialData, setProxyHealth, setProxyRoute, toast]);
+
+  const hasActiveRpaRuns = rpaRuns.some((run) => run.status === 'queued' || run.status === 'running');
+  useEffect(() => {
+    if (!hasActiveRpaRuns) return;
+    let disposed = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let reportedPollError = false;
+
+    const poll = async () => {
+      try {
+        const runs = await window.shadowedge.api['rpa:listRuns']({ limit: 100 });
+        if (disposed) return;
+        setRpaRuns(runs);
+        reportedPollError = false;
+      } catch (error) {
+        if (disposed) return;
+        // 后台轮询失败只提醒一次；下一轮成功后再允许提示新的故障。
+        if (!reportedPollError) {
+          toastError(error, { source: 'rpa' });
+          reportedPollError = true;
+        }
+      }
+      if (!disposed && useStore.getState().rpaRuns.some((run) => run.status === 'queued' || run.status === 'running')) {
+        timer = setTimeout(() => void poll(), 1000);
+      }
+    };
+
+    timer = setTimeout(() => void poll(), 1000);
+    return () => {
+      disposed = true;
+      if (timer) clearTimeout(timer);
+    };
+  }, [hasActiveRpaRuns, setRpaRuns]);
 
   const currentSection = NAV_SECTIONS.find((section) => section.items.some((item) => item.key === sidebar));
   const currentTab = currentSection?.items.find((item) => item.key === sidebar);
@@ -158,8 +192,9 @@ export function App() {
       </main>
       {notificationCenterOpen && (
         <NotificationCenterDialog
+          currentSidebar={sidebar}
           onClose={() => setNotificationCenterOpen(false)}
-          onOpenAudit={() => { setNotificationCenterOpen(false); setSidebar('audit'); }}
+          onOpenPage={(tab) => { setNotificationCenterOpen(false); setSidebar(tab); }}
         />
       )}
       {!notificationCenterOpen && <Toasts />}
