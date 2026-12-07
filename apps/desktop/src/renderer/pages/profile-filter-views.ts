@@ -1,4 +1,5 @@
 import { parseProfileSortMode, type ProfileSortMode } from './profile-view-preferences.js';
+import { DEFAULT_PROFILE_PAGE_SIZE, PROFILE_PAGE_SIZES, type ProfilePageSize } from './profile-pagination.js';
 import {
   defaultProfileColumns,
   hasNonDefaultProfileColumns,
@@ -27,6 +28,7 @@ export interface SavedProfileView {
   filters: ProfileFilters;
   sortMode: ProfileSortMode;
   columns: ProfileColumnPreferences;
+  pageSize: ProfilePageSize;
 }
 
 export type SavedViewsStorageIssue = 'unavailable' | 'invalid' | null;
@@ -89,12 +91,14 @@ function parseView(value: unknown): SavedProfileView | null {
   const columns = parseProfileColumns(value.columns);
   if (!columns) return null;
   if (value.sortMode !== undefined && value.sortMode !== null && typeof value.sortMode !== 'string') return null;
+  const pageSize = PROFILE_PAGE_SIZES.find((size) => size === value.pageSize) ?? DEFAULT_PROFILE_PAGE_SIZE;
   return {
     id,
     name,
     filters,
     sortMode: parseProfileSortMode(typeof value.sortMode === 'string' ? value.sortMode : null),
     columns,
+    pageSize,
   };
 }
 
@@ -155,9 +159,10 @@ export function hasSavableProfileView(
   filters: ProfileFilters,
   sortMode: ProfileSortMode,
   columns: ProfileColumnPreferences = defaultProfileColumns(),
+  pageSize: ProfilePageSize = DEFAULT_PROFILE_PAGE_SIZE,
 ): boolean {
   return hasProfileFilters(filters) || sortMode !== 'manual' ||
-    hasNonDefaultProfileColumns(columns);
+    hasNonDefaultProfileColumns(columns) || pageSize !== DEFAULT_PROFILE_PAGE_SIZE;
 }
 
 export function sameProfileFilters(left: ProfileFilters, right: ProfileFilters): boolean {
@@ -172,9 +177,10 @@ export function matchesSavedProfileView(
   filters: ProfileFilters,
   sortMode: ProfileSortMode,
   columns: ProfileColumnPreferences = defaultProfileColumns(),
+  pageSize: ProfilePageSize = DEFAULT_PROFILE_PAGE_SIZE,
 ): boolean {
   return view.sortMode === sortMode && sameProfileFilters(view.filters, filters) &&
-    sameProfileColumns(view.columns, columns);
+    sameProfileColumns(view.columns, columns) && view.pageSize === pageSize;
 }
 
 export function validateProfileViewName(

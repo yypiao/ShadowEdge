@@ -65,7 +65,7 @@ interface BatchFeedback {
 }
 
 type ViewNameDialogState =
-  | { mode: 'create'; filters: ProfileFilters; sortMode: ProfileSortMode; columns: ProfileColumnPreferences }
+  | { mode: 'create'; filters: ProfileFilters; sortMode: ProfileSortMode; columns: ProfileColumnPreferences; pageSize: ProfilePageSize }
   | { mode: 'rename'; viewId: string };
 
 function batchFailures<T>(
@@ -234,6 +234,7 @@ export function ProfilesPage() {
     setRecentOnly(view.filters.recentOnly);
     changeSortMode(view.sortMode);
     changeColumns(view.columns);
+    changePageSize(view.pageSize);
     setPage(1);
     setSelectedIds(new Set());
   };
@@ -249,6 +250,7 @@ export function ProfilesPage() {
         filters: { ...viewNameDialog.filters },
         sortMode: viewNameDialog.sortMode,
         columns: { ...viewNameDialog.columns },
+        pageSize: viewNameDialog.pageSize,
       };
       commitSavedViews([...views, view]);
       useStore.getState().toast('info', `已保存视图「${name}」`);
@@ -721,6 +723,7 @@ export function ProfilesPage() {
             filters={filters}
             sortMode={sortMode}
             columns={columns}
+            pageSize={pageSize}
             views={savedViewsState.views}
             storageIssue={savedViewsState.issue}
             favoriteCount={favoriteCount}
@@ -746,7 +749,7 @@ export function ProfilesPage() {
             }}
             onClearFilters={clearFilters}
             onSaveNew={() => setViewNameDialog({
-              mode: 'create', filters: { ...filters }, sortMode, columns: { ...columns },
+              mode: 'create', filters: { ...filters }, sortMode, columns: { ...columns }, pageSize,
             })}
             onApply={applySavedView}
             onRename={(view) => setViewNameDialog({ mode: 'rename', viewId: view.id })}

@@ -12,6 +12,7 @@ import {
   type SavedProfileView,
 } from '../src/renderer/pages/profile-filter-views.js';
 import { defaultProfileColumns } from '../src/renderer/pages/profile-table-preferences.js';
+import { DEFAULT_PROFILE_PAGE_SIZE } from '../src/renderer/pages/profile-pagination.js';
 
 const filters: ProfileFilters = {
   keyword: 'Amazon',
@@ -29,6 +30,7 @@ function view(overrides: Partial<SavedProfileView> = {}): SavedProfileView {
     filters,
     sortMode: 'recent',
     columns: defaultProfileColumns(),
+    pageSize: DEFAULT_PROFILE_PAGE_SIZE,
     ...overrides,
   };
 }
@@ -48,6 +50,7 @@ describe('常用环境筛选视图', () => {
     expect(hasSavableProfileView(EMPTY_PROFILE_FILTERS, 'manual', {
       ...defaultProfileColumns(), route: false,
     })).toBe(true);
+    expect(hasSavableProfileView(EMPTY_PROFILE_FILTERS, 'manual', defaultProfileColumns(), 50)).toBe(true);
 
     const saved = view();
     expect(matchesSavedProfileView(saved, filters, 'recent')).toBe(true);
@@ -58,6 +61,7 @@ describe('常用环境筛选视图', () => {
     expect(matchesSavedProfileView(saved, filters, 'recent', {
       ...defaultProfileColumns(), status: false,
     })).toBe(false);
+    expect(matchesSavedProfileView(saved, filters, 'recent', defaultProfileColumns(), 50)).toBe(false);
   });
 
   it('校验名称长度、非法控制字符和重复名称，重命名时排除自身', () => {
@@ -135,6 +139,16 @@ describe('常用环境筛选视图', () => {
     const rejected = decodeSavedProfileViews(JSON.stringify([invalid]));
     expect(rejected.views).toEqual([]);
     expect(rejected.invalid).toBe(true);
+  });
+
+  it('每页数量随视图保存，旧视图和异常值回退默认 25', () => {
+    const pageSize50 = view({ pageSize: 50 });
+    expect(decodeSavedProfileViews(JSON.stringify([pageSize50])).views[0]?.pageSize).toBe(50);
+
+    const legacy = { ...view(), pageSize: undefined };
+    expect(decodeSavedProfileViews(JSON.stringify([legacy])).views[0]?.pageSize).toBe(25);
+    const invalid = { ...view(), pageSize: 20 };
+    expect(decodeSavedProfileViews(JSON.stringify([invalid])).views[0]?.pageSize).toBe(25);
   });
 
   it('损坏 JSON、重复 ID/名称和异常字段不会让整个视图列表失效', () => {
