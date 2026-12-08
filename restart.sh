@@ -6,10 +6,12 @@ DESKTOP_DIR="$ROOT_DIR/apps/desktop"
 PID_FILE="$ROOT_DIR/data/desktop/electron.pid"
 LOG_FILE="$ROOT_DIR/data/logs/electron.log"
 DEFAULT_KERNEL="/Volumes/ChromiumBuild/chromium/src/out/ShadowEdge/Chromium.app/Contents/MacOS/Chromium"
+LOCAL_KERNEL="$DESKTOP_DIR/build/kernel/Chromium.app/Contents/MacOS/Chromium"
 
 BUILD_FIRST=1
 FOREGROUND=0
 STOP_EXISTING=1
+ALLOW_PATCHRIGHT=0
 ELECTRON_ARGS=()
 
 PROFILE_DIRS=(
@@ -35,6 +37,8 @@ usage() {
   ./start.sh --no-build      跳过构建，直接重启
   ./start.sh --foreground    以前台方式运行，关闭终端时一并退出
   ./start.sh --no-stop       不关闭现有实例，直接请求启动
+  ./start.sh --allow-patchright
+                             找不到定制内核时允许按桌面端配置回退到普通 Chrome
   ./start.sh -- --user-data-dir=/path  将 -- 后的参数传给 Electron
   ./start.sh --help          查看帮助
 
@@ -55,6 +59,10 @@ while (( $# > 0 )); do
       ;;
     --no-stop)
       STOP_EXISTING=0
+      shift
+      ;;
+    --allow-patchright)
+      ALLOW_PATCHRIGHT=1
       shift
       ;;
     --)
@@ -98,8 +106,19 @@ if [[ -n "${SHADOWEDGE_KERNEL_EXECUTABLE:-}" ]]; then
   [[ -x "$SHADOWEDGE_KERNEL_EXECUTABLE" ]] \
     || fail "SHADOWEDGE_KERNEL_EXECUTABLE 不可执行：$SHADOWEDGE_KERNEL_EXECUTABLE"
 elif [[ -x "$DEFAULT_KERNEL" ]]; then
-  # 仅在本机定制内核存在时作为默认值；其他机器继续使用应用内配置或受管内核。
+  # 外置构建盘可用时优先使用最新编译结果。
   export SHADOWEDGE_KERNEL_EXECUTABLE="$DEFAULT_KERNEL"
+elif [[ -x "$LOCAL_KERNEL" ]]; then
+  # 构建盘未挂载时使用仓库内最近一次同步的定制内核，避免静默退回普通 Chrome。
+  export SHADOWEDGE_KERNEL_EXECUTABLE="$LOCAL_KERNEL"
+elif (( ALLOW_PATCHRIGHT )); then
+  log "警告：未找到定制内核，将按桌面端运行时配置决定是否回退普通 Chrome。"
+else
+  fail "未找到 ShadowEdge 定制内核。请挂载构建盘，或将内核复制到 $LOCAL_KERNEL；如确需普通 Chrome，请加 --allow-patchright。"
+fi
+
+if [[ -n "${SHADOWEDGE_KERNEL_EXECUTABLE:-}" ]]; then
+  log "使用定制内核：$SHADOWEDGE_KERNEL_EXECUTABLE"
 fi
 
 if ! ELECTRON_BIN="$(cd "$DESKTOP_DIR" && node -p "require('electron')")"; then
