@@ -44,12 +44,11 @@ export class ProxyManager {
   importBulk(text: string, format: 'line' | 'csv'): ProxyCredential[] {
     const lines = text.trim().split('\n').map((l) => l.trim()).filter(Boolean);
     const out: ProxyCredential[] = [];
-    const idBase = crypto.randomUUID();
     for (let i = 0; i < lines.length; i += 1) {
       const parsed = format === 'line' ? parseLineFormat(lines[i]!) : parseCsvFormat(lines[i]!);
       if (parsed) {
         out.push({
-          id: `${idBase}-${i}`,
+          id: crypto.randomUUID(),
           orgId: 'local',
           label: `imported-${i + 1}`,
           ...parsed,

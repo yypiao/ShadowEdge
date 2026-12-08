@@ -11,6 +11,9 @@ interface StoredAuth { session: AuthSessionInfo; accessToken: string; refreshTok
 
 // 公网隧道冷启动和跨网 TLS 握手可能超过 10 秒；后台同步会继续重试。
 const REQUEST_TIMEOUT_MS = 20_000;
+const LOGIN_RETRIES = 2;
+const HEALTH_CHECK_RETRIES = 2;
+const DEFAULT_RETRY_BASE_DELAY_MS = 800;
 
 export function normalizeAuthServerUrl(value: string): string {
   let url: URL;
@@ -62,6 +65,7 @@ export class AuthClient {
     private readonly store: SecureJsonStore,
     private readonly deviceId: () => string,
     baseUrl?: string,
+    private readonly retryBaseDelayMs = DEFAULT_RETRY_BASE_DELAY_MS,
   ) {
     const saved = store.read('server', storedServerConfig);
     const environmentUrl = baseUrl ?? process.env.SHADOWEDGE_SERVER_URL;
@@ -84,7 +88,7 @@ export class AuthClient {
   }
 
   async checkServer(): Promise<AuthServerHealth> {
-    const health = await this.request<{ status?: unknown }>('/healthz', {});
+    const health = await this.request<{ status?: unknown }>('/healthz', { retries: HEALTH_CHECK_RETRIES });
     if (health.status !== 'ok') {
       throw new ShadowEdgeError('E_AUTH_SERVICE_UNAVAILABLE', '目标地址不是可用的 ShadowEdge 主机', { retryable: true });
     }
@@ -113,6 +117,7 @@ export class AuthClient {
   async login(input: AuthLoginInput): Promise<AuthSessionInfo> {
     const result = await this.request<unknown>('/v1/auth/login', {
       method: 'POST', body: { ...input, device: { deviceId: this.deviceId(), name: hostname(), platform: platform() } },
+      retries: LOGIN_RETRIES,
     });
     const tokens = tokenResponse(result);
     this.store.write('session', tokens);
@@ -159,6 +164,21 @@ export class AuthClient {
 
   private async request<T>(path: string, options: {
     method?: string; body?: unknown; accessToken?: string; query?: Record<string, string>;
+    retries?: number;
+  }): Promise<T> {
+    const retries = options.retries ?? 0;
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        return await this.requestOnce<T>(path, options);
+      } catch (error) {
+        if (attempt >= retries || !isRetryableServiceError(error)) throw error;
+        await new Promise<void>((resolve) => setTimeout(resolve, this.retryBaseDelayMs * 2 ** attempt));
+      }
+    }
+  }
+
+  private async requestOnce<T>(path: string, options: {
+    method?: string; body?: unknown; accessToken?: string; query?: Record<string, string>;
   }): Promise<T> {
     const url = new URL(path, this.baseUrl);
     for (const [key, value] of Object.entries(options.query ?? {})) url.searchParams.set(key, value);
@@ -184,6 +204,10 @@ export class AuthClient {
       });
     } finally { clearTimeout(timer); }
   }
+}
+
+function isRetryableServiceError(error: unknown): boolean {
+  return error instanceof ShadowEdgeError && error.code === 'E_AUTH_SERVICE_UNAVAILABLE' && error.retryable;
 }
 
 function serverError(status: number, value: unknown): ShadowEdgeError {

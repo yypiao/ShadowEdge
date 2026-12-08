@@ -21,7 +21,7 @@ export interface ConfigurationTransferDeps {
   localWorkspaceId: Uuid;
 }
 
-export function configurationContentHash(resource: ConfigurationResourcePayload): string {
+export function configurationContentHash(resource: { value: unknown }): string {
   return createHash('sha256').update(JSON.stringify(resource.value)).digest('hex');
 }
 

@@ -42,6 +42,7 @@ import { AuthClient } from './services/auth-client.js';
 import { WorkspaceKeys } from './services/workspace-keys.js';
 import { ConfigurationTransfer } from './services/configuration-transfer.js';
 import { PersonalSyncService } from './services/personal-sync.js';
+import { normalizeProxyIds } from './services/resource-identity.js';
 import { ProfileStateSyncService } from './services/profile-state-sync.js';
 
 const logger = createConsoleLogger({ component: 'main' });
@@ -73,6 +74,7 @@ let activeSessions: SessionRepository | undefined;
 let closeActiveProfiles: (() => Promise<void>) | undefined;
 let closeActiveRpaScheduler: (() => Promise<void>) | undefined;
 let closeActiveProxyRecovery: (() => void) | undefined;
+let closeActivePersonalSync: (() => void) | undefined;
 let shutdownStarted = false;
 
 // file:// 下 ES module 受 CORS 限制无法加载，注册特权自定义协议作为渲染层 origin。
@@ -165,6 +167,10 @@ function registerIpc(): void {
   const handle = openDatabase(join(dataDir, 'shadowedge.db'));
   const localWorkspaceId = ensureMetaId(handle, 'local_workspace_id');
   const localDeviceId = ensureMetaId(handle, 'local_device_id');
+  const migratedProxyIds = normalizeProxyIds(handle);
+  if (migratedProxyIds.size > 0) {
+    logger.info('已为历史代理分配独立 UUID', { count: migratedProxyIds.size });
+  }
   handle.db.prepare('UPDATE profiles SET workspace_id=? WHERE workspace_id IS NULL').run(localWorkspaceId);
   handle.db.prepare('UPDATE proxies SET workspace_id=? WHERE workspace_id IS NULL').run(localWorkspaceId);
   handle.db.prepare('UPDATE profile_groups SET workspace_id=? WHERE workspace_id IS NULL').run(localWorkspaceId);
@@ -244,6 +250,8 @@ function registerIpc(): void {
     activeProfileIds: async () => activeKernel?.listActive() ?? [],
     onChanged: () => sendRendererEvent(mainWindow, 'configurationBinding:changed', personalSync.getBindingView()),
   });
+  personalSync.startAutoSync();
+  closeActivePersonalSync = () => personalSync.stopAutoSync();
 
   const storageStateRepo = new StorageStateRepository(handle, keyring);
   const profileStateSync = new ProfileStateSyncService({
@@ -338,19 +346,12 @@ function registerIpc(): void {
     });
   }
 
-  // 已登录工作区启动后自动同步；仅空本地工作区允许自动恢复，非空冲突仍需人工确认。
+  // 已登录工作区启动后立即全量对账；此后由配置变更触发增量同步，每小时再全量对账。
   if (authClient.getSession()) {
     void personalSync.syncAfterLogin().catch((error: unknown) => {
       logger.warn('启动时自动同步未完成，本地功能继续可用', { error: String(error) });
     });
   }
-  const syncTimer = setInterval(() => {
-    if (shutdownStarted || !authClient.getSession()) return;
-    // 定时器只负责增量同步；冲突与旧版恢复提示保存在状态中，不打断当前操作。
-    void personalSync.syncAfterLogin().catch(() => undefined);
-  }, 30_000);
-  syncTimer.unref();
-
 }
 
 const singleInstance = app.requestSingleInstanceLock();
@@ -380,6 +381,7 @@ app.on('before-quit', (event) => {
   void (async () => {
     try {
       closeActiveProxyRecovery?.();
+      closeActivePersonalSync?.();
       await closeActiveRpaScheduler?.();
     } catch (error) {
       logger.error('退出时停止 RPA 定时调度失败', { error: String(error) });

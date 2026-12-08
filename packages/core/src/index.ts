@@ -1,5 +1,6 @@
 export * from './kernel-release.js';
 export * from './types.js';
+export * from './uuid.js';
 export * from './fingerprint-version.js';
 export * from './authorization.js';
 export * from './organization.js';

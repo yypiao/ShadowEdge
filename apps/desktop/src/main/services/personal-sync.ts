@@ -11,6 +11,7 @@ import type { ConfigurationTransfer } from './configuration-transfer.js';
 import { configurationContentHash } from './configuration-transfer.js';
 import type { WorkspaceKeys } from './workspace-keys.js';
 import { allRows, getRow, type ShadowEdgeDb } from './db.js';
+import { PersonalSyncScheduler, type PersonalSyncSchedulerOptions } from './personal-sync-scheduler.js';
 
 interface ResourceState {
   resource_type: SyncResourceType; resource_id: string; revision: number; content_hash: string;
@@ -35,7 +36,25 @@ const resourceKey = (type: SyncResourceType, id: string): string => `${type}:${i
 
 export class PersonalSyncService {
   private operation: Promise<unknown> = Promise.resolve();
-  constructor(private readonly deps: PersonalSyncDeps) {}
+
+  private readonly scheduler: PersonalSyncScheduler;
+
+  constructor(private readonly deps: PersonalSyncDeps, options: PersonalSyncSchedulerOptions = {}) {
+    this.scheduler = new PersonalSyncScheduler({
+      hasSession: () => Boolean(this.deps.auth.getSession()),
+      syncNow: (syncOptions) => this.syncNow(syncOptions),
+      onStateChanged: () => this.deps.onChanged?.(),
+    }, options);
+  }
+
+  startAutoSync(): void { this.scheduler.start(); }
+
+  stopAutoSync(): void { this.scheduler.stop(); }
+
+  /** 仅在配置事务成功提交后调用；同步本身或运行时状态变化不应触发。 */
+  notifyLocalChange(): void { this.scheduler.notifyLocalChange(); }
+
+  sessionEnded(): void { this.scheduler.sessionEnded(); }
 
   getBindingView(): LocalConfigurationBindingView {
     const binding = this.binding();
@@ -173,20 +192,30 @@ export class PersonalSyncService {
     });
   }
 
-  async syncNow(): Promise<SyncNowResult> { return this.exclusive(() => this.syncNowExclusive()); }
-
-  async syncAfterLogin(): Promise<SyncNowResult> {
-    try { return await this.syncNow(); }
-    catch (error) { this.markError(error); throw error; }
+  async syncNow(options: { full?: boolean } = {}): Promise<SyncNowResult> {
+    const result = await this.exclusive(() => this.syncNowExclusive(options));
+    this.scheduler.resetRetries();
+    return result;
   }
 
-  private async syncNowExclusive(): Promise<SyncNowResult> {
+  async syncAfterLogin(): Promise<SyncNowResult> {
+    try {
+      return await this.syncNow({ full: true });
+    } catch (error) {
+      this.markError(error);
+      this.scheduler.scheduleLoginRetry();
+      this.deps.onChanged?.();
+      throw error;
+    }
+  }
+
+  private async syncNowExclusive(options: { full?: boolean } = {}): Promise<SyncNowResult> {
     const session = this.requireSession();
     try {
       if (!this.binding()) return await this.bindExclusive();
       await this.ensureDeviceKey(session.workspace.id);
-      // 旧版本可能留下未解决冲突；从头重放一次，确保云端版本能够覆盖本地。
-      const after = this.conflictKeys().size > 0 ? 0 : this.changeSeq();
+      // 全量对账与旧版冲突都从 0 重放；常规变更只读取新序列。
+      const after = options.full || this.conflictKeys().size > 0 ? 0 : this.changeSeq();
       const pulled = await this.pullChanges(after);
       const pushed = await this.pushChanges();
       this.markSuccess();
@@ -306,13 +335,19 @@ export class PersonalSyncService {
     const result = await this.deps.auth.authorized<{ latestChangeSeq: number }>('/v1/personal-sync/changes', {
       method: 'POST', body: { baseChangeSeq, objects },
     });
-    const current = new Map(this.deps.transfer.list().map((resource) => [resourceKey(resource.resourceType, resource.resourceId), resource]));
+    const pendingByKey = new Map(pending.map((item) => [
+      resourceKey(item.resource.resourceType, item.resource.resourceId), item,
+    ]));
     this.deps.db.transaction(() => {
       for (const object of objects) {
         const key = resourceKey(object.resourceType, object.resourceId);
-        const local = current.get(key);
-        this.saveResourceState(object.resourceType, object.resourceId, object.revision, local ? configurationContentHash(local) : '',
-          local ? this.locator(local) : pending.find((item) => item.resource.resourceId === object.resourceId)?.state.locator ?? undefined,
+        const pendingItem = pendingByKey.get(key);
+        if (!pendingItem) continue;
+        // 哈希必须对应本次已提交的正文。网络等待期间发生的新修改要继续保持 dirty，
+        // 不能用响应返回后的最新本地值覆盖基线，否则会漏传最后一次修改。
+        const contentHash = object.deleted ? '' : configurationContentHash(pendingItem.resource);
+        this.saveResourceState(object.resourceType, object.resourceId, object.revision, contentHash,
+          object.deleted ? pendingItem.state.locator ?? undefined : this.locator(pendingItem.resource),
           object.deleted);
       }
       this.setMeta(META_CHANGE_SEQ, String(result.latestChangeSeq));
@@ -422,7 +457,7 @@ export class PersonalSyncService {
     return new Set(allRows<{ resource_type: SyncResourceType; resource_id: string }>(this.deps.db.db, 'SELECT resource_type,resource_id FROM sync_conflicts')
       .map((row) => resourceKey(row.resource_type, row.resource_id)));
   }
-  private locator(resource: ConfigurationResourcePayload): string | undefined {
+  private locator(resource: { resourceType: SyncResourceType; value: unknown }): string | undefined {
     return resource.resourceType === 'proxy-resource-route' ? JSON.stringify(resource.value) : undefined;
   }
   private routeLocator(objects: SyncObject[], target: SyncObject): string | undefined {

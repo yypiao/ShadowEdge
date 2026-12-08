@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ShadowEdgeError } from '@shadowedge/core';
 import { EnvelopeCrypto, generateDeviceKeyPair, generateWorkspaceKey, unwrapWorkspaceKeyForDevice, wrapWorkspaceKeyForDevice } from '@shadowedge/crypto';
 import type {
@@ -259,3 +259,180 @@ describe('账号中心同步', () => {
     expect(recovered.lastError).toBeUndefined();
   });
 });
+
+
+describe('自动同步调度与全量对账', () => {
+  let db: ShadowEdgeDb | undefined;
+  afterEach(() => {
+    vi.useRealTimers();
+    db?.close();
+    db = undefined;
+  });
+
+  it('合并连续修改，并按一小时周期执行全量同步', async () => {
+    vi.useFakeTimers();
+    db = openDatabase(':memory:');
+    const session = testSession();
+    const service = schedulerService(db, session);
+    const sync = vi.spyOn(service, 'syncNow').mockResolvedValue({
+      connection: 'ready', pushed: 0, pulled: 0, conflicts: 0,
+      latestChangeSeq: 0, syncedAt: now,
+    });
+
+    service.notifyLocalChange();
+    service.notifyLocalChange();
+    await vi.advanceTimersByTimeAsync(999);
+    expect(sync).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(sync).toHaveBeenCalledTimes(1);
+    expect(sync).toHaveBeenLastCalledWith({ full: false });
+
+    service.startAutoSync();
+    await vi.advanceTimersByTimeAsync(60 * 60_000);
+    expect(sync).toHaveBeenCalledTimes(2);
+    expect(sync).toHaveBeenLastCalledWith({ full: true });
+    service.stopAutoSync();
+  });
+
+  it('自动同步失败后退避重试，成功后停止本轮重试', async () => {
+    vi.useFakeTimers();
+    db = openDatabase(':memory:');
+    const session = testSession();
+    const service = schedulerService(db, session, 100);
+    const sync = vi.spyOn(service, 'syncNow')
+      .mockRejectedValueOnce(new ShadowEdgeError('E_AUTH_SERVICE_UNAVAILABLE', 'offline', { retryable: true }))
+      .mockResolvedValueOnce({
+        connection: 'ready', pushed: 0, pulled: 0, conflicts: 0,
+        latestChangeSeq: 0, syncedAt: now,
+      });
+
+    service.notifyLocalChange();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(sync).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(99);
+    expect(sync).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(sync).toHaveBeenCalledTimes(2);
+    service.stopAutoSync();
+  });
+
+  it('全量同步从变更序列 0 重放，增量同步仍使用本地游标', async () => {
+    db = openDatabase(':memory:');
+    const { session, localWorkspaceId } = boundServiceDb(db);
+    db.db.prepare("INSERT INTO meta (key,value) VALUES ('personal_sync_change_seq','9')")
+      .run();
+    const afterValues: string[] = [];
+    const auth = {
+      getSession: () => session,
+      authorized: async <T>(path: string, options: { method?: string; query?: Record<string, string> } = {}): Promise<T> => {
+        if (path === '/v1/personal-sync/state') return { keyStatus: 'ready', latestChangeSeq: 9 } as T;
+        if (path === '/v1/personal-sync/changes' && !options.method) {
+          afterValues.push(options.query?.after ?? '');
+          return { objects: [], nextChangeSeq: 9, hasMore: false } as T;
+        }
+        throw new Error(`未预期的请求：${options.method ?? 'GET'} ${path}`);
+      },
+    } as AuthClient;
+    const keys = { hasWorkspaceKey: () => true } as WorkspaceKeys;
+    const transfer = {
+      list: () => [], counts: () => ({ profiles: 0, proxies: 0, profileGroups: 0, rpaWorkflows: 0 }),
+    } as ConfigurationTransfer;
+    const service = new PersonalSyncService({
+      auth, keys, transfer, db, localWorkspaceId, activeProfileIds: async () => [],
+    });
+
+    await service.syncNow({ full: true });
+    await service.syncNow();
+    expect(afterValues).toEqual(['0', '9']);
+  });
+
+  it('推送期间发生的新修改不会被旧响应覆盖为已同步', async () => {
+    db = openDatabase(':memory:');
+    const { session, localWorkspaceId } = boundServiceDb(db);
+    const workspaceKey = generateWorkspaceKey();
+    const crypto = new EnvelopeCrypto(workspaceKey);
+    const resource = group('推送前');
+    let resources = [payload(resource)];
+    let releasePush: (() => void) | undefined;
+    let markPushStarted: (() => void) | undefined;
+    const pushStarted = new Promise<void>((resolve) => { markPushStarted = resolve; });
+    const pushGate = new Promise<void>((resolve) => { releasePush = resolve; });
+    const pushedBodies: SyncObjectInput[][] = [];
+    let sequence = 0;
+    const auth = {
+      getSession: () => session,
+      authorized: async <T>(path: string, options: { method?: string; body?: unknown } = {}): Promise<T> => {
+        if (path === '/v1/personal-sync/state') return { keyStatus: 'ready', latestChangeSeq: sequence } as T;
+        if (path === '/v1/personal-sync/changes' && !options.method) {
+          return { objects: [], nextChangeSeq: sequence, hasMore: false } as T;
+        }
+        if (path === '/v1/personal-sync/changes' && options.method === 'POST') {
+          pushedBodies.push((options.body as { objects: SyncObjectInput[] }).objects);
+          if (pushedBodies.length === 1) {
+            markPushStarted?.();
+            await pushGate;
+          }
+          sequence += 1;
+          return { latestChangeSeq: sequence } as T;
+        }
+        throw new Error(`未预期的请求：${options.method ?? 'GET'} ${path}`);
+      },
+    } as AuthClient;
+    const keys = { hasWorkspaceKey: () => true, crypto: () => crypto } as WorkspaceKeys;
+    const transfer = {
+      list: () => resources,
+      counts: () => ({ profiles: 0, proxies: 0, profileGroups: resources.length, rpaWorkflows: 0 }),
+      apply: () => undefined,
+    } as ConfigurationTransfer;
+    const service = new PersonalSyncService({
+      auth, keys, transfer, db, localWorkspaceId, activeProfileIds: async () => [],
+    });
+
+    const first = service.syncNow();
+    await pushStarted;
+    resources = [payload({ ...resource, name: '推送期间的新修改' })];
+    releasePush?.();
+    await expect(first).resolves.toMatchObject({ pushed: 1 });
+    expect((await service.getStatus()).pendingResources).toBe(1);
+
+    await expect(service.syncNow()).resolves.toMatchObject({ pushed: 1 });
+    expect(pushedBodies).toHaveLength(2);
+    expect(pushedBodies[1]?.[0]).toMatchObject({ resourceId: resource.id, revision: 2 });
+    expect((await service.getStatus()).pendingResources).toBe(0);
+  });
+});
+
+function testSession(): AuthSessionInfo {
+  const workspaceId = randomUUID();
+  return {
+    user: { id: randomUUID(), email: 'auto@example.com', displayName: 'Auto', status: 'active', createdAt: now, updatedAt: now },
+    workspace: { id: workspaceId, ownerUserId: randomUUID(), createdAt: now },
+    deviceId: randomUUID(), accessExpiresAt: now,
+  };
+}
+
+function schedulerService(db: ShadowEdgeDb, session: AuthSessionInfo, retryBaseDelayMs = 10): PersonalSyncService {
+  const localWorkspaceId = randomUUID();
+  const auth = { getSession: () => session } as AuthClient;
+  const keys = {} as WorkspaceKeys;
+  const transfer = {
+    list: () => [], counts: () => ({ profiles: 0, proxies: 0, profileGroups: 0, rpaWorkflows: 0 }),
+  } as ConfigurationTransfer;
+  return new PersonalSyncService({
+    auth, keys, transfer, db, localWorkspaceId, activeProfileIds: async () => [],
+  }, { changeDebounceMs: 1_000, retryBaseDelayMs, retryMaxDelayMs: 1_000, fullSyncIntervalMs: 60 * 60_000 });
+}
+
+function boundServiceDb(db: ShadowEdgeDb): { session: AuthSessionInfo; localWorkspaceId: Uuid } {
+  const session = testSession();
+  const localWorkspaceId = randomUUID();
+  const binding: ConfigurationBinding = {
+    id: randomUUID(), userId: session.user.id, workspaceId: session.workspace.id, localWorkspaceId,
+    deviceId: session.deviceId, idempotencyKey: randomUUID(), configSchemaVersion: 1,
+    manifestHash: '0'.repeat(64),
+    resourceCounts: { profiles: 0, proxies: 0, profileGroups: 0, rpaWorkflows: 0 },
+    status: 'bound', createdAt: now, confirmedAt: now,
+  };
+  db.db.prepare('INSERT INTO meta (key,value) VALUES (?,?)').run('personal_sync_binding', JSON.stringify(binding));
+  return { session, localWorkspaceId };
+}

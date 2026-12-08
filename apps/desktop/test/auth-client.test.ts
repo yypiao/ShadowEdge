@@ -83,4 +83,88 @@ describe('账号服务主机配置', () => {
     const client = new AuthClient(new SecureJsonStore(dir, 'auth-test'), () => 'device-one', url);
     await expect(client.checkServer()).resolves.toEqual({ url, status: 'ok' });
   });
+
+  it('登录遇到可恢复的服务故障时自动重试并成功', async () => {
+    let attempts = 0;
+    server = createServer((request, response) => {
+      if (request.url !== '/v1/auth/login') {
+        response.writeHead(404).end();
+        return;
+      }
+      attempts += 1;
+      if (attempts <= 2) {
+        request.socket.destroy();
+        return;
+      }
+      request.resume();
+      request.on('end', () => {
+        const now = new Date().toISOString();
+        response.writeHead(200, { 'content-type': 'application/json' });
+        response.end(JSON.stringify({
+          accessToken: 'access-token',
+          refreshToken: 'refresh-token',
+          session: {
+            user: {
+              id: 'user', email: 'user@example.com', displayName: 'User', status: 'active',
+              createdAt: now, updatedAt: now,
+            },
+            workspace: { id: 'workspace', ownerUserId: 'user', createdAt: now },
+            deviceId: 'device-one',
+            accessExpiresAt: new Date(Date.now() + 60_000).toISOString(),
+          },
+        }));
+      });
+    });
+    await new Promise<void>((resolve, reject) => {
+      server!.once('error', reject);
+      server!.listen(0, '127.0.0.1', () => resolve());
+    });
+    const address = server.address() as AddressInfo;
+    const url = `http://127.0.0.1:${address.port}`;
+    const client = new AuthClient(new SecureJsonStore(dir, 'auth-test'), () => 'device-one', url, 1);
+
+    await expect(client.login({ email: 'user@example.com', password: 'secret' }))
+      .resolves.toMatchObject({ deviceId: 'device-one' });
+    expect(attempts).toBe(3);
+  });
+
+  it('账号密码错误时不重复提交登录请求', async () => {
+    let attempts = 0;
+    server = createServer((request, response) => {
+      attempts += 1;
+      response.writeHead(401, { 'content-type': 'application/json' });
+      response.end(JSON.stringify({
+        code: 'E_INVALID_CREDENTIALS', message: '邮箱或密码错误', retryable: false,
+      }));
+    });
+    await new Promise<void>((resolve, reject) => {
+      server!.once('error', reject);
+      server!.listen(0, '127.0.0.1', () => resolve());
+    });
+    const address = server.address() as AddressInfo;
+    const url = `http://127.0.0.1:${address.port}`;
+    const client = new AuthClient(new SecureJsonStore(dir, 'auth-test'), () => 'device-one', url, 1);
+
+    await expect(client.login({ email: 'user@example.com', password: 'wrong' }))
+      .rejects.toMatchObject({ code: 'E_INVALID_CREDENTIALS' });
+    expect(attempts).toBe(1);
+  });
+
+  it('持续无法连接时完成全部尝试后返回服务不可用', async () => {
+    let attempts = 0;
+    server = createServer((request) => {
+      attempts += 1;
+      request.socket.destroy();
+    });
+    await new Promise<void>((resolve, reject) => {
+      server!.once('error', reject);
+      server!.listen(0, '127.0.0.1', () => resolve());
+    });
+    const address = server.address() as AddressInfo;
+    const url = `http://127.0.0.1:${address.port}`;
+    const client = new AuthClient(new SecureJsonStore(dir, 'auth-test'), () => 'device-one', url, 1);
+
+    await expect(client.checkServer()).rejects.toMatchObject({ code: 'E_AUTH_SERVICE_UNAVAILABLE' });
+    expect(attempts).toBe(3);
+  });
 });

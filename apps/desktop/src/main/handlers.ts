@@ -8,6 +8,7 @@ import type {
   ErrorPayload,
   FingerprintProfile,
   IpcApi,
+  IpcChannel,
   IpcEventName,
   IpcEvents,
   LaunchResult,
@@ -805,13 +806,16 @@ export function createHandlers(deps: HandlerDeps): Handlers {
     'auth:login': async (input) => {
       const client = deps.authClient ?? identityServiceUnavailable();
       const session = await client.login(input);
-      // 登录已经成功时，离线或旧版恢复流程不能把用户误判为登录失败。
-      await deps.personalSync?.syncAfterLogin().catch(() => undefined);
+      // 登录响应不被云端同步阻塞；失败会在同步状态中显示并按退避策略自动重试。
+      void deps.personalSync?.syncAfterLogin().catch((error: unknown) => {
+        deps.logger.warn('登录后自动同步未完成', { error: String(error) });
+      });
       return session;
     },
     'auth:logout': async () => {
       const client = deps.authClient ?? identityServiceUnavailable();
       await client.logout();
+      deps.personalSync?.sessionEnded();
     },
     'auth:forgotPassword': async (input) => deps.authClient?.forgotPassword(input) ?? identityServiceUnavailable(),
     'auth:resetPassword': async (input) => deps.authClient?.resetPassword(input) ?? identityServiceUnavailable(),
@@ -1767,7 +1771,7 @@ export function createHandlers(deps: HandlerDeps): Handlers {
         host: input.host.trim(),
       });
       healthCache.invalidate(saved.id);
-      deps.audit.record('proxy:upsert', 'proxy', input.id, { label: input.label });
+      deps.audit.record('proxy:upsert', 'proxy', saved.id, { label: saved.label });
       return saved;
     },
     'proxy:revealSecret': async (id) => {
@@ -1864,7 +1868,10 @@ export function createHandlers(deps: HandlerDeps): Handlers {
       const node = (await deps.mihomoRoutes.listNodes()).find((item) => item.name === nodeName);
       if (!node) throw new ShadowEdgeError('E_PROXY_NOT_FOUND', `Clash Verge 节点「${nodeName}」已不存在`);
       const credential = clashVergeCredential(node);
-      const saved = await deps.proxyRepo.upsert(credential);
+      // 迁移为随机 UUID 后仍按提供方和节点名更新同一条记录，而不是再次新建。
+      const existing = deps.proxyRepo.list().find((proxy) =>
+        proxy.provider === 'clash-verge' && proxy.externalRef === nodeName);
+      const saved = await deps.proxyRepo.upsert({ ...credential, id: existing?.id ?? randomUUID() });
       healthCache.invalidate(saved.id);
       deps.audit.record('proxy:clash-verge-select', 'proxy', saved.id, { label: saved.label });
       return saved;
@@ -2059,7 +2066,35 @@ export function createHandlers(deps: HandlerDeps): Handlers {
 
     'app:info': async () => ({ version: '0.1.0', platform: process.platform }),
   };
-  // 重启恢复的到期任务必须等 handlers 完整可调用后再启动调度器。，必须等 handlers 完整可调用后再启动调度器。
+  // 重启恢复的到期任务必须等 handlers 完整可调用后再启动调度器。
   deps.onRpaScheduler?.(rpaScheduler);
-  return handlers;
+  return withAutomaticSync(handlers, () => deps.personalSync?.notifyLocalChange());
+}
+
+const SYNCED_MUTATION_CHANNELS: ReadonlySet<IpcChannel> = new Set<IpcChannel>([
+  'profileGroup:save', 'profileGroup:delete',
+  'profile:create', 'profile:createMany', 'profile:update', 'profile:updateMany', 'profile:reorder',
+  'profile:prepareKernelUpgrade', 'profile:commitKernelUpgrade',
+  'profile:delete', 'profile:restore', 'profile:deletePermanent', 'profile:switchSite', 'profile:import',
+  'profile:upsertProxyResourceRoute', 'profile:deleteProxyResourceRoute',
+  'workspace:restoreBackup',
+  'proxy:upsert', 'proxy:delete', 'proxy:importBulk', 'clashVerge:selectNode',
+  'account:upsert', 'account:delete', 'account:restore', 'account:deletePermanently',
+  'rpa:save', 'rpa:delete', 'rpa:setSchedule',
+]);
+
+/** 只在配置类 IPC 成功返回后触发后台同步；查询、健康检查和运行时状态不触发。 */
+export function withAutomaticSync<T extends object>(handlers: T, notify: () => void): T {
+  return new Proxy(handlers, {
+    get(target, property, receiver) {
+      const value = Reflect.get(target, property, receiver) as unknown;
+      if (typeof value !== 'function' || typeof property !== 'string' ||
+        !SYNCED_MUTATION_CHANNELS.has(property as IpcChannel)) return value;
+      return async (input: unknown): Promise<unknown> => {
+        const result = await Reflect.apply(value, target, [input]);
+        notify();
+        return result;
+      };
+    },
+  });
 }
