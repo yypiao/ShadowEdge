@@ -8,6 +8,7 @@ import {
   isTabProxyModeAllowed,
   networkPolicyForProxyRequired,
   resolveTabNetworkRoute,
+  tabProxyChainMode,
 } from '../src/network-policy.js';
 
 describe('Tab 网络路由策略', () => {
@@ -56,7 +57,9 @@ describe('Tab 网络路由策略', () => {
       'http://192.168.1.20/admin', 'http://10.0.0.2/', 'http://[::1]:8080/',
       'https://service.internal/health',
     ]) {
-      expect(resolveTabNetworkRoute({ mode: 'proxy', platformTab: true, requestUrl: url })).toBe('direct');
+      for (const mode of ['proxy', 'primary', 'backup'] as const) {
+        expect(resolveTabNetworkRoute({ mode, platformTab: true, requestUrl: url })).toBe('direct');
+      }
     }
   });
 
@@ -65,7 +68,7 @@ describe('Tab 网络路由策略', () => {
     expect(isTabProxyModeAllowed('proxy', true)).toBe(true);
     expect(isTabProxyModeAllowed('direct', true)).toBe(false);
     expect(isTabProxyModeAllowed('direct', false)).toBe(true);
-    for (const mode of ['auto', 'proxy', 'direct'] as const) {
+    for (const mode of ['auto', 'proxy', 'direct', 'primary', 'backup'] as const) {
       expect(resolveTabNetworkRoute({
         mode, platformTab: false, requestUrl: 'https://www.baidu.com/s?wd=test',
         proxyRequired: true,
@@ -83,6 +86,19 @@ describe('Tab 网络路由策略', () => {
       mode: 'direct', platformTab: false, requestUrl: 'http://127.0.0.1:9222/json',
       proxyRequired: true,
     })).toBe('direct');
+  });
+
+  it('主备锁定模式始终属于代理路由，旧 proxy 模式归入自动链路', () => {
+    expect(tabProxyChainMode('auto')).toBe('auto');
+    expect(tabProxyChainMode('proxy')).toBe('auto');
+    expect(tabProxyChainMode('direct')).toBeUndefined();
+    expect(tabProxyChainMode('primary')).toBe('primary');
+    expect(tabProxyChainMode('backup')).toBe('backup');
+    for (const mode of ['primary', 'backup'] as const) {
+      expect(resolveTabNetworkRoute({
+        mode, platformTab: false, requestUrl: 'https://example.com/',
+      })).toBe('proxy');
+    }
   });
 
   it('启动策略序列化稳定、去重且拒绝非规范域名', () => {

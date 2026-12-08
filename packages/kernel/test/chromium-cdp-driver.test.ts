@@ -9,6 +9,7 @@ import {
   replaceWindowNameWithProxyLabel,
   resolveKernelExecutable,
   nativeProxyStatusUpdate,
+  proxyChainLaunchArgs,
 } from '../src/drivers/chromium-cdp.js';
 import type { KernelDriver, RunningInstance } from '../src/driver.js';
 
@@ -133,6 +134,50 @@ describe('chromium-cdp 驱动', () => {
     expect(nativeTabRoutingError(new Error('socket closed'))).toMatchObject({
       code: 'E_KERNEL_NETWORK_ROUTING_FAILED',
       retryable: true,
+    });
+  });
+
+  it('主备锁定中继转换为内核启动参数', () => {
+    expect(proxyChainLaunchArgs({
+      primary: 'http://127.0.0.1:41001',
+      backup: 'http://127.0.0.1:41002/',
+    })).toEqual([
+      '--shadowedge-primary-proxy-port=41001',
+      '--shadowedge-backup-proxy-port=41002',
+    ]);
+    expect(proxyChainLaunchArgs()).toEqual([]);
+  });
+
+  it('拒绝可能改变内核命令行语义的非本机中继地址', () => {
+    for (const server of [
+      'http://192.0.2.1:41001',
+      'http://user:pass@127.0.0.1:41001',
+      'http://127.0.0.1:41001/path',
+      'socks5://127.0.0.1:41001',
+      'not-a-url',
+    ]) {
+      expect(() => proxyChainLaunchArgs({
+        primary: server, backup: 'http://127.0.0.1:41002',
+      })).toThrow('本机代理中继');
+    }
+  });
+
+  it('旧内核不认识主备模式时给出明确的升级提示', () => {
+    expect(nativeTabRoutingError(new Error(
+      'Protocol error (Page.setShadowEdgeTabProxyMode): Invalid mode',
+    ))).toMatchObject({
+      code: 'E_KERNEL_CAPABILITY_UNSUPPORTED',
+      retryable: false,
+    });
+  });
+
+  it('锁定链路不可用时明确不可重试且不会换路', () => {
+    expect(nativeTabRoutingError(new Error(
+      'The selected proxy chain is unavailable',
+    ))).toMatchObject({
+      code: 'E_KERNEL_NETWORK_ROUTING_FAILED',
+      retryable: false,
+      message: expect.stringContaining('未切换到另一链路或本地网络'),
     });
   });
 

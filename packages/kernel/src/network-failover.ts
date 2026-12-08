@@ -48,6 +48,8 @@ export interface NavigationRetryRequest {
 interface NetworkFailureHandlerOptions {
   mainFrameId?: string;
   retryNavigation?: (request: NavigationRetryRequest) => Promise<void>;
+  /** 锁定主备链的 Tab 不参与全局自动切换，也不自动重开导航。 */
+  shouldHandleFailure?: () => Promise<boolean>;
 }
 
 /** 只接受 Chromium 明确的网络层失败；业务状态码和取消请求不参与选路。 */
@@ -150,22 +152,33 @@ export function createNetworkFailureHandler(
       requests.delete(event.requestId);
       if (!request || !isPrimaryStreamFailure(event.errorText, event.canceled)) return;
 
-      if (request.generation === undefined) report(request.target);
-      else report(request.target, request.generation);
+      const handleFailure = (): void => {
+        if (request.generation === undefined) report(request.target);
+        else report(request.target, request.generation);
 
-      const navigation = request.navigation;
-      if (!navigation?.canRetry || request.responseReceived || !options.retryNavigation) return;
-      navigation.canRetry = false;
-      rememberNavigation(retriedDocuments, navigation.documentKey);
-      try {
-        void options.retryNavigation({
-          requestId: event.requestId,
-          frameId: navigation.frameId,
-          url: navigation.url,
-        }).catch(() => undefined);
-      } catch {
-        // 调用失败时保留页面级标记，宁可不自动恢复，也不能形成重试循环。
+        const navigation = request.navigation;
+        const retryNavigation = options.retryNavigation;
+        if (!navigation?.canRetry || request.responseReceived || !retryNavigation) return;
+        navigation.canRetry = false;
+        rememberNavigation(retriedDocuments, navigation.documentKey);
+        try {
+          void retryNavigation({
+            requestId: event.requestId,
+            frameId: navigation.frameId,
+            url: navigation.url,
+          }).catch(() => undefined);
+        } catch {
+          // 调用失败时保留页面级标记，宁可不自动恢复，也不能形成重试循环。
+        }
+      };
+
+      if (!options.shouldHandleFailure) {
+        handleFailure();
+        return;
       }
+      void options.shouldHandleFailure()
+        .then((allowed) => { if (allowed) handleFailure(); })
+        .catch(() => undefined);
     },
     loadingFinished: (event) => { requests.delete(event.requestId); },
   };
@@ -179,6 +192,7 @@ export async function installNetworkFailureFailover(
   context: BrowserContext,
   report: (target: ProxyTunnelTarget, generation?: number) => void,
   getGeneration?: () => number,
+  shouldHandleFailure?: (page: Page) => Promise<boolean>,
 ): Promise<() => Promise<void>> {
   const sessions = new Map<Page, Promise<CDPSession | undefined>>();
   let closed = false;
@@ -204,6 +218,9 @@ export async function installNetworkFailureFailover(
           retryNavigation: mainFrameId ? async ({ url }) => {
             await session.send('Page.navigate', { url });
           } : undefined,
+          shouldHandleFailure: shouldHandleFailure
+            ? () => shouldHandleFailure(page)
+            : undefined,
         });
         session.on('Network.requestWillBeSent', handler.requestWillBeSent);
         session.on('Network.responseReceived', handler.responseReceived);

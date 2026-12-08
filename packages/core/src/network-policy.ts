@@ -1,6 +1,11 @@
-/** Tab 级网络路由契约。原生内核与桌面主进程只能使用这里定义的模式。 */
-export const TAB_PROXY_MODES = ['auto', 'proxy', 'direct'] as const;
+/**
+ * Tab 级网络路由契约。primary/backup 只选择链路，不改变“公网必须走代理”的边界。
+ * proxy/direct 保留给未配置主备链路的旧内核与无代理环境。
+ */
+export const TAB_PROXY_MODES = ['auto', 'proxy', 'direct', 'primary', 'backup'] as const;
 export type TabProxyMode = (typeof TAB_PROXY_MODES)[number];
+export const TAB_PROXY_CHAIN_MODES = ['auto', 'primary', 'backup'] as const;
+export type TabProxyChainMode = (typeof TAB_PROXY_CHAIN_MODES)[number];
 export type TabNetworkRoute = 'proxy' | 'direct';
 
 interface ShadowEdgeNetworkPolicyBase {
@@ -73,6 +78,16 @@ export function networkPolicyForProxyRequired(proxyRequired: boolean): ShadowEdg
 
 export function isTabProxyMode(value: string): value is TabProxyMode {
   return (TAB_PROXY_MODES as readonly string[]).includes(value);
+}
+
+export function isTabProxyChainMode(value: string): value is TabProxyChainMode {
+  return (TAB_PROXY_CHAIN_MODES as readonly string[]).includes(value);
+}
+
+/** direct 不属于主备链选择；旧的显式 proxy 与 auto 使用自动主备决策。 */
+export function tabProxyChainMode(mode: TabProxyMode): TabProxyChainMode | undefined {
+  if (mode === 'primary' || mode === 'backup') return mode;
+  return mode === 'direct' ? undefined : 'auto';
 }
 
 /** direct 是唯一可能绕过环境代理的用户模式；代理配置存在时必须拒绝。 */
@@ -161,7 +176,8 @@ export function resolveTabNetworkRoute(input: ResolveTabNetworkRouteInput): TabN
   if (hostname && isLocalOrPrivateHostname(hostname)) return 'direct';
   if (input.proxyRequired) return 'proxy';
   if (input.mode === 'direct') return 'direct';
-  if (input.mode === 'proxy' || input.platformTab) return 'proxy';
+  if (input.mode === 'proxy' || input.mode === 'primary' || input.mode === 'backup'
+      || input.platformTab) return 'proxy';
   return hostname && isPlatformHostname(hostname, input.policy) ? 'proxy' : 'direct';
 }
 

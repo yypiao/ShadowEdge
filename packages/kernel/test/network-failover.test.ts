@@ -113,6 +113,41 @@ describe('顶层导航安全重试', () => {
     expect(retryNavigation).toHaveBeenCalledTimes(2);
   });
 
+  it('锁定链路的失败不进入自动切换统计，也不会自动重开导航', async () => {
+    const report = vi.fn();
+    const retryNavigation = vi.fn().mockResolvedValue(undefined);
+    const handler = createNetworkFailureHandler(report, undefined, {
+      mainFrameId: 'main-frame',
+      retryNavigation,
+      shouldHandleFailure: async () => false,
+    });
+
+    handler.requestWillBeSent(mainDocument('locked-primary'));
+    handler.loadingFailed({ requestId: 'locked-primary', errorText: 'net::ERR_TIMED_OUT' });
+    await new Promise((resolve) => setImmediate(resolve));
+
+    expect(report).not.toHaveBeenCalled();
+    expect(retryNavigation).not.toHaveBeenCalled();
+  });
+
+  it('自动链路完成异步模式确认后仍按原逻辑上报和重试', async () => {
+    const report = vi.fn();
+    const retryNavigation = vi.fn().mockResolvedValue(undefined);
+    const handler = createNetworkFailureHandler(report, undefined, {
+      mainFrameId: 'main-frame',
+      retryNavigation,
+      shouldHandleFailure: async () => true,
+    });
+
+    handler.requestWillBeSent(mainDocument('auto-primary'));
+    handler.loadingFailed({ requestId: 'auto-primary', errorText: 'net::ERR_TIMED_OUT' });
+    await vi.waitFor(() => expect(retryNavigation).toHaveBeenCalledTimes(1));
+
+    expect(report).toHaveBeenCalledExactlyOnceWith({
+      host: 'www.baidu.com', port: 443, scheme: 'https',
+    });
+  });
+
   it('收到响应后不再重试，但仍上报网络错误供后续连接切路', () => {
     const report = vi.fn();
     const retryNavigation = vi.fn().mockResolvedValue(undefined);

@@ -1,0 +1,847 @@
+diff --git a/chrome/browser/devtools/protocol/page_handler.cc b/chrome/browser/devtools/protocol/page_handler.cc
+index 4b2f611858..c680c9038f 100644
+--- a/chrome/browser/devtools/protocol/page_handler.cc
++++ b/chrome/browser/devtools/protocol/page_handler.cc
+@@ -26,6 +26,7 @@
+ #include "content/public/browser/storage_partition.h"
+ #include "content/public/browser/web_contents.h"
+ #include "content/public/common/content_switches.h"
++#include "net/base/shadowedge_proxy_chain.h"
+ #include "services/network/public/cpp/shadowedge_network_policy.h"
+ #include "services/network/public/mojom/network_context.mojom.h"
+ #include "third_party/blink/public/common/manifest/manifest_util.h"
+@@ -109,12 +110,17 @@ void PageHandler::SetShadowEdgeTabProxyMode(
+     callback->sendFailure(protocol::Response::ServerError("No active tab"));
+     return;
+   }
+-  if (mode != protocol::Page::SetShadowEdgeTabProxyMode::ModeEnum::Auto &&
+-      mode != protocol::Page::SetShadowEdgeTabProxyMode::ModeEnum::Proxy &&
+-      mode != protocol::Page::SetShadowEdgeTabProxyMode::ModeEnum::Direct) {
++  if (!network::IsValidShadowEdgeTabProxyMode(mode)) {
+     callback->sendFailure(protocol::Response::InvalidParams("Invalid mode"));
+     return;
+   }
++  if ((mode == "primary" || mode == "backup") &&
++      !net::shadowedge::IsProxyChainConfigured(mode)) {
++    callback->sendFailure(protocol::Response::InvalidRequest(
++        "The selected proxy chain is unavailable; restart the environment "
++        "with primary and backup proxies configured"));
++    return;
++  }
+   if (mode == protocol::Page::SetShadowEdgeTabProxyMode::ModeEnum::Direct) {
+     const auto& policy = network::GetShadowEdgeNetworkPolicy();
+     if (!policy.valid() || policy.proxy_required()) {
+@@ -132,13 +138,22 @@ void PageHandler::SetShadowEdgeTabProxyMode(
+         protocol::Response::ServerError("Network context unavailable"));
+     return;
+   }
++  const std::string previous_mode =
++      web_contents_->GetShadowEdgeTabProxyMode();
++  auto weak_contents = web_contents_;
+   web_contents_->SetShadowEdgeTabProxyMode(mode);
+   network_context->SetShadowEdgeTabProxyMode(
+       tab_id, mode,
+       base::BindOnce(
+-          [](std::unique_ptr<SetShadowEdgeTabProxyModeCallback> callback,
++          [](base::WeakPtr<content::WebContents> contents,
++             std::string previous_mode,
++             std::unique_ptr<SetShadowEdgeTabProxyModeCallback> callback,
+              std::string mode, int tab_id, bool applied) {
+             if (!applied) {
++              if (contents) {
++                contents->SetShadowEdgeTabProxyMode(previous_mode);
++              }
++              shadowedge::NotifyNetworkRouteChanged();
+               callback->sendFailure(protocol::Response::ServerError(
+                   "Network routing update rejected"));
+               return;
+@@ -146,7 +161,8 @@ void PageHandler::SetShadowEdgeTabProxyMode(
+             shadowedge::NotifyNetworkRouteChanged();
+             callback->sendSuccess(std::move(mode), tab_id);
+           },
+-          std::move(callback), mode, tab_id));
++          std::move(weak_contents), previous_mode, std::move(callback), mode,
++          tab_id));
+ }
+ 
+ protocol::Response PageHandler::GetShadowEdgeNetworkRouting(
+diff --git a/chrome/browser/ui/views/toolbar/shadowedge_network_route_controller.cc b/chrome/browser/ui/views/toolbar/shadowedge_network_route_controller.cc
+index 9f6b7c57a4..f82b694b34 100644
+--- a/chrome/browser/ui/views/toolbar/shadowedge_network_route_controller.cc
++++ b/chrome/browser/ui/views/toolbar/shadowedge_network_route_controller.cc
+@@ -13,6 +13,7 @@
+ #include "content/public/browser/render_frame_host.h"
+ #include "content/public/browser/storage_partition.h"
+ #include "content/public/browser/web_contents.h"
++#include "net/base/shadowedge_proxy_chain.h"
+ #include "services/network/public/cpp/shadowedge_network_policy.h"
+ #include "services/network/public/mojom/network_context.mojom.h"
+ 
+@@ -45,21 +46,33 @@ bool IsDirect(content::WebContents* contents) {
+ }
+ 
+ std::u16string ModeText(content::WebContents* contents) {
++  const std::string mode =
++      contents ? contents->GetShadowEdgeTabProxyMode() : "auto";
++  if (mode == "primary") {
++    return u"联网方式：已锁定主代理链（失败不自动切换）";
++  }
++  if (mode == "backup") {
++    return u"联网方式：已锁定备用代理链（失败不自动切换）";
++  }
+   const auto& policy = network::GetShadowEdgeNetworkPolicy();
+   if (!policy.valid()) {
+     return u"联网方式：策略异常，公网请求已禁止直连";
+   }
+   if (policy.proxy_required()) {
++    if (HasProxyChainSelection()) {
++      return u"联网方式：自动主备（所有公网网站强制走代理）";
++    }
+     return u"联网方式：代理已锁定（所有公网网站）";
+   }
+-  const std::string mode =
+-      contents ? contents->GetShadowEdgeTabProxyMode() : "auto";
+   if (mode == "proxy") {
+     return u"联网方式：使用环境代理";
+   }
+   if (mode == "direct") {
+     return u"联网方式：使用本地网络";
+   }
++  if (HasProxyChainSelection()) {
++    return u"联网方式：自动选择主备代理链";
++  }
+   return u"联网方式：跟随网站配置";
+ }
+ 
+@@ -70,6 +83,11 @@ bool IsNetworkDirectAllowed() {
+   return policy.valid() && !policy.proxy_required();
+ }
+ 
++bool HasProxyChainSelection() {
++  return net::shadowedge::IsProxyChainConfigured("primary") &&
++         net::shadowedge::IsProxyChainConfigured("backup");
++}
++
+ bool IsNetworkRouteControlEnabled() {
+   return base::CommandLine::ForCurrentProcess()->HasSwitch(
+              switches::kWindowName) ||
+@@ -82,25 +100,47 @@ bool IsNetworkRouteControlVisible(content::WebContents* contents) {
+ }
+ 
+ void ApplyNetworkRouteMode(content::WebContents* contents,
+-                           std::string_view mode) {
+-  if (!contents || (mode != "auto" && mode != "proxy" && mode != "direct")) {
++                           std::string_view mode,
++                           base::OnceCallback<void(bool)> callback) {
++  if (!contents || !network::IsValidShadowEdgeTabProxyMode(mode)) {
++    std::move(callback).Run(false);
+     return;
+   }
+   if (mode == "direct" && !IsNetworkDirectAllowed()) {
++    std::move(callback).Run(false);
++    return;
++  }
++  if ((mode == "primary" || mode == "backup") &&
++      !net::shadowedge::IsProxyChainConfigured(mode)) {
++    std::move(callback).Run(false);
+     return;
+   }
+   const std::string mode_string(mode);
+-  contents->SetShadowEdgeTabProxyMode(mode_string);
++  const std::string previous_mode = contents->GetShadowEdgeTabProxyMode();
++  auto weak_contents = contents->GetWeakPtr();
+   auto* main_frame = contents->GetPrimaryMainFrame();
+   const int tab_id = main_frame ? main_frame->GetFrameTreeNodeId().value() : 0;
+   auto* network_context = contents->GetBrowserContext()
+                               ->GetDefaultStoragePartition()
+                               ->GetNetworkContext();
+-  if (network_context && tab_id > 0) {
+-    network_context->SetShadowEdgeTabProxyMode(tab_id, mode_string,
+-                                               base::DoNothing());
++  if (!network_context || tab_id <= 0) {
++    std::move(callback).Run(false);
++    return;
+   }
+-  NotifyChanged();
++  contents->SetShadowEdgeTabProxyMode(mode_string);
++  network_context->SetShadowEdgeTabProxyMode(
++      tab_id, mode_string,
++      base::BindOnce(
++          [](base::WeakPtr<content::WebContents> contents,
++             std::string previous_mode,
++             base::OnceCallback<void(bool)> callback, bool applied) {
++            if (!applied && contents) {
++              contents->SetShadowEdgeTabProxyMode(previous_mode);
++            }
++            NotifyChanged();
++            std::move(callback).Run(applied);
++          },
++          std::move(weak_contents), previous_mode, std::move(callback)));
+ }
+ 
+ void UpdateProxyStatus(ProxyStatus status) {
+@@ -117,12 +157,36 @@ NetworkRoutePresentation GetNetworkRoutePresentation(
+   NetworkRoutePresentation result;
+   result.mode_text = ModeText(contents);
+   const bool direct = IsDirect(contents);
++  const std::string tab_mode =
++      contents ? contents->GetShadowEdgeTabProxyMode() : "auto";
++  const bool primary_locked =
++      tab_mode == "primary" &&
++      net::shadowedge::IsProxyChainConfigured("primary");
++  const bool backup_locked =
++      tab_mode == "backup" &&
++      net::shadowedge::IsProxyChainConfigured("backup");
++  const bool chain_locked = primary_locked || backup_locked;
+   const std::string& active = g_proxy_status->active;
+   const bool failed = g_proxy_status->has_proxy && active == "failed";
+   const bool backup = g_proxy_status->has_proxy && active == "backup";
+   const bool partial = g_proxy_status->has_proxy && active == "partial-backup";
+ 
+-  if (failed) {
++  if (direct) {
++    result.compact_text = u"● 本地直连";
++    result.route_text = u"当前线路：本地直连（未使用代理）";
++    result.exit_ip_text = u"出口 IP：未检测";
++    if (primary_locked || backup_locked) {
++      result.notice_text =
++          u"本机和内网地址按规则直连；公网请求仍使用当前锁定的代理链";
++    }
++    return result;
++  }
++
++  if (primary_locked) {
++    result.compact_text = u"● 主链已锁定";
++  } else if (backup_locked) {
++    result.compact_text = u"● 备链已锁定";
++  } else if (failed) {
+     result.compact_text = u"● 连接异常";
+   } else if (direct) {
+     result.compact_text = u"● 本地直连";
+@@ -132,25 +196,24 @@ NetworkRoutePresentation GetNetworkRoutePresentation(
+     result.compact_text = u"● 主代理";
+   }
+ 
+-  if (direct && !failed) {
+-    result.route_text = u"当前线路：本地直连（未使用代理）";
+-    result.exit_ip_text = u"出口 IP：未检测";
+-    return result;
+-  }
+-
+-  const bool use_backup = backup;
++  const bool use_backup = backup_locked || (!primary_locked && backup);
+   const std::string& label =
+       use_backup ? g_proxy_status->backup_label : g_proxy_status->primary_label;
+   const std::string& address = use_backup ? g_proxy_status->backup_address
+                                           : g_proxy_status->primary_address;
+-  const std::u16string source = failed       ? u"当前线路：主备代理均不可用"
+-                                : use_backup ? u"当前线路：备用代理"
+-                                             : u"当前线路：主代理";
++  const std::u16string source =
++      primary_locked  ? u"当前线路：主代理链（已锁定）"
++      : backup_locked ? u"当前线路：备用代理链（已锁定）"
++      : failed        ? u"当前线路：主备代理均不可用"
++      : use_backup    ? u"当前线路：备用代理"
++                      : u"当前线路：主代理";
+   result.route_text = source;
+   if (!label.empty()) {
+     result.route_text += u" · " + base::UTF8ToUTF16(label);
+   }
+-  if (!g_proxy_status->exit_ip.empty()) {
++  if (chain_locked) {
++    result.exit_ip_text = u"出口 IP：由当前 Tab 的锁定链路使用";
++  } else if (!g_proxy_status->exit_ip.empty()) {
+     result.exit_ip_text =
+         u"出口 IP：" + base::UTF8ToUTF16(g_proxy_status->exit_ip);
+   } else if (use_backup &&
+@@ -162,13 +225,22 @@ NetworkRoutePresentation GetNetworkRoutePresentation(
+   if (!address.empty()) {
+     result.address_text = u"代理地址：" + base::UTF8ToUTF16(address);
+   }
+-  if (failed) {
++  if (primary_locked) {
++    result.notice_text =
++        u"仅使用主代理链；连接失败时不会切换到备用链或本地网络";
++  } else if (backup_locked) {
++    result.notice_text =
++        u"仅使用备用代理链；连接失败时不会切换到主链或本地网络";
++  } else if (failed) {
+     result.notice_text = u"主备代理均无法连接，请检查代理链路并重启环境";
+   } else if (backup) {
+     result.notice_text = u"主代理连接失败，已自动切换";
+   } else if (partial) {
+     result.notice_text = u"部分资源正在使用备用代理";
+   }
++  if (chain_locked) {
++    return result;
++  }
+   if (!network::GetShadowEdgeNetworkPolicy().valid()) {
+     result.notice_text = u"网络策略无效，已按安全设置禁止公网直连";
+   } else if (network::GetShadowEdgeNetworkPolicy().proxy_required()) {
+diff --git a/chrome/browser/ui/views/toolbar/shadowedge_network_route_controller.h b/chrome/browser/ui/views/toolbar/shadowedge_network_route_controller.h
+index 7182d59c36..4c71fca967 100644
+--- a/chrome/browser/ui/views/toolbar/shadowedge_network_route_controller.h
++++ b/chrome/browser/ui/views/toolbar/shadowedge_network_route_controller.h
+@@ -42,8 +42,10 @@ struct NetworkRoutePresentation {
+ bool IsNetworkRouteControlEnabled();
+ bool IsNetworkRouteControlVisible(content::WebContents* contents);
+ bool IsNetworkDirectAllowed();
++bool HasProxyChainSelection();
+ void ApplyNetworkRouteMode(content::WebContents* contents,
+-                           std::string_view mode);
++                           std::string_view mode,
++                           base::OnceCallback<void(bool)> callback);
+ void UpdateProxyStatus(ProxyStatus status);
+ void NotifyNetworkRouteChanged();
+ NetworkRoutePresentation GetNetworkRoutePresentation(
+diff --git a/chrome/browser/ui/views/toolbar/toolbar_view.cc b/chrome/browser/ui/views/toolbar/toolbar_view.cc
+index 1a3814c234..93e9f3664c 100644
+--- a/chrome/browser/ui/views/toolbar/toolbar_view.cc
++++ b/chrome/browser/ui/views/toolbar/toolbar_view.cc
+@@ -7,6 +7,7 @@
+ #include <algorithm>
+ #include <memory>
+ #include <utility>
++#include <vector>
+ 
+ #include "base/command_line.h"
+ #include "base/containers/fixed_flat_map.h"
+@@ -302,13 +303,30 @@ class ShadowEdgeNetworkRouteBubble : public views::BubbleDialogDelegateView {
+     auto* choices = AddChildView(std::make_unique<views::View>());
+     choices->SetLayoutManager(std::make_unique<views::BoxLayout>(
+         views::BoxLayout::Orientation::kHorizontal, gfx::Insets(), 6));
+-    if (shadowedge::IsNetworkDirectAllowed()) {
++    if (shadowedge::HasProxyChainSelection()) {
++      AddModeButton(choices, "auto", u"自动");
++      AddModeButton(choices, "primary", u"锁定主链");
++      AddModeButton(choices, "backup", u"锁定备链");
++      if (shadowedge::IsNetworkDirectAllowed()) {
++        auto* direct_choices = AddChildView(std::make_unique<views::View>());
++        direct_choices->SetLayoutManager(std::make_unique<views::BoxLayout>(
++            views::BoxLayout::Orientation::kHorizontal, gfx::Insets(), 6));
++        AddModeButton(direct_choices, "direct", u"使用本地网络");
++      }
++    } else if (shadowedge::IsNetworkDirectAllowed()) {
+       AddModeButton(choices, "auto", u"跟随网站配置");
+       AddModeButton(choices, "proxy", u"使用环境代理");
+       AddModeButton(choices, "direct", u"使用本地网络");
+     } else {
+       AddModeButton(choices, "proxy", u"使用环境代理");
+     }
++
++    auto feedback = std::make_unique<views::Label>();
++    feedback->SetMultiLine(true);
++    feedback->SetMaximumWidth(348);
++    feedback->SetHorizontalAlignment(gfx::ALIGN_LEFT);
++    feedback->SetVisible(false);
++    feedback_label_ = AddChildView(std::move(feedback));
+   }
+ 
+  private:
+@@ -331,19 +349,65 @@ class ShadowEdgeNetworkRouteBubble : public views::BubbleDialogDelegateView {
+         base::BindRepeating(&ShadowEdgeNetworkRouteBubble::SetMode,
+                             base::Unretained(this), mode),
+         text);
+-    button->SetEnabled(contents_ &&
+-                       contents_->GetShadowEdgeTabProxyMode() != mode);
++    button->SetEnabled(contents_ && !IsModeSelected(mode));
++    mode_buttons_.push_back({button.get(), mode});
+     parent->AddChildView(std::move(button));
+   }
+ 
++  bool IsModeSelected(std::string_view mode) const {
++    const std::string current_mode =
++        contents_ ? contents_->GetShadowEdgeTabProxyMode() : "auto";
++    return current_mode == mode ||
++           (mode == "auto" &&
++            (current_mode == "auto" || current_mode == "proxy"));
++  }
++
++  void RefreshModeButtons() {
++    for (const auto& entry : mode_buttons_) {
++      entry.button->SetEnabled(contents_ && !mode_update_pending_ &&
++                               !IsModeSelected(entry.mode));
++    }
++  }
++
+   void SetMode(const char* mode) {
+-    if (contents_) {
+-      shadowedge::ApplyNetworkRouteMode(contents_.get(), mode);
++    if (!contents_ || mode_update_pending_) {
++      return;
++    }
++    mode_update_pending_ = true;
++    RefreshModeButtons();
++    if (feedback_label_) {
++      feedback_label_->SetText(u"正在切换当前 Tab 的代理链…");
++      feedback_label_->SetVisible(true);
++    }
++    shadowedge::ApplyNetworkRouteMode(
++        contents_.get(), mode,
++        base::BindOnce(&ShadowEdgeNetworkRouteBubble::OnModeApplied,
++                       weak_factory_.GetWeakPtr()));
++  }
++
++  void OnModeApplied(bool applied) {
++    mode_update_pending_ = false;
++    if (applied) {
++      GetWidget()->Close();
++      return;
++    }
++    RefreshModeButtons();
++    if (feedback_label_) {
++      feedback_label_->SetText(u"切换失败：当前内核或代理链路不支持该模式");
++      feedback_label_->SetVisible(true);
+     }
+-    GetWidget()->Close();
+   }
+ 
++  struct ModeButton {
++    raw_ptr<views::MdTextButton> button;
++    std::string mode;
++  };
++
+   base::WeakPtr<content::WebContents> contents_;
++  raw_ptr<views::Label> feedback_label_ = nullptr;
++  std::vector<ModeButton> mode_buttons_;
++  bool mode_update_pending_ = false;
++  base::WeakPtrFactory<ShadowEdgeNetworkRouteBubble> weak_factory_{this};
+ };
+ 
+ BEGIN_METADATA(ShadowEdgeNetworkRouteBubble)
+diff --git a/content/browser/loader/navigation_url_loader_impl.cc b/content/browser/loader/navigation_url_loader_impl.cc
+index bf2df39f0d..913abc8cf1 100644
+--- a/content/browser/loader/navigation_url_loader_impl.cc
++++ b/content/browser/loader/navigation_url_loader_impl.cc
+@@ -701,13 +701,11 @@ void NavigationURLLoaderImpl::Start() {
+                     web_contents->GetLastCommittedURL());
+       resource_request_->shadowedge_tab_id = tab_id.value();
+       resource_request_->shadowedge_platform_tab = platform_tab;
+-      if (network::ShouldShadowEdgeBypassProxy(
++      resource_request_->load_flags =
++          network::ApplyShadowEdgeTabRoutingToLoadFlags(
++              resource_request_->load_flags,
+               web_contents->GetShadowEdgeTabProxyMode(), platform_tab,
+-              resource_request_->url)) {
+-        resource_request_->load_flags |= net::LOAD_BYPASS_PROXY;
+-      } else {
+-        resource_request_->load_flags &= ~net::LOAD_BYPASS_PROXY;
+-      }
++              resource_request_->url);
+     }
+   }
+ 
+diff --git a/content/browser/service_host/utility_process_host.cc b/content/browser/service_host/utility_process_host.cc
+index 96a51aa3d0..50446ba35f 100644
+--- a/content/browser/service_host/utility_process_host.cc
++++ b/content/browser/service_host/utility_process_host.cc
+@@ -45,6 +45,7 @@
+ #include "media/base/media_switches.h"
+ #include "media/capture/capture_switches.h"
+ #include "media/media_buildflags.h"
++#include "net/base/shadowedge_proxy_chain.h"
+ #include "sandbox/policy/mojom/sandbox.mojom.h"
+ #include "sandbox/policy/sandbox_type.h"
+ #include "sandbox/policy/switches.h"
+@@ -425,6 +426,8 @@ bool UtilityProcessHost::StartProcess() {
+       sandbox::policy::switches::kEnableSandboxLogging,
+ #endif
+       switches::kShadowEdgeNetworkPolicy,
++      net::shadowedge::kPrimaryProxyPortSwitch,
++      net::shadowedge::kBackupProxyPortSwitch,
+       switches::kBackgroundThreadPoolFieldTrial,
+       switches::kEnableExperimentalCookieFeatures,
+       switches::kForceTextDirection,
+diff --git a/content/browser/websockets/websocket_connector_impl.cc b/content/browser/websockets/websocket_connector_impl.cc
+index 4c4477732d..2dde32026e 100644
+--- a/content/browser/websockets/websocket_connector_impl.cc
++++ b/content/browser/websockets/websocket_connector_impl.cc
+@@ -19,6 +19,7 @@
+ #include "content/public/common/content_client.h"
+ #include "content/public/common/content_switches.h"
+ #include "mojo/public/cpp/bindings/message.h"
++#include "net/base/load_flags.h"
+ #include "net/base/network_handle.h"
+ #include "net/http/http_request_headers.h"
+ #include "net/storage_access_api/status.h"
+@@ -146,9 +147,18 @@ void WebSocketConnectorImpl::Connect(
+           web_contents->GetLastCommittedURL());
+     }
+   }
+-  if (network::ShouldShadowEdgeBypassProxy(tab_mode, platform_tab, url)) {
++  const int routing_flags =
++      network::ApplyShadowEdgeTabRoutingToLoadFlags(0, tab_mode, platform_tab,
++                                                    url);
++  if (routing_flags & net::LOAD_BYPASS_PROXY) {
+     options.options |= network::mojom::kURLLoadOptionShadowEdgeBypassProxy;
+   }
++  if (routing_flags & net::LOAD_SHADOWEDGE_PRIMARY_PROXY) {
++    options.options |= network::mojom::kURLLoadOptionShadowEdgePrimaryProxy;
++  }
++  if (routing_flags & net::LOAD_SHADOWEDGE_BACKUP_PROXY) {
++    options.options |= network::mojom::kURLLoadOptionShadowEdgeBackupProxy;
++  }
+ 
+   content::ContentBrowserClient::WebSocketFactory factory = base::BindOnce(
+       ConnectCalledByContentBrowserClient, requested_protocols,
+diff --git a/content/browser/worker_host/worker_script_fetcher.cc b/content/browser/worker_host/worker_script_fetcher.cc
+index 522d8c1abd..6be49a4717 100644
+--- a/content/browser/worker_host/worker_script_fetcher.cc
++++ b/content/browser/worker_host/worker_script_fetcher.cc
+@@ -56,6 +56,7 @@
+ #include "services/network/public/cpp/constants.h"
+ #include "services/network/public/cpp/features.h"
+ #include "services/network/public/cpp/ip_address_space_util.h"
++#include "services/network/public/cpp/shadowedge_network_policy.h"
+ #include "services/network/public/cpp/permissions_policy/permissions_policy.h"
+ #include "services/network/public/cpp/record_ontransfersizeupdate_utils.h"
+ #include "services/network/public/cpp/shared_url_loader_factory.h"
+@@ -514,6 +515,16 @@ void WorkerScriptFetcher::CreateScriptLoader(
+     // safely.
+     factory_params->is_trusted = true;
+ 
++    // Dedicated workers have a unique owning document. Inherit its tab so the
++    // worker's main script cannot use the automatic failover relay while the
++    // owning tab is locked to one chain. Shared workers use their initial
++    // creator only for this one script fetch; later worker requests retain the
++    // existing no-unique-tab routing.
++    auto* top_frame = ancestor_render_frame_host.GetOutermostMainFrame();
++    factory_params->shadowedge_tab_id = top_frame->GetFrameTreeNodeId().value();
++    factory_params->shadowedge_platform_tab =
++        network::IsShadowEdgePlatformUrl(top_frame->GetLastCommittedURL());
++
+     bool bypass_redirect_checks = false;
+     // TODO(crbug.com/40139181): The UKM ID could be computed.
+     constexpr ukm::SourceIdObj source_id = ukm::kInvalidSourceIdObj;
+diff --git a/content/public/browser/web_contents.cc b/content/public/browser/web_contents.cc
+index 8dd8b37e3e..b82aecfa32 100644
+--- a/content/public/browser/web_contents.cc
++++ b/content/public/browser/web_contents.cc
+@@ -31,7 +31,8 @@ std::string WebContents::GetShadowEdgeTabProxyMode() const {
+ }
+ 
+ void WebContents::SetShadowEdgeTabProxyMode(const std::string& mode) {
+-  if (mode != "auto" && mode != "proxy" && mode != "direct") {
++  if (mode != "auto" && mode != "proxy" && mode != "direct" &&
++      mode != "primary" && mode != "backup") {
+     return;
+   }
+   SetUserData(&kShadowEdgeTabProxyModeKey,
+diff --git a/net/BUILD.gn b/net/BUILD.gn
+index ba081007c6..d7bba33b98 100644
+--- a/net/BUILD.gn
++++ b/net/BUILD.gn
+@@ -319,6 +319,7 @@ component("net") {
+     "base/scheme_host_port_matcher_rule.cc",
+     "base/scheme_host_port_matcher_rule.h",
+     "base/session_usage.h",
++    "base/shadowedge_proxy_chain.h",
+     "base/sockaddr_storage.cc",
+     "base/sockaddr_storage.h",
+     "base/switches.h",
+diff --git a/net/base/load_flags_list.h b/net/base/load_flags_list.h
+index c10df92f30..2d02e9b88b 100644
+--- a/net/base/load_flags_list.h
++++ b/net/base/load_flags_list.h
+@@ -123,4 +123,10 @@ LOAD_FLAG(SHOULD_BYPASS_HSTS, 1 << 18)
+ // compromised renderer concern is acceptable.
+ LOAD_FLAG(IS_MAIN_FRAME_ORIGIN_RECENTLY_ACCESSED, 1 << 19)
+ 
++// ShadowEdge: trusted browser-process selection of a locked local chain relay.
++// URLLoader always clears and recomputes these from the tab's native mode so a
++// compromised renderer cannot choose a different upstream chain.
++LOAD_FLAG(SHADOWEDGE_PRIMARY_PROXY, 1 << 20)
++LOAD_FLAG(SHADOWEDGE_BACKUP_PROXY, 1 << 21)
++
+ // See note at top of file about why adding LoadFlags is often a bad idea.
+diff --git a/net/base/shadowedge_proxy_chain.h b/net/base/shadowedge_proxy_chain.h
+new file mode 100644
+index 0000000000..17afa6eef1
+--- /dev/null
++++ b/net/base/shadowedge_proxy_chain.h
+@@ -0,0 +1,57 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef NET_BASE_SHADOWEDGE_PROXY_CHAIN_H_
++#define NET_BASE_SHADOWEDGE_PROXY_CHAIN_H_
++
++#include <optional>
++#include <string>
++#include <string_view>
++
++#include "base/command_line.h"
++#include "base/strings/string_number_conversions.h"
++#include "net/base/proxy_chain.h"
++#include "net/base/proxy_server.h"
++
++namespace net::shadowedge {
++
++inline constexpr char kPrimaryProxyPortSwitch[] =
++    "shadowedge-primary-proxy-port";
++inline constexpr char kBackupProxyPortSwitch[] =
++    "shadowedge-backup-proxy-port";
++
++// The desktop process starts each locked relay on a random loopback port.
++// Reading the port here avoids any renderer-controlled proxy configuration.
++inline std::optional<ProxyChain> ProxyChainForMode(std::string_view mode) {
++  const char* switch_name = nullptr;
++  if (mode == "primary") {
++    switch_name = kPrimaryProxyPortSwitch;
++  } else if (mode == "backup") {
++    switch_name = kBackupProxyPortSwitch;
++  } else {
++    return std::nullopt;
++  }
++
++  const std::string value =
++      base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII(switch_name);
++  int port = 0;
++  if (!base::StringToInt(value, &port) || port <= 0 || port > 65535) {
++    return std::nullopt;
++  }
++
++  ProxyChain chain = ProxyChain::FromSchemeHostAndPort(
++      ProxyServer::SCHEME_HTTP, "127.0.0.1", static_cast<uint16_t>(port));
++  if (!chain.IsValid()) {
++    return std::nullopt;
++  }
++  return chain;
++}
++
++inline bool IsProxyChainConfigured(std::string_view mode) {
++  return ProxyChainForMode(mode).has_value();
++}
++
++}  // namespace net::shadowedge
++
++#endif  // NET_BASE_SHADOWEDGE_PROXY_CHAIN_H_
+diff --git a/net/http/http_stream_factory_job_controller.cc b/net/http/http_stream_factory_job_controller.cc
+index 1cb32e41df..f7e03fcdbd 100644
+--- a/net/http/http_stream_factory_job_controller.cc
++++ b/net/http/http_stream_factory_job_controller.cc
+@@ -5,6 +5,7 @@
+ #include "net/http/http_stream_factory_job_controller.h"
+ 
+ #include <string>
++#include <string_view>
+ #include <utility>
+ 
+ #include "base/functional/bind.h"
+@@ -24,6 +25,7 @@
+ #include "net/base/proxy_delegate.h"
+ #include "net/base/proxy_string_util.h"
+ #include "net/base/session_usage.h"
++#include "net/base/shadowedge_proxy_chain.h"
+ #include "net/base/task/task_runner.h"
+ #include "net/base/url_util.h"
+ #include "net/http/alternate_protocol_usage.h"
+@@ -844,6 +846,25 @@ int HttpStreamFactory::JobController::DoResolveProxy() {
+     return OK;
+   }
+ 
++  const bool primary_locked =
++      request_info_.load_flags & LOAD_SHADOWEDGE_PRIMARY_PROXY;
++  const bool backup_locked =
++      request_info_.load_flags & LOAD_SHADOWEDGE_BACKUP_PROXY;
++  if (primary_locked || backup_locked) {
++    if (primary_locked == backup_locked) {
++      return ERR_PROXY_CONNECTION_FAILED;
++    }
++    const std::string_view mode = primary_locked ? "primary" : "backup";
++    const auto chain = shadowedge::ProxyChainForMode(mode);
++    if (!chain) {
++      // A locked selection must never fall through to PAC, auto failover or
++      // DIRECT when its dedicated relay is unavailable.
++      return ERR_PROXY_CONNECTION_FAILED;
++    }
++    proxy_info_.UseProxyChain(*chain);
++    return OK;
++  }
++
+   CompletionOnceCallback io_callback =
+       base::BindOnce(&JobController::OnIOComplete, base::Unretained(this));
+   return session_->proxy_resolution_service()->ResolveProxy(
+diff --git a/services/network/network_context.cc b/services/network/network_context.cc
+index 4d8b3a72e4..b7a3d83fce 100644
+--- a/services/network/network_context.cc
++++ b/services/network/network_context.cc
+@@ -149,6 +149,7 @@
+ #include "services/network/public/cpp/content_security_policy/content_security_policy.h"
+ #include "services/network/public/cpp/features.h"
+ #include "services/network/public/cpp/network_switches.h"
++#include "services/network/public/cpp/shadowedge_network_policy.h"
+ #include "services/network/public/cpp/parsed_headers.h"
+ #include "services/network/public/cpp/resource_request.h"
+ #include "services/network/public/cpp/simple_host_resolver.h"
+@@ -1148,8 +1149,7 @@ void NetworkContext::SetShadowEdgeTabProxyMode(
+     int32_t tab_id,
+     const std::string& mode,
+     SetShadowEdgeTabProxyModeCallback callback) {
+-  if (tab_id <= 0 ||
+-      (mode != "auto" && mode != "proxy" && mode != "direct")) {
++  if (tab_id <= 0 || !IsValidShadowEdgeTabProxyMode(mode)) {
+     std::move(callback).Run(false);
+     return;
+   }
+diff --git a/services/network/public/cpp/shadowedge_network_policy.cc b/services/network/public/cpp/shadowedge_network_policy.cc
+index 69c6347ed7..1e2f25140b 100644
+--- a/services/network/public/cpp/shadowedge_network_policy.cc
++++ b/services/network/public/cpp/shadowedge_network_policy.cc
+@@ -12,6 +12,7 @@
+ #include "base/strings/string_util.h"
+ #include "base/values.h"
+ #include "net/base/ip_address.h"
++#include "net/base/load_flags.h"
+ #include "net/base/url_util.h"
+ 
+ namespace network {
+@@ -124,10 +125,33 @@ bool ShouldShadowEdgeBypassProxy(std::string_view mode,
+   if (mode == "direct") {
+     return true;
+   }
+-  if (mode == "proxy") {
++  if (mode == "proxy" || mode == "primary" || mode == "backup") {
+     return false;
+   }
+   return !platform_tab && !policy.IsPlatformUrl(url);
+ }
+ 
++bool IsValidShadowEdgeTabProxyMode(std::string_view mode) {
++  return mode == "auto" || mode == "proxy" || mode == "direct" ||
++         mode == "primary" || mode == "backup";
++}
++
++int ApplyShadowEdgeTabRoutingToLoadFlags(int load_flags,
++                                         std::string_view mode,
++                                         bool platform_tab,
++                                         const GURL& url) {
++  constexpr int kChainFlags = net::LOAD_SHADOWEDGE_PRIMARY_PROXY |
++                              net::LOAD_SHADOWEDGE_BACKUP_PROXY;
++  load_flags &= ~(net::LOAD_BYPASS_PROXY | kChainFlags);
++  if (ShouldShadowEdgeBypassProxy(mode, platform_tab, url)) {
++    load_flags |= net::LOAD_BYPASS_PROXY;
++  }
++  if (mode == "primary") {
++    load_flags |= net::LOAD_SHADOWEDGE_PRIMARY_PROXY;
++  } else if (mode == "backup") {
++    load_flags |= net::LOAD_SHADOWEDGE_BACKUP_PROXY;
++  }
++  return load_flags;
++}
++
+ }  // namespace network
+diff --git a/services/network/public/cpp/shadowedge_network_policy.h b/services/network/public/cpp/shadowedge_network_policy.h
+index a0cca9dd40..91d147885d 100644
+--- a/services/network/public/cpp/shadowedge_network_policy.h
++++ b/services/network/public/cpp/shadowedge_network_policy.h
+@@ -47,6 +47,18 @@ bool ShouldShadowEdgeBypassProxy(std::string_view mode,
+                                  bool platform_tab,
+                                  const GURL& url);
+ 
++COMPONENT_EXPORT(NETWORK_CPP_BASE)
++bool IsValidShadowEdgeTabProxyMode(std::string_view mode);
++
++// Recomputes all trusted ShadowEdge routing bits after request configuration
++// and redirects. Renderer-provided bits are cleared before applying the tab
++// policy, so they cannot select a locked chain.
++COMPONENT_EXPORT(NETWORK_CPP_BASE)
++int ApplyShadowEdgeTabRoutingToLoadFlags(int load_flags,
++                                         std::string_view mode,
++                                         bool platform_tab,
++                                         const GURL& url);
++
+ }  // namespace network
+ 
+ #endif  // SERVICES_NETWORK_PUBLIC_CPP_SHADOWEDGE_NETWORK_POLICY_H_
+diff --git a/services/network/public/mojom/url_loader_factory.mojom b/services/network/public/mojom/url_loader_factory.mojom
+index 67a06d5087..e9232d896c 100644
+--- a/services/network/public/mojom/url_loader_factory.mojom
++++ b/services/network/public/mojom/url_loader_factory.mojom
+@@ -67,6 +67,10 @@ const uint32 kURLLoadOptionReadAndDiscardBody = 512;
+ // Other URL requests carry net::LOAD_BYPASS_PROXY directly instead.
+ const uint32 kURLLoadOptionShadowEdgeBypassProxy = 1024;
+ 
++// ShadowEdge: trusted WebSocket selection of a locked local chain relay.
++const uint32 kURLLoadOptionShadowEdgePrimaryProxy = 2048;
++const uint32 kURLLoadOptionShadowEdgeBackupProxy = 4096;
++
+ // URLLoaderFactory is an interface for requesting URLs. It creates URLLoader
+ // instances. One URLLoader instance can load one URL.
+ interface URLLoaderFactory {
+diff --git a/services/network/url_loader.cc b/services/network/url_loader.cc
+index fb91579afa..7ca4e6222f 100644
+--- a/services/network/url_loader.cc
++++ b/services/network/url_loader.cc
+@@ -551,12 +551,11 @@ URLLoader::URLLoader(
+                                        shared_resource_checker);
+   // ConfigureUrlRequest replaces partial load flags. Apply routing afterwards
+   // so CORS preflights and renderer subresources cannot silently lose DIRECT.
+-  const bool bypass_proxy = ShouldShadowEdgeBypassProxy(
++  const int routed_load_flags = ApplyShadowEdgeTabRoutingToLoadFlags(
++      url_request_->load_flags(),
+       context_->GetShadowEdgeTabProxyMode(shadowedge_tab_id_.value_or(0)),
+       shadowedge_platform_tab_, request.url);
+-  url_request_->SetLoadFlags(
+-      bypass_proxy ? url_request_->load_flags() | net::LOAD_BYPASS_PROXY
+-                   : url_request_->load_flags() & ~net::LOAD_BYPASS_PROXY);
++  url_request_->SetLoadFlags(routed_load_flags);
+   if (context.ShouldRequireIsolationInfo()) {
+     DCHECK(!url_request_->isolation_info().IsEmpty());
+   }
+@@ -998,12 +997,10 @@ void URLLoader::OnReceivedRedirect(net::URLRequest* url_request,
+                                     shadowedge_outermost_main_frame_
+                                 ? IsShadowEdgePlatformUrl(redirect_info.new_url)
+                                 : shadowedge_platform_tab_;
+-  const bool bypass_proxy = ShouldShadowEdgeBypassProxy(
++  const int routed_load_flags = ApplyShadowEdgeTabRoutingToLoadFlags(
++      url_request_->load_flags(),
+       context_->GetShadowEdgeTabProxyMode(shadowedge_tab_id_.value_or(0)),
+       platform_tab, redirect_info.new_url);
+-  const int routed_load_flags =
+-      bypass_proxy ? url_request_->load_flags() | net::LOAD_BYPASS_PROXY
+-                   : url_request_->load_flags() & ~net::LOAD_BYPASS_PROXY;
+   url_request_->SetLoadFlags(routed_load_flags);
+ 
+   DCHECK(!deferred_redirect_url_);
+diff --git a/services/network/websocket.cc b/services/network/websocket.cc
+index e9c262983c..b0c71f374c 100644
+--- a/services/network/websocket.cc
++++ b/services/network/websocket.cc
+@@ -204,10 +204,20 @@ void WebSocket::WebSocketEventHandler::OnCreateURLRequest(
+   url_request->SetUserData(WebSocket::kUserDataKey,
+                            std::make_unique<UnownedPointer>(impl_));
+   impl_->net_log_source_id_ = url_request->net_log().source().id;
++  int routing_flags = url_request->load_flags();
++  routing_flags &= ~(net::LOAD_BYPASS_PROXY |
++                     net::LOAD_SHADOWEDGE_PRIMARY_PROXY |
++                     net::LOAD_SHADOWEDGE_BACKUP_PROXY);
+   if (impl_->options_ & mojom::kURLLoadOptionShadowEdgeBypassProxy) {
+-    url_request->SetLoadFlags(url_request->load_flags() |
+-                              net::LOAD_BYPASS_PROXY);
++    routing_flags |= net::LOAD_BYPASS_PROXY;
+   }
++  if (impl_->options_ & mojom::kURLLoadOptionShadowEdgePrimaryProxy) {
++    routing_flags |= net::LOAD_SHADOWEDGE_PRIMARY_PROXY;
++  }
++  if (impl_->options_ & mojom::kURLLoadOptionShadowEdgeBackupProxy) {
++    routing_flags |= net::LOAD_SHADOWEDGE_BACKUP_PROXY;
++  }
++  url_request->SetLoadFlags(routing_flags);
+   if (impl_->throttling_profile_id_) {
+     impl_->frame_interceptor_ = std::make_unique<WebSocketInterceptor>(
+         url_request->net_log().source().id, url_request->url(),
+diff --git a/third_party/blink/public/devtools_protocol/domains/Page.pdl b/third_party/blink/public/devtools_protocol/domains/Page.pdl
+index ab67851143..ddc5086abb 100644
+--- a/third_party/blink/public/devtools_protocol/domains/Page.pdl
++++ b/third_party/blink/public/devtools_protocol/domains/Page.pdl
+@@ -1832,6 +1832,8 @@ domain Page
+         auto
+         proxy
+         direct
++        primary
++        backup
+     returns
+       string mode
+       integer tabId

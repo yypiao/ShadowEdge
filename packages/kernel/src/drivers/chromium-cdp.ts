@@ -8,7 +8,7 @@ import {
   PatchrightDriver,
   readBrowserProcessId,
 } from './patchright.js';
-import type { KernelDriver, KernelLaunchSpec, NativeProxyRouteDisplay, RunningInstance } from '../driver.js';
+import type { KernelDriver, KernelLaunchSpec, NativeProxyRouteDisplay, ResolvedProxy, RunningInstance } from '../driver.js';
 import { createKernelLaunchAuthorization, KERNEL_LAUNCH_KEK_ENV } from '../launch-token.js';
 import { applyMacDockProfileAppearance } from '../mac-dock-tile.js';
 
@@ -97,6 +97,20 @@ export function nativeTabRoutingError(error: unknown): ShadowEdgeError {
       'E_KERNEL_CAPABILITY_UNSUPPORTED',
       '当前内核不支持逐 Tab 网络路由；请升级自研内核，原全环境代理策略保持不变',
       { cause: error },
+    );
+  }
+  if (/invalid mode/i.test(message)) {
+    return new ShadowEdgeError(
+      'E_KERNEL_CAPABILITY_UNSUPPORTED',
+      '当前内核不支持所选的 Tab 主备链路模式；请升级自研内核后重试',
+      { cause: error },
+    );
+  }
+  if (/selected proxy chain is unavailable/i.test(message)) {
+    return new ShadowEdgeError(
+      'E_KERNEL_NETWORK_ROUTING_FAILED',
+      '所选主备代理链尚未就绪；未切换到另一链路或本地网络',
+      { cause: error, retryable: false },
     );
   }
   return new ShadowEdgeError(
@@ -256,6 +270,30 @@ export function replaceWindowNameWithProxyLabel(args: readonly string[], profile
   return filtered;
 }
 
+function localRelayPort(server: string): number {
+  let url: URL;
+  try {
+    url = new URL(server);
+  } catch {
+    throw new ShadowEdgeError('E_INTERNAL', '本机代理中继地址无效');
+  }
+  const port = Number(url.port || '80');
+  if (url.protocol !== 'http:' || url.hostname !== '127.0.0.1' || !port
+      || url.username || url.password || url.pathname !== '/' || url.search || url.hash) {
+    throw new ShadowEdgeError('E_INTERNAL', '本机代理中继必须是无认证、无路径的回环 HTTP 地址');
+  }
+  return port;
+}
+
+/** 端口由内核网络层读取；缺失或被篡改时锁定链路会失败闭合，而不是回落自动/直连。 */
+export function proxyChainLaunchArgs(chainServers?: ResolvedProxy['chainServers']): string[] {
+  if (!chainServers) return [];
+  return [
+    `--shadowedge-primary-proxy-port=${localRelayPort(chainServers.primary)}`,
+    `--shadowedge-backup-proxy-port=${localRelayPort(chainServers.backup)}`,
+  ];
+}
+
 /**
  * 自研 Chromium 内核驱动（T13）。
  * 复用 Patchright 的启动参数/上下文组装（同一套画像来源），差异只在：
@@ -301,6 +339,7 @@ export class ChromiumCdpDriver implements KernelDriver {
         ignoreDefaultArgs: [...ignoredDefaultArgs, '--disable-infobars'],
         args: [
           ...launchArgs,
+          ...proxyChainLaunchArgs(spec.proxy?.chainServers),
           `--shadowedge-fingerprint=${encodeFingerprintPortrait(spec)}`,
           `--shadowedge-network-policy=${encodeShadowEdgeNetworkPolicy(
             networkPolicyForProxyRequired(proxyRequired),
@@ -327,13 +366,16 @@ export class ChromiumCdpDriver implements KernelDriver {
     await applyMacDockProfileAppearance(context, spec.profile);
     const nativeProxyStatus = await createNativeProxyStatusUpdater(context, authorization.token, spec.routeDisplay)
       .catch(() => undefined);
-    const routers = new Map<Page, NativeTabNetworkRouter>();
-    const routerFor = async (page: Page): Promise<NativeTabNetworkRouter> => {
+    const routers = new Map<Page, Promise<NativeTabNetworkRouter>>();
+    const routerFor = (page: Page): Promise<NativeTabNetworkRouter> => {
       const existing = routers.get(page);
       if (existing) return existing;
-      const router = await createNativeTabNetworkRouter(page, authorization.token);
-      routers.set(page, router);
-      return router;
+      const pending = createNativeTabNetworkRouter(page, authorization.token);
+      routers.set(page, pending);
+      void pending.catch(() => {
+        if (routers.get(page) === pending) routers.delete(page);
+      });
+      return pending;
     };
     const showNativeRouting = async (page: Page): Promise<void> => {
       await (await routerFor(page)).inspect();
@@ -376,7 +418,10 @@ export class ChromiumCdpDriver implements KernelDriver {
       },
       close: async () => {
         context.off('page', onPage);
-        await Promise.all([...routers.values()].map((router) => router.close()));
+        await Promise.all([...routers.values()].map(async (pending) => {
+          const router = await pending.catch(() => undefined);
+          await router?.close();
+        }));
         await nativeProxyStatus?.close();
         await context.close().catch(() => undefined);
       },

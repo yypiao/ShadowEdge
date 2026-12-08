@@ -98,6 +98,64 @@ describe('BrowserKernel 生命周期', () => {
     await kernel.close(profile.id);
   });
 
+  it.each([true, false])(
+    '主备链路均解析时提供独立锁定中继（自动切换：%s）',
+    async (failoverEnabled) => {
+      let captured: Parameters<KernelDriver['launch']>[0] | undefined;
+      const state = makeDriver(`locked-relays-${failoverEnabled}`);
+      const kernel = new BrowserKernel({
+        drivers: [{
+          name: 'capture-locked-relays',
+          launch: async (spec) => {
+            captured = spec;
+            return state.driver.launch(spec);
+          },
+        }],
+        resolveProxy: async (_profileId, proxyId) => ({
+          protocol: 'http',
+          host: '127.0.0.1',
+          port: proxyId === 'primary' ? 8001 : 8002,
+        }),
+      });
+      const profile = {
+        ...makeProfile(`locked-relays-${failoverEnabled}`),
+        proxyId: 'primary',
+        backupProxyId: 'backup',
+        proxyFailover: { enabled: failoverEnabled },
+      };
+      await kernel.launch(profile, { profileId: profile.id });
+      const chain = captured?.proxy?.chainServers;
+      expect(chain).toBeDefined();
+      const primary = new URL(chain!.primary);
+      const backup = new URL(chain!.backup);
+      expect(primary.hostname).toBe('127.0.0.1');
+      expect(backup.hostname).toBe('127.0.0.1');
+      expect(Number(primary.port)).toBeGreaterThan(0);
+      expect(Number(backup.port)).toBeGreaterThan(0);
+      expect(primary.port).not.toBe(backup.port);
+      await kernel.close(profile.id);
+    },
+  );
+
+  it('只有主代理时不显示主备锁定入口', async () => {
+    let captured: Parameters<KernelDriver['launch']>[0] | undefined;
+    const state = makeDriver('no-backup-lock');
+    const kernel = new BrowserKernel({
+      drivers: [{
+        name: 'capture-no-backup-lock',
+        launch: async (spec) => {
+          captured = spec;
+          return state.driver.launch(spec);
+        },
+      }],
+      resolveProxy: async () => ({ protocol: 'http', host: '127.0.0.1', port: 1 }),
+    });
+    const profile = { ...makeProfile('no-backup-lock'), proxyId: 'primary' };
+    await kernel.launch(profile, { profileId: profile.id });
+    expect(captured?.proxy?.chainServers).toBeUndefined();
+    await kernel.close(profile.id);
+  });
+
   it('内置本地备用由独立解析器提供，不查询代理凭据仓储', async () => {
     const driver = makeDriver('local-backup').driver;
     const credentialLookups: string[] = [];

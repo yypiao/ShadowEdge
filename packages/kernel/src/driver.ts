@@ -7,6 +7,11 @@ export interface ResolvedProxy {
   server: string;
   username?: string;
   password?: string;
+  /** 手动锁定链路的独立本机入口；仅在主备均可用时提供。 */
+  chainServers?: {
+    primary: string;
+    backup: string;
+  };
 }
 
 /** 已解析的真实代理（handlers 层从加密仓储取出后注入，内核不接触密文存储）。 */

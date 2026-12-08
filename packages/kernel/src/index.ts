@@ -43,6 +43,7 @@ export {
   encodeFingerprintPortrait,
   replaceWindowNameWithProxyLabel,
   createNativeTabNetworkRouter,
+  proxyChainLaunchArgs,
   resolveKernelExecutable,
 } from './drivers/chromium-cdp.js';
 export type { ChromiumCdpDriverOptions } from './drivers/chromium-cdp.js';
@@ -115,16 +116,18 @@ export class BrowserKernel {
     // T8：Chromium 不支持 SOCKS5 认证与代理链，真实代理一律由本机中继承接，
     // Chromium 只看见 127.0.0.1 上的无认证 HTTP 代理。
     let relay: RelayHandle | undefined;
+    const lockedChainRelays: RelayHandle[] = [];
     let updateProxyStatus: ((status: ProfileProxyStatus) => Promise<void>) | undefined;
     let proxyStatusQueue = Promise.resolve();
     let closeNetworkFailover: (() => Promise<void>) | undefined;
     let failoverRelay: FailoverRelayHandle | undefined;
     let proxy: ResolvedProxy | undefined;
     const primaryProxyId = profile.proxyId;
-    const backupEnabled = Boolean(profile.backupProxyId && profile.proxyFailover?.enabled !== false);
+    const backupConfigured = Boolean(profile.backupProxyId);
+    const backupEnabled = backupConfigured && profile.proxyFailover?.enabled !== false;
     const routeDisplay: NativeProxyRouteDisplay = {
       // 直连主线路 + 备用也需要本地中继，浏览器才能在连接失败后切换到备用。
-      hasProxy: Boolean(primaryProxyId || backupEnabled),
+      hasProxy: Boolean(primaryProxyId || backupConfigured),
       primaryExitIp: options.primaryExitIp,
     };
     let relayClosed = false;
@@ -143,6 +146,9 @@ export class BrowserKernel {
       let firstError: unknown;
       if (relay) {
         try { await relay.close(); } catch (error) { firstError = error; }
+      }
+      for (const lockedRelay of lockedChainRelays) {
+        try { await lockedRelay.close(); } catch (error) { firstError ??= error; }
       }
       for (const release of releases.reverse()) {
         try { await release(); } catch (error) { firstError ??= error; }
@@ -177,7 +183,7 @@ export class BrowserKernel {
       });
     };
     try {
-      if (primaryProxyId || backupEnabled) {
+      if (primaryProxyId || backupConfigured) {
         let relayProxy: RelayProxy | undefined;
         const primaryUpstreamIds = getProfileUpstreamIds(profile);
         const backupUpstreamIds = getBackupUpstreamIds(profile);
@@ -203,7 +209,7 @@ export class BrowserKernel {
         } else {
           routeDisplay.primaryLabel = '宿主机直连';
         }
-        const backup = backupEnabled && profile.backupProxyId
+        const backup = backupConfigured && profile.backupProxyId
           ? profile.backupProxyId === LOCAL_BACKUP_PROXY_ID
             ? await (async (): Promise<ResolvedUpstreamProxy> => {
               const local = this.resolveLocalBackup();
@@ -222,9 +228,14 @@ export class BrowserKernel {
             })()
             : await resolveUpstream(profile.backupProxyId, backupUpstreamIds)
           : undefined;
-        if (backupEnabled && !backup) {
+        if (backupConfigured && !backup) {
           throw new ShadowEdgeError('E_PROXY_NOT_FOUND', '备用代理无法解析，已阻止直连启动');
         }
+        let backupRoute: {
+          proxy: RelayProxy;
+          upstreams?: ResolvedUpstreamProxy['upstreams'];
+          fallbackUpstream?: ResolvedUpstreamProxy['fallbackUpstream'];
+        } | undefined;
         if (backup && profile.backupProxyId) {
           routeDisplay.backupLabel = profile.backupProxyId === LOCAL_BACKUP_PROXY_ID
             ? '本地代理'
@@ -234,17 +245,20 @@ export class BrowserKernel {
             upstream: legacyBackupHop, upstreams, fallbackUpstream: backupFallbackUpstream,
             release: _backupRelease, label: _backupLabel, ...backupProxy
           } = backup;
+          backupRoute = {
+            proxy: backupProxy,
+            upstreams: upstreams ?? (legacyBackupHop ? [legacyBackupHop] : undefined),
+            fallbackUpstream: backupFallbackUpstream,
+          };
+        }
+        if (backupEnabled && backupRoute && profile.backupProxyId) {
           failoverRelay = await startFailoverRelay(relayProxy, {
             profileId: profile.id,
             primaryProxyId,
             backupProxyId: profile.backupProxyId,
             upstreams: firstHops,
             fallbackUpstream,
-            backup: {
-              proxy: backupProxy,
-              upstreams: upstreams ?? (legacyBackupHop ? [legacyBackupHop] : undefined),
-              fallbackUpstream: backupFallbackUpstream,
-            },
+            backup: backupRoute,
             enabled: profile.proxyFailover?.enabled ?? true,
             resourceRoutes: this.resolveProxyResourceRoutes?.(profile.id) ?? [],
             // 只有具备完整链路实时检查时才允许把多主机失败合并为全局备用。
@@ -268,6 +282,26 @@ export class BrowserKernel {
           relay = await startRelay(relayProxy, { upstreams: firstHops, fallbackUpstream });
         }
         if (relay) proxy = { server: relay.server };
+
+        // 锁定入口不参与自动熔断/恢复；链路失败直接报错，不能换路或回退直连。
+        if (relayProxy && backupRoute && proxy) {
+          const primaryLocked = await startRelay(relayProxy, {
+            upstreams: firstHops,
+            fallbackUpstream,
+            timeoutMs: 10000,
+          });
+          lockedChainRelays.push(primaryLocked);
+          const backupLocked = await startRelay(backupRoute.proxy, {
+            upstreams: backupRoute.upstreams,
+            fallbackUpstream: backupRoute.fallbackUpstream,
+            timeoutMs: 10000,
+          });
+          lockedChainRelays.push(backupLocked);
+          proxy.chainServers = {
+            primary: primaryLocked.server,
+            backup: backupLocked.server,
+          };
+        }
       }
 
       // 在首个页面请求前验证内置安全目标，避免每次启动都让真实上传先失败一次。
@@ -301,6 +335,18 @@ export class BrowserKernel {
             context(),
             (target, generation) => failoverRelay?.reportPrimaryStreamFailure(target, generation),
             () => failoverRelay?.getDecisionGeneration() ?? 0,
+            async (page) => {
+              const inspect = instance.inspectTabNetworkRouting;
+              if (!inspect) return true;
+              try {
+                const routing = await inspect(page);
+                return routing.mode !== 'primary' && routing.mode !== 'backup';
+              } catch (error) {
+                // 旧内核没有查询接口时保留原有自动故障切换；查询失败时不猜测锁定状态。
+                return error instanceof ShadowEdgeError
+                  && error.code === 'E_KERNEL_CAPABILITY_UNSUPPORTED';
+              }
+            },
           );
         }
         let nativeStatusAvailable = Boolean(instance.updateNativeProxyStatus);

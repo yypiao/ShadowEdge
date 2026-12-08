@@ -42,6 +42,8 @@
 | 0016 | 0016-compact-network-route-status.patch | 路由状态迁移到右上角紧凑按钮；点击展示实际主备线路、代理地址和出口 IP；清除旧 InfoBar | 定向原生编译、主备出口单元回归、真实 Chromium 控件与路由冒烟 |
 | 0017 | 0017-enforce-proxy-required.patch | 策略 v2 的 `proxyRequired` 在 NetworkService、CDP 与原生控件三层生效；代理环境拒绝/隐藏公网本地直连，无效策略失败闭合到代理；新窗口名开关让旧内核隐藏 direct 控件且新内核保留环境名 | 补丁正向/反向应用检查；Core 与 Kernel 策略单测；新内核真实 Electron 验收通过（普通站、重定向、iframe、WebSocket、Worker，CDP/原生菜单拒绝 direct；百度“妙手”搜索无渲染崩溃） |
 
+| 0018 | 0018-tab-proxy-chain-selection.patch | 在 0011/0012/0017 的 Tab 路由上增加“自动 / 锁定主链 / 锁定备链”；主备独立回环中继与受信 load flags，NetworkService 按 Tab 选链，链路缺失或双标记时失败闭合，不回落自动链或 DIRECT；Dedicated Worker 继承最外层 Tab；原生气泡三档、当前项禁用、切换中与失败回滚；锁定 Tab 不参与全局故障切换统计和自动重开导航。Shared/Service Worker 没有唯一 Tab，仍按原自动/域名规则处理 | `pnpm typecheck` 通过；608 passed / 85 skipped；新内核逐 Tab 主备 smoke 与既有 5 项路由回归通过；真实 Electron 双 Tab 出口、三档点击、Tab 间状态独立、刷新后实际请求与关键截图验收通过 |
+
 **0005 关键教训**：加噪必须放在带 `ExceptionState` 的 IDL 入口重载，而非无异常版——
 内部 C++ 路径（如 OfflineAudioContext 渲染结果拷贝）走无异常版，若在空 buffer 上
 提前加噪，真实渲染数据 memcpy 时会连噪声一起覆盖，且一次性标记已被消耗。
