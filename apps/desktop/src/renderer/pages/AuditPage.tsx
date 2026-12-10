@@ -40,6 +40,7 @@ const ACTION_LABELS: Record<string, string> = {
   'profileState:upload': '上传云端登录态',
   'profileState:restoreCloud': '恢复云端登录态',
   'profile:switch-site': '切换平台站点',
+  'fingerprint:rotate': '随机更换指纹',
   'profile:restorePrimaryProxy': '切回主代理',
   'profile:upsertProxyResourceRoute': '保存固定资源路由',
   'profile:learnProxyResourceRoute': '自动学习固定资源路由',

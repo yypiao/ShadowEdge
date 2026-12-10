@@ -30,7 +30,7 @@ export function useDialogFocus<T extends HTMLElement>(
       ? document.activeElement
       : null;
     const dialog = dialogRef.current;
-    const initialTarget = dialog?.querySelector<HTMLElement>('[data-dialog-initial-focus]')
+    const initialTarget = dialog?.querySelector<HTMLElement>('[data-dialog-initial-focus], [autofocus]')
       ?? dialog?.querySelector<HTMLElement>(FOCUSABLE_SELECTOR);
     initialTarget?.focus();
 

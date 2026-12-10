@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { join, resolve, sep } from 'node:path';
 import type {
@@ -1693,6 +1693,43 @@ export function createHandlers(deps: HandlerDeps): Handlers {
       }),
 
     'fingerprint:audit': async (id) => auditFingerprint(requireProfile(id).fingerprint),
+    'fingerprint:rotate': async (profileId) => {
+      const profile = requireProfile(profileId);
+      if (kernel.isActive(profileId) || profile.status === 'launching') {
+        throw new ShadowEdgeError('E_PROFILE_BUSY', '请先停止环境，再更换指纹；新画像下次启动生效');
+      }
+      const environmentOverrides: Partial<FingerprintProfile> = {
+        timezone: profile.fingerprint.timezone,
+        languages: profile.fingerprint.languages,
+        ...(profile.fingerprint.geolocation
+          ? { geolocation: profile.fingerprint.geolocation }
+          : {}),
+      };
+      const fingerprint = generateFingerprint({
+        seed: randomBytes(32).toString('hex'),
+        platform: profile.fingerprint.platform,
+        catalogVersion: profile.fingerprint.catalogVersion,
+        overrides: environmentOverrides,
+      });
+      const audit = auditFingerprint(fingerprint);
+      if (!audit.consistent) {
+        throw new ShadowEdgeError(
+          'E_FINGERPRINT_INCONSISTENT',
+          `新指纹未通过一致性检查：${audit.issues.join('；')}`,
+          { details: { issues: audit.issues } },
+        );
+      }
+      const updated: BrowserProfile = {
+        ...profile,
+        fingerprint,
+        updatedAt: new Date().toISOString(),
+      };
+      deps.profileRepo.save(updated);
+      deps.audit.record('fingerprint:rotate', 'profile', profileId, {
+        catalogVersion: fingerprint.catalogVersion,
+      });
+      return updated;
+    },
     'fingerprint:resolveProxyOverrides': async ({ proxyId, proxyUpstreamIds, proxyUpstreamId }) => {
       const upstreamIds = selectedUpstreamIds({ proxyUpstreamIds, proxyUpstreamId });
       const health = await getProxyHealth(proxyId, true, upstreamIds);

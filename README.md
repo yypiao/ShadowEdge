@@ -1,12 +1,12 @@
-# ShadowEdge
+# JueJie
 
-反检测指纹浏览器与跨境电商多账号运营平台。对标紫鸟浏览器（ZiNiao），在内核级隔离、指纹一致性、团队协作与自动化能力上做超越。
+JueJie 是反检测指纹浏览器与跨境电商多账号运营平台。对标紫鸟浏览器（ZiNiao），在内核级隔离、指纹一致性、团队协作与自动化能力上做超越。
 
 ## 为什么做
 
 紫鸟的核心价值是「一台电脑管理数百个店铺账号且不被平台关联封号」。它的短板集中在：
 
-| 维度       | 紫鸟现状                                    | ShadowEdge 目标                                             |
+| 维度       | 紫鸟现状                                    | JueJie 目标                                                 |
 | ---------- | ------------------------------------------- | ----------------------------------------------------------- |
 | 指纹方案   | JS 层 hook 为主，部分维度可被 CDP 探针识破  | Chromium C++ 层补丁，`navigator.webdriver` 等痕迹从源码消除 |
 | 指纹一致性 | UA / Client Hints / 时区 / 语言偶有互相矛盾 | 单一 seed 确定性生成 + 启动前一致性审计闸门                 |
@@ -173,13 +173,13 @@ Apple Silicon Mac 如需使用定制内核但不想重新编译 Chromium，可�
 
 > **不要把 `--use-mock-keychain` 当成无用的测试参数删除，也不要在未做兼容迁移时切换 Chromium 的 OSCrypt 密钥后端。**
 
-ShadowEdge 的 Chromium 业务启动当前经由 Patchright / ChromiumCdp，`patchright-core` 的默认启动参数包含 `--use-mock-keychain`。这与紫鸟的处理方式一致：绕过 macOS Keychain 对 “Chromium Safe Storage” 的访问授权，避免内核更新或 ad-hoc 重签名后反复要求输入登录密码。手工直接启动 Chromium 做 CDP / 内核冒烟时也必须显式带上该参数，否则仍可能弹窗；`scripts/verify-kernel.sh` 已补上。升级或替换 Patchright 后必须复核这一默认行为；如果默认参数不再包含它，应在 `packages/kernel/src/drivers/patchright.ts` 的 `buildLaunchConfig()` 中显式补齐并添加测试。
+JueJie 的 Chromium 业务启动当前经由 Patchright / ChromiumCdp，`patchright-core` 的默认启动参数包含 `--use-mock-keychain`。这与紫鸟的处理方式一致：绕过 macOS Keychain 对 “Chromium Safe Storage” 的访问授权，避免内核更新或 ad-hoc 重签名后反复要求输入登录密码。手工直接启动 Chromium 做 CDP / 内核冒烟时也必须显式带上该参数，否则仍可能弹窗；`scripts/verify-kernel.sh` 已补上。升级或替换 Patchright 后必须复核这一默认行为；如果默认参数不再包含它，应在 `packages/kernel/src/drivers/patchright.ts` 的 `buildLaunchConfig()` 中显式补齐并添加测试。
 
 同一个 `user-data-dir` 中的 Chromium Cookies、Login Data 与 OSCrypt 密钥后端绑定。在 mock keychain 和系统 Keychain 之间切换、修改 Safe Storage 的服务名或账号名、删除相关密钥，都可能导致已有的 `v10` 加密数据无法解密，进而使店铺环境掉登录。不要为了消除弹窗删除 “Chromium Safe Storage” 钥匙串项；先检查对应 Chromium 进程是否漏传了 `--use-mock-keychain`。
 
-安全边界：mock keychain 使用公开的固定密码，作用是避免系统 Keychain 授权打扰，**不等于强离线加密**，也不能替代 `@shadowedge/crypto`。ShadowEdge 自己保存的代理密码、账号凭据等仍必须按 `AGENTS.md` 做信封加密和日志脱敏。若未来改为由 ShadowEdge 本地 KEK 派生每机随机的 OSCrypt 密钥，必须先设计存量 Cookies / Login Data 的兼容与迁移方案，并通过真实环境升级验证，不能直接切换。
+安全边界：mock keychain 使用公开的固定密码，作用是避免系统 Keychain 授权打扰，**不等于强离线加密**，也不能替代 `@shadowedge/crypto`。JueJie 自己保存的代理密码、账号凭据等仍必须按 `AGENTS.md` 做信封加密和日志脱敏。若未来改为由 JueJie 本地 KEK 派生每机随机的 OSCrypt 密钥，必须先设计存量 Cookies / Login Data 的兼容与迁移方案，并通过真实环境升级验证，不能直接切换。
 
-## 手动重启 Electron 客户端
+## 手动重启 JueJie 客户端
 
 根目录的 `./start.sh` 默认调用 `./restart.sh`：先构建当前代码，再关闭当前工作区旧的 Electron 及其管理的 Chromium，最后后台启动桌面客户端。它只启动客户端，不会自动打开某个环境；在环境列表中点击“启动”即可。
 
@@ -204,7 +204,7 @@ ShadowEdge 的 Chromium 业务启动当前经由 Patchright / ChromiumCdp，`pat
 
 ## 合规声明
 
-ShadowEdge 面向合法的多账号运营场景（跨境电商店铺矩阵、广告投放、QA 测试、隐私保护）。禁止用于欺诈、绕过法律限制或侵害第三方权益的行为。
+JueJie 面向合法的多账号运营场景（跨境电商店铺矩阵、广告投放、QA 测试、隐私保护）。禁止用于欺诈、绕过法律限制或侵害第三方权益的行为。
 
 ## 一键构建并打开最新浏览器
 

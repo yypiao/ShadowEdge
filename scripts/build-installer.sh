@@ -28,10 +28,10 @@ if ! command -v node >/dev/null 2>&1; then
 fi
 
 VERSION="$(node -p "require('./apps/desktop/package.json').version")"
-DMG_PATH="$ROOT_DIR/apps/desktop/release/JUNJIE-$VERSION-macOS-arm64.dmg"
+DMG_PATH="$ROOT_DIR/apps/desktop/release/JueJie-$VERSION-macOS-arm64.dmg"
 
 printf '\n========================================\n'
-printf ' 钧界 JUNJIE macOS 安装包构建\n'
+printf ' 钧界 JueJie macOS 安装包构建\n'
 printf ' 版本：%s\n' "$VERSION"
 printf ' 架构：arm64\n'
 printf '========================================\n\n'

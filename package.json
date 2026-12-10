@@ -2,7 +2,7 @@
   "name": "shadowedge",
   "version": "0.1.0",
   "private": true,
-  "description": "ShadowEdge — 反检测指纹浏览器与跨境电商多账号运营平台",
+  "description": "JueJie — 反检测指纹浏览器与跨境电商多账号运营平台",
   "packageManager": "pnpm@11.19.0",
   "engines": {
     "node": ">=22"

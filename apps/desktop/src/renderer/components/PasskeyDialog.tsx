@@ -78,11 +78,11 @@ export function PasskeyDialog({ account, profileName, running, onClose }: Props)
           <button type="button" className="icon-button" aria-label="关闭 Passkey 管理" onClick={close}>×</button>
         </div>
 
-          <div className="passkey-security-note"><Icon name="shield" size={17} /><div><strong>私钥只保存在本机加密存储中</strong><span>不会以明文进入网页、账号列表或日志。这里只管理 ShadowEdge 中的副本，不会替你修改网站设置。</span></div></div>
+          <div className="passkey-security-note"><Icon name="shield" size={17} /><div><strong>私钥只保存在本机加密存储中</strong><span>不会以明文进入网页、账号列表或日志。这里只管理 JueJie 中的副本，不会替你修改网站设置。</span></div></div>
 
         <div className="passkey-create-panel">
           <div className="passkey-step"><span>1</span><div><strong>在所属环境打开 {account.origin}</strong><small>进入网站的账号安全或登录设置页面。</small></div></div>
-          <div className="passkey-step"><span>2</span><div><strong>开始创建后，切到浏览器完成网站操作</strong><small>点击网站自己的“创建 Passkey／通行密钥”，ShadowEdge 会捕获并加密保存。</small></div></div>
+          <div className="passkey-step"><span>2</span><div><strong>开始创建后，切到浏览器完成网站操作</strong><small>点击网站自己的“创建 Passkey／通行密钥”，JueJie 会捕获并加密保存。</small></div></div>
           {waiting ? (
             <div className="passkey-waiting" role="status"><span className="passkey-pulse" /><div><strong>验证器已就绪，等待网站创建</strong><small>现在请切换到浏览器窗口操作。最多等待 5 分钟。</small></div><button type="button" className="button small" onClick={() => void cancel()}>取消等待</button></div>
           ) : (

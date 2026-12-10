@@ -196,6 +196,42 @@ describe('环境分组、编辑与删除', () => {
     expect(cleared.fingerprint.timezone).toBe('Europe/Berlin');
   });
 
+  it('通过专用白名单能力随机更换核心指纹，同时保留地理纠偏', async () => {
+    const profile = await handlers['profile:create']({
+      name: 'rotate-fingerprint', fingerprintSeed: 'rotate-fingerprint-before',
+    });
+    const located = await handlers['profile:update']({
+      id: profile.id,
+      patch: {
+        fingerprintOverrides: {
+          timezone: 'Europe/Berlin',
+          languages: ['de-DE', 'de'],
+          geolocation: { latitude: 52.52, longitude: 13.405, accuracy: 50 },
+        },
+      },
+    });
+
+    const rotated = await handlers['fingerprint:rotate'](profile.id);
+
+    expect(rotated.id).toBe(profile.id);
+    expect(rotated.fingerprint.seed).not.toBe(located.fingerprint.seed);
+    expect(rotated.fingerprint.catalogVersion).toBe(located.fingerprint.catalogVersion);
+    expect(rotated.fingerprint.platform).toBe(located.fingerprint.platform);
+    expect(rotated.fingerprint.timezone).toBe('Europe/Berlin');
+    expect(rotated.fingerprint.languages).toEqual(['de-DE', 'de']);
+    expect(rotated.fingerprint.geolocation).toEqual({ latitude: 52.52, longitude: 13.405, accuracy: 50 });
+    expect(rotated.storage).toEqual(profile.storage);
+    expect(rotated.updatedAt >= profile.updatedAt).toBe(true);
+    expect(await handlers['fingerprint:audit'](profile.id)).toEqual({ consistent: true, issues: [] });
+
+    const auditEvents = await handlers['audit:list']({ targetType: 'profile', targetId: profile.id });
+    expect(auditEvents).toEqual(expect.arrayContaining([
+      expect.objectContaining({ action: 'fingerprint:rotate' }),
+    ]));
+    expect(JSON.stringify(auditEvents)).not.toContain(located.fingerprint.seed);
+    expect(JSON.stringify(auditEvents)).not.toContain(rotated.fingerprint.seed);
+  });
+
   it('星标状态可跨列表与仓储重载保留，且不改变手动显示顺序', async () => {
     const first = await handlers['profile:create']({ name: 'favorite-first' });
     const second = await handlers['profile:create']({ name: 'favorite-second' });

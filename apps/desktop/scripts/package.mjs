@@ -57,10 +57,10 @@ if (process.platform === 'darwin') {
   const app = resolve(executable, '../../..');
   const bundledApp = join(resources, 'Chromium.app');
   cpSync(app, bundledApp, { recursive: true, verbatimSymlinks: true });
-  // 可执行文件和内部目录名保持不变，避免影响 CDP 启动；系统展示名称和图标切换为钧界。
+  // 可执行文件和内部目录名保持不变，避免影响 CDP 启动；系统展示名称和图标切换为 JueJie。
   const info = join(bundledApp, 'Contents', 'Info.plist');
   for (const key of ['CFBundleDisplayName', 'CFBundleName']) {
-    const result = spawnSync('plutil', ['-replace', key, '-string', '钧界', info], { stdio: 'inherit' });
+    const result = spawnSync('plutil', ['-replace', key, '-string', 'JueJie', info], { stdio: 'inherit' });
     if (result.error) throw result.error;
     if (result.status !== 0) throw new Error(`写入浏览器 ${key} 失败`);
   }
@@ -73,7 +73,7 @@ if (process.platform === 'darwin') {
     if (!existsSync(strings)) continue;
     const localized = readFileSync(strings, 'utf8')
       .replaceAll('The Chromium Authors', '__CHROMIUM_AUTHORS__')
-      .replaceAll('Chromium', '钧界')
+      .replaceAll('Chromium', 'JueJie')
       .replaceAll('__CHROMIUM_AUTHORS__', 'The Chromium Authors');
     writeFileSync(strings, localized, 'utf8');
   }
@@ -92,9 +92,9 @@ const installer = `#!/bin/bash
 set -Eeuo pipefail
 
 SOURCE_DIR="$(cd "$(dirname "\${BASH_SOURCE[0]}")" && pwd)"
-SOURCE_APP="$SOURCE_DIR/JUNJIE.app"
+SOURCE_APP="$SOURCE_DIR/JueJie.app"
 INSTALL_ROOT="\${SHADOWEDGE_INSTALL_ROOT:-/Applications}"
-TARGET_APP="$INSTALL_ROOT/JUNJIE.app"
+TARGET_APP="$INSTALL_ROOT/JueJie.app"
 
 trap 'printf "\n❌ 安装失败。请保留此窗口并把错误信息发给管理员。\n" >&2; read -r -p "按回车关闭…" || true' ERR
 
@@ -103,26 +103,26 @@ if [[ "$(uname -s)" != "Darwin" || "$(uname -m)" != "arm64" ]]; then
   exit 1
 fi
 if [[ ! -d "$SOURCE_APP" ]]; then
-  printf '❌ 未找到 JUNJIE.app，请从原始 DMG 运行此安装程序。\n' >&2
+  printf '❌ 未找到 JueJie.app，请从原始 DMG 运行此安装程序。\n' >&2
   exit 1
 fi
-if pgrep -x JUNJIE >/dev/null 2>&1 && [[ "$INSTALL_ROOT" == "/Applications" ]]; then
-  printf '正在退出旧版钧界…\n'
-  osascript -e 'tell application "JUNJIE" to quit' || true
+if pgrep -x JueJie >/dev/null 2>&1 && [[ "$INSTALL_ROOT" == "/Applications" ]]; then
+  printf '正在退出旧版 JueJie…\n'
+  osascript -e 'tell application "JueJie" to quit' || true
   for _ in {1..30}; do
-    pgrep -x JUNJIE >/dev/null 2>&1 || break
+    pgrep -x JueJie >/dev/null 2>&1 || break
     sleep 1
   done
 fi
-if pgrep -x JUNJIE >/dev/null 2>&1 && [[ "$INSTALL_ROOT" == "/Applications" ]]; then
-  printf '❌ 请先完全退出钧界，再重新运行安装程序。\n' >&2
+if pgrep -x JueJie >/dev/null 2>&1 && [[ "$INSTALL_ROOT" == "/Applications" ]]; then
+  printf '❌ 请先完全退出 JueJie，再重新运行安装程序。\n' >&2
   exit 1
 fi
 
-printf '正在安装钧界 JUNJIE 到 %s…\n' "$TARGET_APP"
+printf '正在安装钧界 JueJie 到 %s…\n' "$TARGET_APP"
 mkdir -p "$INSTALL_ROOT"
 if [[ -d "$TARGET_APP" ]]; then
-  BACKUP="$HOME/.Trash/JUNJIE-old-$(date +%Y%m%d-%H%M%S).app"
+  BACKUP="$HOME/.Trash/JueJie-old-$(date +%Y%m%d-%H%M%S).app"
   printf '旧版本将移至：%s\n' "$BACKUP"
   mv "$TARGET_APP" "$BACKUP"
 fi
@@ -135,12 +135,12 @@ codesign --verify --deep --strict "$TARGET_APP"
 if [[ "\${SHADOWEDGE_INSTALLER_NO_OPEN:-0}" != "1" ]]; then
   open "$TARGET_APP"
 fi
-printf '\n✅ 钧界 JUNJIE 安装完成。\n'
+printf '\n✅ 钧界 JueJie 安装完成。\n'
 read -r -p '按回车关闭此窗口…' || true
 `;
-const installerPath = join(dmgResources, '安装 JUNJIE.command');
+const installerPath = join(dmgResources, '安装 JueJie.command');
 writeFileSync(installerPath, installer, { mode: 0o755 });
-writeFileSync(join(dmgResources, '安装说明.txt'), `钧界 JUNJIE 内部测试版（Apple Silicon）\n\n推荐安装方式：\n1. 双击“安装 JUNJIE.command”。\n2. 安装程序会复制 APP 到“应用程序”、移除隔离标记、验证签名并打开。\n\n也可以手动将 JUNJIE 拖入“应用程序”，首次右键选择“打开”。\n如手动安装后仍提示“已损坏”，在“终端”执行：\n   xattr -dr com.apple.quarantine /Applications/JUNJIE.app\n   open /Applications/JUNJIE.app\n\n此包已完成 ad-hoc 资源签名，但未使用 Apple Developer ID 公证。\n安装程序只处理钧界 JUNJIE，不会关闭系统 Gatekeeper。\n`, 'utf8');
+writeFileSync(join(dmgResources, '安装说明.txt'), `钧界 JueJie 内部测试版（Apple Silicon）\n\n推荐安装方式：\n1. 双击“安装 JueJie.command”。\n2. 安装程序会复制 APP 到“应用程序”、移除隔离标记、验证签名并打开。\n\n也可以手动将 JueJie 拖入“应用程序”，首次右键选择“打开”。\n如手动安装后仍提示“已损坏”，在“终端”执行：\n   xattr -dr com.apple.quarantine /Applications/JueJie.app\n   open /Applications/JueJie.app\n\n此包已完成 ad-hoc 资源签名，但未使用 Apple Developer ID 公证。\n安装程序只处理钧界 JueJie，不会关闭系统 Gatekeeper。\n`, 'utf8');
 
 console.log(`内置 Chromium ${lock}: ${executable}`);
 const result = spawnSync('pnpm', ['exec', 'electron-builder', ...process.argv.slice(2)], {

@@ -2,7 +2,7 @@
   "name": "@shadowedge/desktop",
   "version": "0.1.0",
   "private": true,
-  "description": "钧界 JUNJIE 桌面客户端（Electron + React）",
+  "description": "钧界 JueJie 桌面客户端",
   "main": "dist/main/index.js",
   "scripts": {
     "dev": "electron-vite dev",
@@ -32,5 +32,5 @@
     "react-dom": "^19.0.0",
     "zustand": "^5.0.2"
   },
-  "author": "JUNJIE"
+  "author": "JueJie"
 }

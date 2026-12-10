@@ -121,8 +121,8 @@ export function App() {
     <div className="app-shell">
       <aside className="app-sidebar">
         <div className="app-brand">
-          <div className="brand-mark"><img src={junjieMark} alt="钧界 JUNJIE" /></div>
-          <div><div className="brand-name">钧界</div><div className="brand-caption">JUNJIE</div></div>
+          <div className="brand-mark"><img src={junjieMark} alt="钧界 JueJie" /></div>
+          <div><div className="brand-name">钧界</div><div className="brand-caption">JueJie</div></div>
         </div>
         <div className="workspace-card">
           <div className="workspace-avatar">JJ</div>
@@ -145,7 +145,7 @@ export function App() {
         </nav>
         <div className="sidebar-footer">
           <div className="security-note"><Icon name="shield" size={16} /><div>本地加密保护<small>敏感数据不会明文存储</small></div></div>
-          <div className="app-version">JUNJIE · V0.1.0</div>
+          <div className="app-version">JueJie · V0.1.0</div>
         </div>
       </aside>
 

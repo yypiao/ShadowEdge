@@ -18,6 +18,7 @@ import { ProfileViewNameDialog } from '../components/ProfileViewNameDialog.js';
 import { WorkspaceBackupDialog } from '../components/WorkspaceBackupDialog.js';
 import { LoginStateVersionsDialog } from '../components/LoginStateVersionsDialog.js';
 import { ProxyChainPanel } from '../components/ProxyChainPanel.js';
+import { FingerprintProfileDialog } from '../components/FingerprintProfileDialog.js';
 import { toastError, useStore } from '../store.js';
 import { moveProfile, type ProfileDropPosition } from './profile-order.js';
 import {
@@ -88,6 +89,7 @@ export function ProfilesPage() {
   const [checkingIds, setCheckingIds] = useState<Set<string>>(new Set());
   const [pendingLaunches, setPendingLaunches] = useState<Set<string>>(new Set());
   const [editing, setEditing] = useState<{ profile: BrowserProfile; focusFingerprint: boolean } | null>(null);
+  const [viewingFingerprint, setViewingFingerprint] = useState<BrowserProfile | null>(null);
   const [batchEditing, setBatchEditing] = useState(false);
   const [batchFeedback, setBatchFeedback] = useState<BatchFeedback | null>(null);
   const [upgrading, setUpgrading] = useState<BrowserProfile | null>(null);
@@ -883,6 +885,7 @@ export function ProfilesPage() {
                   onLaunch={launch}
                   onClose={close}
                   onEdit={(profile) => setEditing({ profile, focusFingerprint: false })}
+                  onViewFingerprint={setViewingFingerprint}
                   onUpgrade={setUpgrading}
                   onShowVersions={setStateVersions}
                   onBackup={(profile) => setBackup({ mode: 'export', profileId: profile.id })}
@@ -995,6 +998,7 @@ export function ProfilesPage() {
                         <div className="card-more">
                           {!profile.kernelUpgradeSourceId && profile.status === 'idle' && <button type="button" className="button small" disabled={batchBusy !== null} onClick={() => setUpgrading(profile)}>内核升级</button>}
                           <button type="button" className="icon-button" aria-label="编辑" title="编辑环境" disabled={batchBusy !== null || pendingLaunches.has(profile.id)} onClick={() => setEditing({ profile, focusFingerprint: false })}><Icon name="pencil" size={14} /></button>
+                          <button type="button" className="icon-button" aria-label={`查看指纹 ${profile.name}`} title="查看 / 更换指纹" disabled={batchBusy !== null} onClick={() => setViewingFingerprint(profile)}><Icon name="shield" size={14} /></button>
                           <button type="button" className="icon-button" aria-label={`登录态版本 ${profile.name}`} title="登录态版本" disabled={batchBusy !== null} onClick={() => setStateVersions(profile)}><Icon name="scroll" size={14} /></button>
                           {profile.status === 'running' && <button type="button" className="icon-button" aria-label="加密备份" title="加密备份" disabled={batchBusy !== null} onClick={() => setBackup({ mode: 'export', profileId: profile.id })}><Icon name="download" size={14} /></button>}
                           {profile.status !== 'running' && profile.status !== 'launching' && <button type="button" className="icon-button danger" aria-label="移入回收站" title="移入回收站" disabled={batchBusy !== null || pendingLaunches.has(profile.id)} onClick={() => void remove(profile)}><Icon name="trash" size={14} /></button>}
@@ -1041,6 +1045,17 @@ export function ProfilesPage() {
         />
       )}
       {editing && <EditProfileDialog profile={editing.profile} focusFingerprint={editing.focusFingerprint} onClose={() => setEditing(null)} onSaved={() => void refresh()} />}
+      {viewingFingerprint && (
+        <FingerprintProfileDialog
+          profile={viewingFingerprint}
+          onClose={() => setViewingFingerprint(null)}
+          onRotated={(updated) => {
+            setViewingFingerprint(updated);
+            setProfiles(useStore.getState().profiles.map((candidate) =>
+              candidate.id === updated.id ? updated : candidate));
+          }}
+        />
+      )}
       {batchEditing && <BatchEditDialog profiles={selectedProfiles} groups={groups} policies={policies} onClose={() => setBatchEditing(false)} onSaved={(results, details) => {
         const targets = selectedProfiles;
         const failures = batchFailures(results, targets);

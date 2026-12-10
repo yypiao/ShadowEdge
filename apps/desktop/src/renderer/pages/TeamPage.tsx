@@ -219,7 +219,7 @@ export function TeamPage({ onOpenAccountSettings }: { onOpenAccountSettings: () 
 
     {view.status === 'login' && <section className="team-login-card surface-card">
       <div className="empty-icon"><Icon name="shield" size={24} /></div>
-      <h3>登录后管理团队</h3><p>团队邀请和成员权限与 ShadowEdge 账号绑定。请先登录；还没有账号时，可前往“设置”注册。</p>
+      <h3>登录后管理团队</h3><p>团队邀请和成员权限与 JueJie 账号绑定。请先登录；还没有账号时，可前往“设置”注册。</p>
       <form className="team-login-form" onSubmit={(event) => { event.preventDefault(); void login(); }}>
         <label className="field">邮箱<input className="input" type="email" autoComplete="email" required value={email} onChange={(event) => setEmail(event.target.value)} /></label>
         <label className="field">密码<input className="input" type="password" autoComplete="current-password" required value={password} onChange={(event) => setPassword(event.target.value)} /></label>

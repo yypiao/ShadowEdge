@@ -9,6 +9,7 @@ import {
 } from '@shadowedge/fingerprint';
 import type { KernelDriver, KernelLaunchSpec, RunningInstance } from '../driver.js';
 import { applyMacDockProfileAppearance } from '../mac-dock-tile.js';
+import { installQuitWhenLastWindowClosed } from './last-window-lifecycle.js';
 
 /** T0 实验结论：禁止非代理 UDP，否则 WebRTC 泄漏真实出口 IP。 */
 const WEBRTC_POLICY_FLAG = '--force-webrtc-ip-handling-policy=disable_non_proxied_udp';
@@ -171,6 +172,7 @@ export class PatchrightDriver implements KernelDriver {
         },
       );
     }
+    const lastWindowLifecycle = installQuitWhenLastWindowClosed(context);
     await context.addInitScript({ content: injectionScript });
     await applyMacDockProfileAppearance(context, spec.profile);
 
@@ -185,6 +187,7 @@ export class PatchrightDriver implements KernelDriver {
       onExit: (listener) => context.on('close', listener),
       getContext: () => context,
       close: async () => {
+        lastWindowLifecycle.deactivate();
         await context.close().catch(() => undefined);
       },
     };

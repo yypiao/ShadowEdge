@@ -750,6 +750,20 @@ body:has(.dialog-backdrop) .toast-stack .toast:not(:last-child) { display: none;
 .fingerprint-coordinate-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
 .fingerprint-environment-footer { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 12px; color: #929aad; font-size: 10px; line-height: 1.5; }
 .fingerprint-environment-footer button { min-height: 26px; padding: 4px 8px; font-size: 10px; }
+.fingerprint-dialog-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 14px; }
+.fingerprint-dialog-heading h3 { margin: 0; }
+.fingerprint-dialog-heading p { margin: 5px 0 0 !important; font-size: 11px; }
+.fingerprint-dialog-heading button { flex: 0 0 auto; }
+.fingerprint-dialog-warning { margin: 14px 0; padding: 10px 12px; border: 1px solid #f0dfb8; border-radius: 9px; color: #805d29; background: #fffaf0; font-size: 11px; line-height: 1.6; }
+.fingerprint-detail-grid { display: grid; grid-template-columns: 1fr; gap: 0; margin: 0; border: 1px solid #e4e7f0; border-radius: 10px; overflow: hidden; }
+.fingerprint-detail-row { display: grid; grid-template-columns: 128px minmax(0, 1fr); gap: 12px; padding: 10px 12px; border-bottom: 1px solid #edf0f6; }
+.fingerprint-detail-row:last-child { border-bottom: 0; }
+.fingerprint-detail-row:nth-child(even) { background: #fafbfe; }
+.fingerprint-detail-row dt { color: #8b93a4; font-size: 10px; font-weight: 650; }
+.fingerprint-detail-row dd { margin: 0; color: #3d4659; font-size: 11px; line-height: 1.55; overflow-wrap: anywhere; }
+.fingerprint-detail-row dd.mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 10px; }
+.fingerprint-dialog-panel .dialog-actions button.danger { border-color: #f1d6da !important; color: #c74d5b !important; background: #fff !important; }
+.fingerprint-dialog-panel .dialog-actions button.danger:hover:not(:disabled) { border-color: #e5aeb6 !important; background: #fff5f5 !important; }
 
 /* 实例外观只用于本地管理界面；浏览器 Dock 图标由主进程独立绘制。 */
 .profile-instance-icon {

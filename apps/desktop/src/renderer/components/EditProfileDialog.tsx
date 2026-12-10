@@ -218,6 +218,7 @@ export function EditProfileDialog({ profile, onClose, onSaved, focusFingerprint 
           </div>
           <label style={label}>时区（IANA）
             <input aria-label="指纹时区" list={`fingerprint-timezones-${profile.id}`} autoFocus={focusFingerprint}
+              data-dialog-initial-focus={focusFingerprint ? true : undefined}
               style={input} value={timezone} onChange={(event) => setTimezone(event.target.value)} placeholder="Europe/Berlin" />
             <datalist id={`fingerprint-timezones-${profile.id}`}>
               {['Europe/Berlin', 'Europe/London', 'Europe/Paris', 'America/New_York', 'America/Los_Angeles',

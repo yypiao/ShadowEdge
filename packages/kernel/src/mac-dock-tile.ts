@@ -6,7 +6,7 @@ import {
   resolveProfileAppearance,
 } from '@shadowedge/core';
 import type { ProfileAppearance } from '@shadowedge/core';
-import { JUNJIE_MARK_DATA_URL } from './junjie-mark.js';
+import { JUEJIE_MARK_DATA_URL } from './junjie-mark.js';
 
 interface DockIconSpec {
   icon: ProfileAppearance['icon'];
@@ -121,7 +121,7 @@ export async function applyMacDockProfileAppearance(
       color: PROFILE_APPEARANCE_COLOR_VALUES[appearance.color],
       glyph: PROFILE_APPEARANCE_ICON_GLYPHS[appearance.icon],
       label: getProfileDisplayName(profile),
-      ...(appearance.icon === 'junjie' ? { brandImage: JUNJIE_MARK_DATA_URL } : {}),
+      ...(appearance.icon === 'junjie' ? { brandImage: JUEJIE_MARK_DATA_URL } : {}),
     });
     session = await browser.newBrowserCDPSession();
     await session.send('Browser.setDockTile', { badgeLabel: '', image });

@@ -230,6 +230,8 @@ export interface IpcApi {
     overrides?: Partial<FingerprintProfile>;
   }) => FingerprintProfile;
   'fingerprint:audit': (id: Uuid) => { consistent: boolean; issues: string[] };
+  /** 为已保存环境重新生成随机核心画像；地理纠偏项由主进程保留。 */
+  'fingerprint:rotate': (profileId: Uuid) => BrowserProfile;
   /** 实时读取主代理出口并生成可确认的地理纠偏项，不直接修改环境。 */
   'fingerprint:resolveProxyOverrides': (input: {
     proxyId: Uuid;
@@ -386,6 +388,7 @@ export const IPC_CHANNELS: IpcChannel[] = [
   'workspace:restoreBackup',
   'fingerprint:preview',
   'fingerprint:audit',
+  'fingerprint:rotate',
   'fingerprint:resolveProxyOverrides',
   'audit:list',
   'kernel:getStatus',

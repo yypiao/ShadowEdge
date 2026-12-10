@@ -28,7 +28,7 @@ export const PROFILE_APPEARANCE_COLOR_VALUES: Readonly<Record<ProfileAppearanceC
 };
 
 export const PROFILE_APPEARANCE_ICON_LABELS: Readonly<Record<ProfileAppearanceIcon, string>> = {
-  junjie: '钧界 JUNJIE',
+  junjie: '钧界 JueJie',
   chrome: '浏览器',
   briefcase: '商务',
   store: '店铺',

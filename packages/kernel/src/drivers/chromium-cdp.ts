@@ -11,6 +11,8 @@ import {
 import type { KernelDriver, KernelLaunchSpec, NativeProxyRouteDisplay, ResolvedProxy, RunningInstance } from '../driver.js';
 import { createKernelLaunchAuthorization, KERNEL_LAUNCH_KEK_ENV } from '../launch-token.js';
 import { applyMacDockProfileAppearance } from '../mac-dock-tile.js';
+import { ensureProfileBrandedKernelApp } from '../branded-kernel-app.js';
+import { installQuitWhenLastWindowClosed } from './last-window-lifecycle.js';
 
 export interface ChromiumCdpDriverOptions {
   /** 自构建内核可执行文件路径；缺省读环境变量 SHADOWEDGE_KERNEL_EXECUTABLE。 */
@@ -306,7 +308,10 @@ export class ChromiumCdpDriver implements KernelDriver {
   constructor(private readonly opts: ChromiumCdpDriverOptions = {}) {}
 
   async launch(spec: KernelLaunchSpec): Promise<RunningInstance> {
-    const executablePath = resolveKernelExecutable(this.opts.executablePath, spec.profile);
+    const resolvedExecutable = resolveKernelExecutable(this.opts.executablePath, spec.profile);
+    const executablePath = resolvedExecutable
+      ? ensureProfileBrandedKernelApp(resolvedExecutable, spec.profile)
+      : undefined;
     if (!executablePath) {
       return this.launchFallback(spec, 'kernel executable not found');
     }
@@ -362,6 +367,7 @@ export class ChromiumCdpDriver implements KernelDriver {
       }
       return this.launchFallback(spec, `kernel launch failed: ${reason}`);
     }
+    const lastWindowLifecycle = installQuitWhenLastWindowClosed(context);
     await context.addInitScript({ content: injectionScript });
     await applyMacDockProfileAppearance(context, spec.profile);
     const nativeProxyStatus = await createNativeProxyStatusUpdater(context, authorization.token, spec.routeDisplay)
@@ -417,6 +423,7 @@ export class ChromiumCdpDriver implements KernelDriver {
         }
       },
       close: async () => {
+        lastWindowLifecycle.deactivate();
         context.off('page', onPage);
         await Promise.all([...routers.values()].map(async (pending) => {
           const router = await pending.catch(() => undefined);

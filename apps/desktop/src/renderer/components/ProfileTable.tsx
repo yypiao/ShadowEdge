@@ -30,6 +30,7 @@ interface ProfileTableProps {
   onLaunch: (profileId: string) => Promise<void>;
   onClose: (profileId: string) => Promise<void>;
   onEdit: (profile: BrowserProfile) => void;
+  onViewFingerprint: (profile: BrowserProfile) => void;
   onUpgrade: (profile: BrowserProfile) => void;
   onShowVersions: (profile: BrowserProfile) => void;
   onBackup: (profile: BrowserProfile) => void;
@@ -60,7 +61,7 @@ function routeSummary(
 
 export function ProfileTable({
   profiles, groups, proxies, proxyHealth, proxyRoutes, policies, columns, selectedIds, disabled, pendingLaunches,
-  favoritePending, onToggleSelected, onToggleFavorite, onLaunch, onClose, onEdit, onUpgrade, onShowVersions, onBackup,
+  favoritePending, onToggleSelected, onToggleFavorite, onLaunch, onClose, onEdit, onViewFingerprint, onUpgrade, onShowVersions, onBackup,
   onDelete, onSwitchSite,
 }: ProfileTableProps) {
   const proxyLabel = (proxyId?: string) => {
@@ -170,6 +171,10 @@ export function ProfileTable({
                     <button type="button" className="icon-button" aria-label={`编辑环境 ${profile.name}`} title="编辑环境"
                       disabled={disabled || pendingLaunches.has(profile.id)} onClick={() => onEdit(profile)}>
                       <Icon name="pencil" size={13} />
+                    </button>
+                    <button type="button" className="icon-button" aria-label={`查看指纹 ${profile.name}`} title="查看 / 更换指纹"
+                      disabled={disabled} onClick={() => onViewFingerprint(profile)}>
+                      <Icon name="shield" size={13} />
                     </button>
                     <button type="button" className="icon-button" aria-label={`登录态版本 ${profile.name}`} title="登录态版本"
                       disabled={disabled} onClick={() => onShowVersions(profile)}>

@@ -30,6 +30,10 @@ describe('身份与配置绑定 IPC 契约', () => {
     expect(IPC_CHANNELS).toContain('fingerprint:resolveProxyOverrides');
   });
 
+  it('随机更换已保存环境指纹必须走独立白名单 IPC', () => {
+    expect(IPC_CHANNELS).toContain('fingerprint:rotate');
+  });
+
   it('白名单没有重复项，避免 preload 重复注册或覆盖处理器', () => {
     expect(new Set(IPC_CHANNELS).size).toBe(IPC_CHANNELS.length);
     expect(new Set(IPC_EVENTS).size).toBe(IPC_EVENTS.length);

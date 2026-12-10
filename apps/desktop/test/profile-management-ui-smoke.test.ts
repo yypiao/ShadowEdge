@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { describe, expect, it } from 'vitest';
 import { _electron, type ElectronApplication, type Page } from 'patchright';
+import { expect as expectBrowser } from 'patchright/test';
 
 const executablePath = process.env.SHADOWEDGE_KERNEL_EXECUTABLE;
 const SMOKE = process.env.SHADOWEDGE_SMOKE === '1' && executablePath !== undefined;
@@ -60,7 +61,7 @@ describe.skipIf(!SMOKE)('Electron 环境管理 UI', () => {
       await page.getByText('站点配置已保存，下次启动生效', { exact: true }).waitFor();
 
       const managementCard = page.locator('article').filter({ hasText: 'management-ui' });
-      await expect(managementCard.getByText('固定内核：开发路径', { exact: false })).toBeHidden();
+      await expectBrowser(managementCard.getByText('固定内核：开发路径', { exact: false })).toBeHidden();
       await managementCard.locator('summary').filter({ hasText: '内核与运行详情' }).click();
       await page.getByText('固定内核：开发路径', { exact: false }).waitFor();
       await page.getByRole('button', { name: '内核升级', exact: true }).click();
@@ -78,8 +79,33 @@ describe.skipIf(!SMOKE)('Electron 环境管理 UI', () => {
       await page.getByRole('button', { name: '保存修改', exact: true }).click();
       await page.locator('article').filter({ hasText: 'Europe/Berlin' }).waitFor();
 
+      await page.getByRole('button', { name: '查看指纹 management-ui', exact: true }).click();
+      const fingerprintDialog = page.getByRole('dialog', { name: 'management-ui 的指纹详情' });
+      await fingerprintDialog.waitFor();
+      const seedRow = fingerprintDialog.locator('.fingerprint-detail-row', { hasText: '指纹种子' }).locator('dd');
+      const seedBefore = await seedRow.innerText();
+      await expectBrowser(fingerprintDialog.getByText('Europe/Berlin · de-DE, de, en-US', { exact: false })).toBeVisible();
+      await expectBrowser(fingerprintDialog.getByText('52.52000, 13.40500 ±50m', { exact: false })).toBeVisible();
+      await capture('04-fingerprint-dialog-before-rotate');
+      page.once('dialog', (dialog) => dialog.accept());
+      await page.getByRole('button', { name: '随机更换指纹', exact: true }).click();
+      await expect.poll(() => seedRow.innerText()).not.toBe(seedBefore);
+      await expectBrowser(fingerprintDialog.getByText('Europe/Berlin · de-DE, de, en-US', { exact: false })).toBeVisible();
+      await expectBrowser(fingerprintDialog.getByText('52.52000, 13.40500 ±50m', { exact: false })).toBeVisible();
+      await page.getByText('指纹已随机更换，下次启动生效', { exact: false }).waitFor();
+      await capture('05-fingerprint-dialog-after-rotate');
+      await page.getByRole('button', { name: '关闭', exact: true }).click();
+      await fingerprintDialog.waitFor({ state: 'hidden' });
+
+      await page.getByRole('group', { name: '环境列表显示方式' }).getByRole('button', { name: '列表' }).click();
+      await page.getByRole('button', { name: '查看指纹 management-ui', exact: true }).click();
+      await page.getByRole('dialog', { name: 'management-ui 的指纹详情' }).waitFor();
+      await capture('06-fingerprint-dialog-table-layout');
+      await page.getByRole('button', { name: '关闭', exact: true }).click();
+      await page.getByRole('group', { name: '环境列表显示方式' }).getByRole('button', { name: '卡片' }).click();
+
       await page.getByLabel('搜索环境').fill('no-such-profile');
-      await page.getByText('没有符合当前搜索或分组条件的环境。').waitFor();
+      await page.getByText('没有符合当前搜索、平台、分组、标签、星标或最近打开条件的环境。').waitFor();
       expect(await page.locator('article').count()).toBe(0);
       await page.getByLabel('搜索环境').fill('management');
       expect(await page.locator('article').count()).toBe(1);

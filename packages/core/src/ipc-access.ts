@@ -88,6 +88,7 @@ export const IPC_ACCESS_RULES: Readonly<Record<IpcChannel, IpcAccessRule>> = {
   'workspace:restoreBackup': resource('profile:write'),
   'fingerprint:preview': LOCAL,
   'fingerprint:audit': resource('profile:read'),
+  'fingerprint:rotate': resource('profile:write'),
   'fingerprint:resolveProxyOverrides': resource('proxy:use'),
   'audit:list': resource('audit:read'),
   'kernel:getStatus': LOCAL,

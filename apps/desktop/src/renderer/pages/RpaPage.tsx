@@ -105,7 +105,7 @@ export function RpaPage() {
         startUrl: recordStartUrl.trim(),
       });
       setRecording(true);
-      useStore.getState().toast('info', '录制已开始，请在目标 Chromium 环境中操作，完成后返回这里停止', { source: 'rpa' });
+      useStore.getState().toast('info', '录制已开始，请在目标 JueJie 环境中操作，完成后返回这里停止', { source: 'rpa' });
     } catch (error) {
       toastError(error, { source: 'rpa' });
     } finally {

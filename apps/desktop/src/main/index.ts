@@ -47,7 +47,7 @@ import { ProfileStateSyncService } from './services/profile-state-sync.js';
 
 const logger = createConsoleLogger({ component: 'main' });
 
-app.setName('钧界');
+app.setName('JueJie');
 
 // 品牌升级不改变本地数据位置；显式 --user-data-dir 仍优先，保证测试与便携实例相互隔离。
 if (!app.commandLine.hasSwitch('user-data-dir')) {
@@ -60,9 +60,9 @@ if (!app.commandLine.hasSwitch('user-data-dir')) {
   app.setPath('userData', dataDir);
 }
 app.setAboutPanelOptions({
-  applicationName: '钧界',
+  applicationName: 'JueJie',
   applicationVersion: app.getVersion(),
-  copyright: 'Copyright © 2026 JUNJIE',
+  copyright: 'Copyright © 2026 JueJie',
 });
 
 let mainWindow: BrowserWindow | null = null;
@@ -107,7 +107,7 @@ function createWindow(): void {
     minWidth: 1080,
     minHeight: 680,
     show: false,
-    title: '钧界',
+    title: 'JueJie',
     titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'default',
     webPreferences: {
       preload: join(__dirname, '../preload/index.js'),
