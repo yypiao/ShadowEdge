@@ -19,3 +19,5 @@ chromium-build/
 experiments/.secrets/
 experiments/probes/.probe-profile/
 .context/
+__pycache__/
+*.py[cod]

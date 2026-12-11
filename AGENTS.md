@@ -78,3 +78,9 @@ pnpm typecheck && pnpm test
 - 不要修改 `.gitignore` 来提交本应忽略的文件。
 - 不要在未被要求时改动 CI 配置或版本号。
 - 修改 Chromium 启动参数、OSCrypt/Keychain 或 Cookies 持久化前，必须阅读 `README.md` 的「macOS Keychain / Safe Storage 启动注意事项」；不得随意删除 `--use-mock-keychain` 或切换密钥后端。
+
+## 8. 代理稳定性诊断脚本
+
+- `scripts/proxy-stability/monitor.py` 是独立的运维诊断工具，不参与 Electron/Go 运行时，也不修改代理配置；入口为 `pnpm proxy:stability` 和 `pnpm proxy:stability:check`。
+- 测试报告只能写入已忽略的 `data/proxy-stability/`。真实代理凭据优先通过环境变量注入，不得写入 tracked 文件、README、测试报告或日志。
+- 使用说明和认证/白名单排查流程见 `docs/ADMIN.md`；根 README 保留简短入口。该脚本没有 UI，不触发 Electron 页面验收流程。

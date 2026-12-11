@@ -20,6 +20,8 @@
     "clean": "rimraf \"{apps,packages}/*/dist\" \"{apps,packages}/*/*.tsbuildinfo\"",
     "probe": "node experiments/probes/run.mjs",
     "probe:matrix": "node scripts/probe/run.mjs",
+    "proxy:stability": "python3 scripts/proxy-stability/monitor.py",
+    "proxy:stability:check": "python3 scripts/proxy-stability/monitor.py --duration 0 --preflight-attempts 1",
     "update-ua-catalog": "pnpm --filter @shadowedge/fingerprint build && pnpm --filter @shadowedge/fingerprint update-catalog",
     "probe:compare": "node scripts/probe/compare.mjs",
     "chromium:upstream": "node scripts/chromium/check-upstream.mjs",

@@ -104,6 +104,22 @@ HTTPS 中继只能看到 CONNECT 的协议、主机名和端口，看不到 URL 
 
 相关 IPC 契约统一定义在 `packages/core/src/ipc.ts`：`profile:listProxyResourceRoutes`、`profile:upsertProxyResourceRoute`、`profile:deleteProxyResourceRoute`，运行状态继续通过 `profile:getProxyStatus` 和 `proxy:routeChanged` 获取。
 
+### 代理稳定性诊断脚本
+
+仓库提供独立的代理稳定性与下载测速脚本，用于排查“本地一级代理 → 目标代理 → 目标网站”的完整链路。它只依赖 Python 3 标准库，不参与客户端运行，也不会修改 ShadowEdge 的代理配置。
+
+```bash
+# 先做一次预检；未通过时不会启动长时间测试
+pnpm proxy:stability:check
+
+# 默认运行 1 小时：每 20 秒健康检查，每 5 分钟下载约 1 MB
+pnpm proxy:stability
+```
+
+目标地址和认证通过 `UPSTREAM_HOST`、`UPSTREAM_PORT`、`UPSTREAM_PROTOCOL`、`UPSTREAM_AUTH` 配置。可以把 `scripts/proxy-stability/.env.example` 复制到已被 Git 忽略的 `data/proxy-stability/proxy-monitor.env` 后修改；真实代理密码优先通过环境变量注入，不要提交到仓库。
+
+报告默认写入 `data/proxy-stability/<时间>/`，包含逐次明细 `samples.jsonl`、汇总 `summary.json` 和中文报告 `report.md`。若预检返回 `407`、`414`、`upstream_auth_or_whitelist` 或目标代理直接断开，应先核对账号状态、协议和出口 IP 白名单，不要把它误判为普通网络丢包。完整参数和管理员排查流程见 `docs/ADMIN.md`。
+
 ## 账号与个人配置云同步
 
 ### 可选：自建服务器安装与部署
@@ -196,6 +212,7 @@ JueJie 的 Chromium 业务启动当前经由 Patchright / ChromiumCdp，`patchri
 - `docs/ARCHITECTURE.md` — 分层架构、模块边界、数据流
 - `docs/ROADMAP.md` — 分阶段交付计划
 - `docs/USER_MANAGEMENT_PLAN.md` — 用户注册、配置绑定、组织权限与协作分阶段计划
+- `docs/ADMIN.md` — 管理员/运维说明，包括代理稳定性诊断脚本的使用与认证排查
 - `docs/PERSONAL_CONFIG_SYNC_PLAN.md` — 个人配置加密云同步、离线队列与跨设备恢复设计
 - `docs/ANTI_DETECTION.md` — 反检测技术方案与验证矩阵
 - `docs/KERNEL_PATCH_PLAN.md` — Chromium 内核补丁与构建流水线
