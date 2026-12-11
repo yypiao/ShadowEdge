@@ -404,4 +404,8 @@ var migrations = []Migration{
 				REFERENCES kernel_releases(release_code) ON DELETE CASCADE
 		) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci`,
 	}},
+	{ID: 8, Name: "refresh_token_retry_parent", Statements: []string{
+		`ALTER TABLE refresh_tokens ADD COLUMN parent_id CHAR(36) NULL AFTER session_id`,
+		`CREATE INDEX idx_refresh_token_parent ON refresh_tokens(parent_id)`,
+	}},
 }

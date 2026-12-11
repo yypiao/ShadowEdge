@@ -4,12 +4,16 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/yypiao/ShadowEdge/apps/server/internal/api"
 	"github.com/yypiao/ShadowEdge/apps/server/internal/security"
 	"github.com/yypiao/ShadowEdge/apps/server/internal/store"
 )
+
+// 旧版令牌没有 parent_id，仅对刚发生的轮换保留短暂的响应丢失重试窗口。
+const legacyRefreshRetryGrace = 60 * time.Second
 
 func (s *Service) Login(ctx context.Context, emailInput, password string, device DeviceInput) (api.AuthGrant, error) {
 	row, err := s.userByEmail(ctx, normalizeEmail(emailInput))
@@ -63,13 +67,30 @@ func (s *Service) Refresh(ctx context.Context, refreshToken string) (api.AuthGra
 			return rotatedGrant{}, err
 		}
 		if current.rotatedAt.Valid || current.reusedAt.Valid {
-			if _, err := tx.ExecContext(ctx, "UPDATE refresh_tokens SET reused_at=UTC_TIMESTAMP(3) WHERE id=?", current.id); err != nil {
-				return rotatedGrant{}, err
+			retryAfterLostResponse := false
+			if current.rotatedAt.Valid {
+				var childCount, usedChildCount int
+				if err := tx.QueryRowContext(ctx,
+					`SELECT COUNT(*), COALESCE(SUM(rotated_at IS NOT NULL), 0)
+					   FROM refresh_tokens WHERE parent_id=?`, current.id).Scan(&childCount, &usedChildCount); err != nil {
+					return rotatedGrant{}, err
+				}
+				// 后继令牌尚未使用，说明上一次响应很可能没有回到客户端。
+				// 一旦后继令牌已正常轮换，旧令牌再次出现就仍按盗用风险处理。
+				retryAfterLostResponse = childCount > 0 && usedChildCount == 0
+				if childCount == 0 {
+					retryAfterLostResponse = time.Since(current.rotatedAt.Time) <= legacyRefreshRetryGrace
+				}
 			}
-			if _, err := tx.ExecContext(ctx, "UPDATE auth_sessions SET revoked_at=UTC_TIMESTAMP(3) WHERE id=?", current.sessionID); err != nil {
-				return rotatedGrant{}, err
+			if !retryAfterLostResponse {
+				if _, err := tx.ExecContext(ctx, "UPDATE refresh_tokens SET reused_at=UTC_TIMESTAMP(3) WHERE id=?", current.id); err != nil {
+					return rotatedGrant{}, err
+				}
+				if _, err := tx.ExecContext(ctx, "UPDATE auth_sessions SET revoked_at=UTC_TIMESTAMP(3) WHERE id=?", current.sessionID); err != nil {
+					return rotatedGrant{}, err
+				}
+				return rotatedGrant{reused: true}, nil
 			}
-			return rotatedGrant{reused: true}, nil
 		}
 		if expired(current.expiresAt) {
 			return rotatedGrant{}, api.NewError("E_AUTH_SESSION_EXPIRED", "登录会话已过期，请重新登录")
@@ -88,12 +109,18 @@ func (s *Service) Refresh(ctx context.Context, refreshToken string) (api.AuthGra
 		if err != nil {
 			return rotatedGrant{}, err
 		}
-		if _, err := tx.ExecContext(ctx, "UPDATE refresh_tokens SET rotated_at=UTC_TIMESTAMP(3) WHERE id=?", current.id); err != nil {
-			return rotatedGrant{}, err
+		if current.rotatedAt.Valid {
+			if _, err := tx.ExecContext(ctx, "UPDATE refresh_tokens SET reused_at=UTC_TIMESTAMP(3) WHERE id=?", current.id); err != nil {
+				return rotatedGrant{}, err
+			}
+		} else {
+			if _, err := tx.ExecContext(ctx, "UPDATE refresh_tokens SET rotated_at=UTC_TIMESTAMP(3) WHERE id=?", current.id); err != nil {
+				return rotatedGrant{}, err
+			}
 		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO refresh_tokens (id,session_id,token_hash,created_at,expires_at)
-			VALUES (?,?,?,UTC_TIMESTAMP(3),DATE_ADD(UTC_TIMESTAMP(3),INTERVAL ? SECOND))`,
-			uuid.NewString(), session.id, security.TokenHash(nextToken), s.config.RefreshTokenSeconds); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO refresh_tokens (id,session_id,parent_id,token_hash,created_at,expires_at)
+			VALUES (?,?,?,?,UTC_TIMESTAMP(3),DATE_ADD(UTC_TIMESTAMP(3),INTERVAL ? SECOND))`,
+			uuid.NewString(), session.id, current.id, security.TokenHash(nextToken), s.config.RefreshTokenSeconds); err != nil {
 			return rotatedGrant{}, err
 		}
 		return rotatedGrant{sessionID: session.id, userID: session.userID, deviceID: session.deviceID, refreshToken: nextToken}, nil
@@ -135,8 +162,8 @@ func (s *Service) createSession(ctx context.Context, userID, deviceID string) (a
 			sessionID, userID, deviceID, s.config.RefreshTokenSeconds); err != nil {
 			return struct{}{}, err
 		}
-		_, err := tx.ExecContext(ctx, `INSERT INTO refresh_tokens (id,session_id,token_hash,created_at,expires_at)
-			VALUES (?,?,?,UTC_TIMESTAMP(3),DATE_ADD(UTC_TIMESTAMP(3),INTERVAL ? SECOND))`,
+		_, err := tx.ExecContext(ctx, `INSERT INTO refresh_tokens (id,session_id,parent_id,token_hash,created_at,expires_at)
+			VALUES (?,?,NULL,?,UTC_TIMESTAMP(3),DATE_ADD(UTC_TIMESTAMP(3),INTERVAL ? SECOND))`,
 			uuid.NewString(), sessionID, security.TokenHash(refreshToken), s.config.RefreshTokenSeconds)
 		return struct{}{}, err
 	})

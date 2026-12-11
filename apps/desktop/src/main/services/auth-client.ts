@@ -60,6 +60,7 @@ function platform(): Platform { return process.platform === 'darwin' ? 'macos' :
 export class AuthClient {
   private baseUrl: string;
   private serverSource: AuthServerConfig['source'];
+  private refreshPromise?: Promise<StoredAuth>;
 
   constructor(
     private readonly store: SecureJsonStore,
@@ -133,12 +134,12 @@ export class AuthClient {
   async authorized<T>(path: string, options: { method?: string; body?: unknown; query?: Record<string, string> } = {}, retry = true): Promise<T> {
     let auth = this.read();
     if (!auth) throw new ShadowEdgeError('E_AUTH_REQUIRED', '请先登录账号');
-    if (Date.parse(auth.session.accessExpiresAt) <= Date.now() + 15_000) auth = await this.refresh(auth.refreshToken);
+    if (Date.parse(auth.session.accessExpiresAt) <= Date.now() + 15_000) auth = await this.refreshShared();
     try {
       return await this.request<T>(path, { ...options, accessToken: auth.accessToken });
     } catch (error) {
       if (retry && error instanceof ShadowEdgeError && (error.code === 'E_AUTH_SESSION_EXPIRED' || error.code === 'E_AUTH_REQUIRED')) {
-        auth = await this.refresh(auth.refreshToken);
+        auth = await this.refreshShared();
         return this.request<T>(path, { ...options, accessToken: auth.accessToken });
       }
       throw error;
@@ -150,13 +151,35 @@ export class AuthClient {
     return this.request<T>(path, options);
   }
 
+  /** 多个 IPC 请求同时发现 access token 过期时，只能共享同一次轮换。 */
+  private async refreshShared(): Promise<StoredAuth> {
+    if (this.refreshPromise) return this.refreshPromise;
+    const current = this.read();
+    if (!current) throw new ShadowEdgeError('E_AUTH_REQUIRED', '请先登录账号');
+    const promise = this.refresh(current.refreshToken);
+    this.refreshPromise = promise;
+    try {
+      return await promise;
+    } finally {
+      if (this.refreshPromise === promise) this.refreshPromise = undefined;
+    }
+  }
+
   private async refresh(refreshToken: string): Promise<StoredAuth> {
     try {
       const next = tokenResponse(await this.request<unknown>('/v1/auth/refresh', { method: 'POST', body: { refreshToken } }));
+      const latest = this.read();
+      // 另一个调用或用户重新登录可能已经写入新会话；不能用本次旧请求覆盖它。
+      if (!latest) throw new ShadowEdgeError('E_AUTH_REQUIRED', '登录状态已退出，请重新登录');
+      if (latest.refreshToken !== refreshToken) return latest;
       this.store.write('session', next);
       return next;
     } catch (error) {
-      if (error instanceof ShadowEdgeError && (error.code === 'E_AUTH_SESSION_EXPIRED' || error.code === 'E_AUTH_REQUIRED')) this.store.delete('session');
+      if (error instanceof ShadowEdgeError && (error.code === 'E_AUTH_SESSION_EXPIRED' || error.code === 'E_AUTH_REQUIRED')) {
+        const latest = this.read();
+        // 只有失败的仍是当前令牌时才清除；并发刷新成功后的新会话必须保留。
+        if (latest?.refreshToken === refreshToken) this.store.delete('session');
+      }
       throw error;
     }
   }

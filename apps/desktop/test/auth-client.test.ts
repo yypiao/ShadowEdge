@@ -8,6 +8,23 @@ import type { AuthSessionInfo } from '@shadowedge/core';
 import { AuthClient, normalizeAuthServerUrl } from '../src/main/services/auth-client.js';
 import { SecureJsonStore } from '../src/main/services/secure-store.js';
 
+function authGrant(accessToken: string, refreshToken: string, accessExpiresAt = Date.now() + 60_000) {
+  const now = new Date().toISOString();
+  return {
+    accessToken,
+    refreshToken,
+    session: {
+      user: {
+        id: 'user', email: 'user@example.com', displayName: 'User', status: 'active',
+        createdAt: now, updatedAt: now,
+      },
+      workspace: { id: 'workspace', ownerUserId: 'user', createdAt: now },
+      deviceId: 'device-one',
+      accessExpiresAt: new Date(accessExpiresAt).toISOString(),
+    },
+  };
+}
+
 describe('账号服务主机配置', () => {
   let dir: string;
   let previousInsecureStore: string | undefined;
@@ -166,5 +183,92 @@ describe('账号服务主机配置', () => {
 
     await expect(client.checkServer()).rejects.toMatchObject({ code: 'E_AUTH_SERVICE_UNAVAILABLE' });
     expect(attempts).toBe(3);
+  });
+
+  it('并发请求遇到过期 access token 时只执行一次刷新', async () => {
+    let refreshCalls = 0;
+    const protectedCalls: string[] = [];
+    server = createServer((request, response) => {
+      if (request.url === '/v1/auth/refresh') {
+        refreshCalls += 1;
+        response.writeHead(200, { 'content-type': 'application/json' });
+        response.end(JSON.stringify(authGrant('new-access', 'new-refresh')));
+        return;
+      }
+      if (request.url === '/resource-a' || request.url === '/resource-b') {
+        if (request.headers.authorization !== 'Bearer new-access') {
+          response.writeHead(401, { 'content-type': 'application/json' });
+          response.end(JSON.stringify({ code: 'E_AUTH_REQUIRED', message: '请重新登录' }));
+          return;
+        }
+        protectedCalls.push(request.url);
+        response.writeHead(200, { 'content-type': 'application/json' });
+        response.end(JSON.stringify({ ok: true }));
+        return;
+      }
+      response.writeHead(404).end();
+    });
+    await new Promise<void>((resolve, reject) => {
+      server!.once('error', reject);
+      server!.listen(0, '127.0.0.1', () => resolve());
+    });
+    const address = server.address() as AddressInfo;
+    const url = `http://127.0.0.1:${address.port}`;
+    const store = new SecureJsonStore(dir, 'auth-test');
+    store.write('session', authGrant('old-access', 'old-refresh', Date.now() - 60_000));
+    const client = new AuthClient(store, () => 'device-one', url);
+
+    await expect(Promise.all([
+      client.authorized('/resource-a'),
+      client.authorized('/resource-b'),
+    ])).resolves.toEqual([{ ok: true }, { ok: true }]);
+    expect(refreshCalls).toBe(1);
+    expect(protectedCalls).toEqual(['/resource-a', '/resource-b']);
+  });
+
+  it('旧刷新请求失败时不得删除另一个请求已保存的新会话', async () => {
+    let refreshCalls = 0;
+    server = createServer((request, response) => {
+      if (request.url === '/v1/auth/refresh') {
+        refreshCalls += 1;
+        const call = refreshCalls;
+        setTimeout(() => {
+          if (call === 1) {
+            response.writeHead(200, { 'content-type': 'application/json' });
+            response.end(JSON.stringify(authGrant('new-access', 'new-refresh')));
+          } else {
+            response.writeHead(401, { 'content-type': 'application/json' });
+            response.end(JSON.stringify({ code: 'E_AUTH_SESSION_EXPIRED', message: '会话已撤销' }));
+          }
+        }, call === 1 ? 10 : 60);
+        return;
+      }
+      if (request.url === '/resource') {
+        response.writeHead(request.headers.authorization === 'Bearer new-access' ? 200 : 401,
+          { 'content-type': 'application/json' });
+        response.end(JSON.stringify({ ok: true }));
+        return;
+      }
+      response.writeHead(404).end();
+    });
+    await new Promise<void>((resolve, reject) => {
+      server!.once('error', reject);
+      server!.listen(0, '127.0.0.1', () => resolve());
+    });
+    const address = server.address() as AddressInfo;
+    const url = `http://127.0.0.1:${address.port}`;
+    const store = new SecureJsonStore(dir, 'auth-test');
+    store.write('session', authGrant('old-access', 'old-refresh', Date.now() - 60_000));
+    const first = new AuthClient(store, () => 'device-one', url);
+    const second = new AuthClient(store, () => 'device-one', url);
+
+    const results = await Promise.allSettled([
+      first.authorized('/resource'),
+      second.authorized('/resource'),
+    ]);
+    expect(results.some((result) => result.status === 'fulfilled')).toBe(true);
+    expect(results.some((result) => result.status === 'rejected')).toBe(true);
+    expect(first.getSession()).toBeDefined();
+    await expect(first.authorized('/resource')).resolves.toEqual({ ok: true });
   });
 });
