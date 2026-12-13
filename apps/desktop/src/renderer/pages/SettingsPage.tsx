@@ -1,12 +1,16 @@
 import { useCallback, useEffect, useState } from 'react';
-import type { KernelDistributionStatus, KernelRuntimeStatus } from '@shadowedge/core';
+import type { AuthSessionInfo, KernelDistributionStatus, KernelRuntimeStatus } from '@shadowedge/core';
 import { AccountSyncPanel } from '../components/AccountSyncPanel.js';
 import { Icon } from '../components/Icon.js';
 import { KernelUpdatePanel } from '../components/KernelUpdatePanel.js';
 import { PageHeader } from '../components/PageHeader.js';
 import { toastError, useStore } from '../store.js';
 
-export function SettingsPage() {
+interface SettingsPageProps {
+  onAuthenticated: (session: AuthSessionInfo, message: string) => void;
+}
+
+export function SettingsPage({ onAuthenticated }: SettingsPageProps) {
   const { toast } = useStore();
   const [runtime, setRuntime] = useState<KernelRuntimeStatus>();
   const [distribution, setDistribution] = useState<KernelDistributionStatus>();
@@ -80,7 +84,7 @@ export function SettingsPage() {
           <a href="#browser-kernel"><Icon name="cpu" size={16} /><span>浏览器内核</span></a>
         </nav>
         <div className="settings-content">
-          <section id="account-sync"><AccountSyncPanel /></section>
+          <section id="account-sync"><AccountSyncPanel onAuthenticated={onAuthenticated} /></section>
           <section id="browser-kernel" className="surface-card settings-card">
             <div className="section-heading">
               <div><h3 className="section-title">浏览器内核</h3><p className="section-description">用于打开和运行环境，已有环境会继续使用其固定版本</p></div>

@@ -15,6 +15,20 @@ const LOGIN_RETRIES = 2;
 const HEALTH_CHECK_RETRIES = 2;
 const DEFAULT_RETRY_BASE_DELAY_MS = 800;
 
+/**
+ * 同步协议端点均为幂等操作（idempotencyKey 去重或乐观版本号保护），网络丢包时允许的额外尝试次数；
+ * 组织管理等非幂等接口保持默认 0，禁止自动重试以免重复创建。
+ */
+export const SYNC_REQUEST_RETRIES = 2;
+
+/**
+ * 可注入的 HTTP 入口。主进程注入 Electron net.fetch 以跟随系统代理；
+ * 单测等无 Electron 环境回退到全局 fetch。入参统一为字符串，规避两套 fetch 的 URL 入参差异。
+ */
+export type AuthFetch = (input: string, init?: RequestInit) => Promise<Response>;
+
+const defaultFetch: AuthFetch = (input, init) => fetch(input, init);
+
 export function normalizeAuthServerUrl(value: string): string {
   let url: URL;
   try {
@@ -67,6 +81,7 @@ export class AuthClient {
     private readonly deviceId: () => string,
     baseUrl?: string,
     private readonly retryBaseDelayMs = DEFAULT_RETRY_BASE_DELAY_MS,
+    private readonly fetchImpl: AuthFetch = defaultFetch,
   ) {
     const saved = store.read('server', storedServerConfig);
     const environmentUrl = baseUrl ?? process.env.SHADOWEDGE_SERVER_URL;
@@ -131,7 +146,7 @@ export class AuthClient {
     finally { this.store.delete('session'); }
   }
 
-  async authorized<T>(path: string, options: { method?: string; body?: unknown; query?: Record<string, string> } = {}, retry = true): Promise<T> {
+  async authorized<T>(path: string, options: { method?: string; body?: unknown; query?: Record<string, string>; retries?: number } = {}, retry = true): Promise<T> {
     let auth = this.read();
     if (!auth) throw new ShadowEdgeError('E_AUTH_REQUIRED', '请先登录账号');
     if (Date.parse(auth.session.accessExpiresAt) <= Date.now() + 15_000) auth = await this.refreshShared();
@@ -195,7 +210,9 @@ export class AuthClient {
         return await this.requestOnce<T>(path, options);
       } catch (error) {
         if (attempt >= retries || !isRetryableServiceError(error)) throw error;
-        await new Promise<void>((resolve) => setTimeout(resolve, this.retryBaseDelayMs * 2 ** attempt));
+        // 抖动区间 [50%,100%]，避免多设备、多请求的退避时刻对齐形成重试尖峰。
+        const backoff = this.retryBaseDelayMs * 2 ** attempt;
+        await new Promise<void>((resolve) => setTimeout(resolve, backoff * (0.5 + Math.random() * 0.5)));
       }
     }
   }
@@ -208,7 +225,7 @@ export class AuthClient {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
     try {
-      const response = await fetch(url, {
+      const response = await this.fetchImpl(url.toString(), {
         method: options.method ?? 'GET',
         headers: {
           accept: 'application/json',

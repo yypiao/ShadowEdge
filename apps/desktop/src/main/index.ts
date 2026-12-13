@@ -38,7 +38,7 @@ import { recoverWorkspaceBackupDirectories } from './services/workspace-backup.j
 import { sendRendererEvent } from './services/renderer-events.js';
 import { focusMainWindow } from './services/main-window.js';
 import { SecureJsonStore } from './services/secure-store.js';
-import { AuthClient } from './services/auth-client.js';
+import { AuthClient, type AuthFetch } from './services/auth-client.js';
 import { WorkspaceKeys } from './services/workspace-keys.js';
 import { ConfigurationTransfer } from './services/configuration-transfer.js';
 import { PersonalSyncService } from './services/personal-sync.js';
@@ -46,6 +46,10 @@ import { normalizeProxyIds } from './services/resource-identity.js';
 import { ProfileStateSyncService } from './services/profile-state-sync.js';
 
 const logger = createConsoleLogger({ component: 'main' });
+
+// undici 不读取系统代理，Clash 等工具仅开启 HTTP 代理时会被绕过；net.fetch 走 Chromium 网络栈，
+// 默认跟随系统代理设置，账号登录与云同步因此可以复用用户本机代理链路。
+const systemProxyFetch: AuthFetch = (input, init) => net.fetch(input, init);
 
 app.setName('JueJie');
 
@@ -240,7 +244,13 @@ function registerIpc(): void {
   });
   activeMihomoRoutes = mihomoRoutes;
 
-  const authClient = new AuthClient(new SecureJsonStore(dataDir, 'auth'), () => localDeviceId);
+  const authClient = new AuthClient(
+    new SecureJsonStore(dataDir, 'auth'),
+    () => localDeviceId,
+    undefined,
+    undefined,
+    systemProxyFetch,
+  );
   const workspaceKeys = new WorkspaceKeys(new SecureJsonStore(dataDir, 'workspace-keys'));
   const configurationTransfer = new ConfigurationTransfer({
     db: handle, profileRepo: profiles, proxyRepo, accountRepo, groupRepo, rpaRepo, profilesDir, localWorkspaceId,

@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { AuthSessionInfo } from '@shadowedge/core';
-import { AuthClient, normalizeAuthServerUrl } from '../src/main/services/auth-client.js';
+import { AuthClient, normalizeAuthServerUrl, SYNC_REQUEST_RETRIES, type AuthFetch } from '../src/main/services/auth-client.js';
 import { SecureJsonStore } from '../src/main/services/secure-store.js';
 
 function authGrant(accessToken: string, refreshToken: string, accessExpiresAt = Date.now() + 60_000) {
@@ -99,6 +99,29 @@ describe('账号服务主机配置', () => {
     const url = `http://127.0.0.1:${address.port}`;
     const client = new AuthClient(new SecureJsonStore(dir, 'auth-test'), () => 'device-one', url);
     await expect(client.checkServer()).resolves.toEqual({ url, status: 'ok' });
+  });
+
+  it('通过注入的 fetch 发起请求，供主进程接入 net.fetch 跟随系统代理', async () => {
+    const requests: Array<{ input: string; init: RequestInit | undefined }> = [];
+    const injectedFetch: AuthFetch = (input, init) => {
+      requests.push({ input, init });
+      return Promise.resolve(new Response(JSON.stringify({ status: 'ok' }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      }));
+    };
+    const client = new AuthClient(
+      new SecureJsonStore(dir, 'auth-test'),
+      () => 'device-one',
+      'http://127.0.0.1:9',
+      undefined,
+      injectedFetch,
+    );
+
+    await expect(client.checkServer()).resolves.toEqual({ url: 'http://127.0.0.1:9', status: 'ok' });
+    expect(requests).toHaveLength(1);
+    expect(requests[0].input).toBe('http://127.0.0.1:9/healthz');
+    expect(requests[0].init?.signal).toBeInstanceOf(AbortSignal);
   });
 
   it('登录遇到可恢复的服务故障时自动重试并成功', async () => {
@@ -270,5 +293,80 @@ describe('账号服务主机配置', () => {
     expect(results.some((result) => result.status === 'rejected')).toBe(true);
     expect(first.getSession()).toBeDefined();
     await expect(first.authorized('/resource')).resolves.toEqual({ ok: true });
+  });
+
+  it('同步请求遇到连续网络故障时按配置次数重试后成功', async () => {
+    let attempts = 0;
+    server = createServer((request, response) => {
+      attempts += 1;
+      if (attempts <= SYNC_REQUEST_RETRIES) {
+        request.socket.destroy();
+        return;
+      }
+      request.resume();
+      request.on('end', () => {
+        response.writeHead(200, { 'content-type': 'application/json' });
+        response.end(JSON.stringify({ ok: true }));
+      });
+    });
+    await new Promise<void>((resolve, reject) => {
+      server!.once('error', reject);
+      server!.listen(0, '127.0.0.1', () => resolve());
+    });
+    const address = server.address() as AddressInfo;
+    const url = `http://127.0.0.1:${address.port}`;
+    const store = new SecureJsonStore(dir, 'auth-test');
+    store.write('session', authGrant('access-token', 'refresh-token'));
+    const client = new AuthClient(store, () => 'device-one', url, 1);
+
+    await expect(client.authorized('/v1/personal-sync/state', { retries: SYNC_REQUEST_RETRIES }))
+      .resolves.toEqual({ ok: true });
+    expect(attempts).toBe(SYNC_REQUEST_RETRIES + 1);
+  });
+
+  it('未开启重试的鉴权请求只尝试一次，避免非幂等接口重复提交', async () => {
+    let attempts = 0;
+    server = createServer((request) => {
+      attempts += 1;
+      request.socket.destroy();
+    });
+    await new Promise<void>((resolve, reject) => {
+      server!.once('error', reject);
+      server!.listen(0, '127.0.0.1', () => resolve());
+    });
+    const address = server.address() as AddressInfo;
+    const url = `http://127.0.0.1:${address.port}`;
+    const store = new SecureJsonStore(dir, 'auth-test');
+    store.write('session', authGrant('access-token', 'refresh-token'));
+    const client = new AuthClient(store, () => 'device-one', url, 1);
+
+    await expect(client.authorized('/v1/organizations', { method: 'POST', body: { name: '新团队' } }))
+      .rejects.toMatchObject({ code: 'E_AUTH_SERVICE_UNAVAILABLE' });
+    expect(attempts).toBe(1);
+  });
+
+  it('服务端业务错误不触发网络重试，即使调用方配置了重试次数', async () => {
+    let attempts = 0;
+    server = createServer((request, response) => {
+      attempts += 1;
+      request.resume();
+      request.on('end', () => {
+        response.writeHead(400, { 'content-type': 'application/json' });
+        response.end(JSON.stringify({ code: 'E_INVALID_INPUT', message: '参数无效' }));
+      });
+    });
+    await new Promise<void>((resolve, reject) => {
+      server!.once('error', reject);
+      server!.listen(0, '127.0.0.1', () => resolve());
+    });
+    const address = server.address() as AddressInfo;
+    const url = `http://127.0.0.1:${address.port}`;
+    const store = new SecureJsonStore(dir, 'auth-test');
+    store.write('session', authGrant('access-token', 'refresh-token'));
+    const client = new AuthClient(store, () => 'device-one', url, 1);
+
+    await expect(client.authorized('/resource', { retries: SYNC_REQUEST_RETRIES }))
+      .rejects.toMatchObject({ code: 'E_INVALID_INPUT' });
+    expect(attempts).toBe(1);
   });
 });

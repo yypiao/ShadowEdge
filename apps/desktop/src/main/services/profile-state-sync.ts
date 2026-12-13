@@ -11,7 +11,7 @@ import type {
 } from '@shadowedge/core';
 import { ShadowEdgeError } from '@shadowedge/core';
 import { sealProfileStateSyncObject, unsealProfileStateSyncObject } from '@shadowedge/sync';
-import type { AuthClient } from './auth-client.js';
+import { SYNC_REQUEST_RETRIES, type AuthClient } from './auth-client.js';
 import { getRow, type ShadowEdgeDb } from './db.js';
 import { isStorageState } from './profile-backup.js';
 import type { StorageStateRepository } from './storage-state-repository.js';
@@ -146,6 +146,7 @@ export class ProfileStateSyncService {
     const result = await this.deps.auth.authorized<ProfileStateSyncPutResult>(PROFILE_STATE_PATH, {
       method: 'PUT',
       body: object,
+      retries: SYNC_REQUEST_RETRIES,
     });
     if (!result || typeof result.created !== 'boolean') throw invalidState('服务端上传响应无效');
     return result;
@@ -159,6 +160,7 @@ export class ProfileStateSyncService {
     do {
       const page = await this.deps.auth.authorized<ProfileStateSyncListResult>(PROFILE_STATE_PATH, {
         query: { profileId, limit: '50', ...(cursor ? { cursor } : {}) },
+        retries: SYNC_REQUEST_RETRIES,
       });
       if (
         !page ||

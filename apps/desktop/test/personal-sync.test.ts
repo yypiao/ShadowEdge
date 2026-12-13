@@ -9,7 +9,7 @@ import type {
 import { sealSyncObject } from '@shadowedge/sync';
 import { openDatabase, type ShadowEdgeDb } from '../src/main/services/db.js';
 import { PersonalSyncService } from '../src/main/services/personal-sync.js';
-import type { AuthClient } from '../src/main/services/auth-client.js';
+import { SYNC_REQUEST_RETRIES, type AuthClient } from '../src/main/services/auth-client.js';
 import type { ConfigurationTransfer } from '../src/main/services/configuration-transfer.js';
 import type { WorkspaceKeys } from '../src/main/services/workspace-keys.js';
 
@@ -257,6 +257,31 @@ describe('账号中心同步', () => {
     expect(recovered.connection).toBe('ready');
     expect(recovered.keyStatus).toBe('ready');
     expect(recovered.lastError).toBeUndefined();
+  });
+
+  it('同步服务发出的每个鉴权请求都显式携带网络重试次数', async () => {
+    db = openDatabase(':memory:');
+    const session = testSession();
+    const retryOptions: number[] = [];
+    const auth = {
+      getSession: () => session,
+      authorized: async <T>(_path: string, options: { retries?: number } = {}): Promise<T> => {
+        retryOptions.push(options.retries ?? -1);
+        throw new ShadowEdgeError('E_AUTH_SERVICE_UNAVAILABLE', '模拟网络丢包');
+      },
+    } as AuthClient;
+    const service = new PersonalSyncService({
+      auth,
+      keys: {} as WorkspaceKeys,
+      transfer: {} as ConfigurationTransfer,
+      db,
+      localWorkspaceId: randomUUID(),
+      activeProfileIds: async () => [],
+    });
+
+    await expect(service.syncNow()).rejects.toMatchObject({ code: 'E_AUTH_SERVICE_UNAVAILABLE' });
+    expect(retryOptions.length).toBeGreaterThan(0);
+    expect(retryOptions.every((value) => value === SYNC_REQUEST_RETRIES)).toBe(true);
   });
 });
 

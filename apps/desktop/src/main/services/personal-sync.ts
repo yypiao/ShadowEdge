@@ -6,7 +6,7 @@ import type {
   SyncDeviceState, SyncRestoreInput, SyncRestoreResult, SyncResourceType, Uuid,
 } from '@shadowedge/core';
 import { hashSyncManifest, sealSyncObject, unsealSyncObject } from '@shadowedge/sync';
-import type { AuthClient } from './auth-client.js';
+import { SYNC_REQUEST_RETRIES, type AuthClient } from './auth-client.js';
 import type { ConfigurationTransfer } from './configuration-transfer.js';
 import { configurationContentHash } from './configuration-transfer.js';
 import type { WorkspaceKeys } from './workspace-keys.js';
@@ -50,6 +50,14 @@ export class PersonalSyncService {
   startAutoSync(): void { this.scheduler.start(); }
 
   stopAutoSync(): void { this.scheduler.stop(); }
+
+  /**
+   * 同步端点全部幂等：绑定/快照带 idempotencyKey，changes 与设备注册由乐观版本号保护，
+   * 重复请求要么返回同一结果，要么产生可由对账收敛的冲突；因此网络层失败可安全重试。
+   */
+  private authorized<T>(path: string, options: { method?: string; body?: unknown; query?: Record<string, string> } = {}): Promise<T> {
+    return this.deps.auth.authorized<T>(path, { ...options, retries: SYNC_REQUEST_RETRIES });
+  }
 
   /** 仅在配置事务成功提交后调用；同步本身或运行时状态变化不应触发。 */
   notifyLocalChange(): void { this.scheduler.notifyLocalChange(); }
@@ -115,20 +123,20 @@ export class PersonalSyncService {
           this.setMeta(META_STAGING, JSON.stringify(staging));
         });
       }
-      const binding = await this.deps.auth.authorized<ConfigurationBinding>('/v1/personal-sync/bindings', {
+      const binding = await this.authorized<ConfigurationBinding>('/v1/personal-sync/bindings', {
         method: 'POST', body: {
           localWorkspaceId: this.deps.localWorkspaceId, deviceId: session.deviceId, idempotencyKey,
           configSchemaVersion: 1, manifestHash, resourceCounts: this.deps.transfer.counts(),
         },
       });
       if (binding.unboundAt) throw new ShadowEdgeError('E_CONFIGURATION_BIND_CONFLICT', '此绑定已解除，请重新生成绑定请求');
-      const snapshot = await this.deps.auth.authorized<{ snapshotId: string }>('/v1/personal-sync/snapshots', {
+      const snapshot = await this.authorized<{ snapshotId: string }>('/v1/personal-sync/snapshots', {
         method: 'POST', body: { idempotencyKey, expectedBaseChangeSeq: 0, manifestHash, objects },
       });
-      const committed = await this.deps.auth.authorized<{ latestChangeSeq: number }>(
+      const committed = await this.authorized<{ latestChangeSeq: number }>(
         `/v1/personal-sync/snapshots/${snapshot.snapshotId}/commit`, { method: 'POST', body: { manifestHash } },
       );
-      const confirmed = await this.deps.auth.authorized<ConfigurationBinding>(
+      const confirmed = await this.authorized<ConfigurationBinding>(
         `/v1/personal-sync/bindings/${binding.id}/confirm`, { method: 'POST', body: { manifestHash } },
       );
       this.deps.db.transaction(() => {
@@ -154,13 +162,13 @@ export class PersonalSyncService {
     const idempotencyKey = this.meta(META_IDEMPOTENCY) ?? randomUUID();
     const manifestHash = hashSyncManifest(latest);
     this.setMeta(META_IDEMPOTENCY, idempotencyKey);
-    const binding = await this.deps.auth.authorized<ConfigurationBinding>('/v1/personal-sync/bindings', {
+    const binding = await this.authorized<ConfigurationBinding>('/v1/personal-sync/bindings', {
       method: 'POST', body: {
         localWorkspaceId: this.deps.localWorkspaceId, deviceId: session.deviceId, idempotencyKey,
         configSchemaVersion: 1, manifestHash, resourceCounts: this.deps.transfer.counts(),
       },
     });
-    const confirmed = await this.deps.auth.authorized<ConfigurationBinding>(
+    const confirmed = await this.authorized<ConfigurationBinding>(
       `/v1/personal-sync/bindings/${binding.id}/confirm`, { method: 'POST', body: { manifestHash } },
     );
     this.saveBinding(confirmed);
@@ -178,7 +186,7 @@ export class PersonalSyncService {
     return this.exclusive(async () => {
       const binding = this.binding();
       if (!binding || binding.id !== bindingId) throw new ShadowEdgeError('E_CONFIGURATION_BIND_NOT_FOUND', '当前工作区绑定不存在');
-      await this.deps.auth.authorized(`/v1/personal-sync/bindings/${bindingId}`, { method: 'DELETE' });
+      await this.authorized(`/v1/personal-sync/bindings/${bindingId}`, { method: 'DELETE' });
       this.deps.db.transaction(() => {
         this.deps.db.db.prepare('DELETE FROM meta WHERE key IN (?,?,?,?,?,?,?)').run(
           META_BINDING, META_IDEMPOTENCY, META_STAGING, META_CHANGE_SEQ, META_LAST_SYNC,
@@ -249,13 +257,13 @@ export class PersonalSyncService {
       this.deps.transfer.replaceAll(resources);
       const idempotencyKey = randomUUID();
       const manifestHash = hashSyncManifest([...latest.values()]);
-      const binding = await this.deps.auth.authorized<ConfigurationBinding>('/v1/personal-sync/bindings', {
+      const binding = await this.authorized<ConfigurationBinding>('/v1/personal-sync/bindings', {
         method: 'POST', body: {
           localWorkspaceId: this.deps.localWorkspaceId, deviceId: session.deviceId, idempotencyKey,
           configSchemaVersion: 1, manifestHash, resourceCounts: this.deps.transfer.counts(),
         },
       });
-      const confirmed = await this.deps.auth.authorized<ConfigurationBinding>(
+      const confirmed = await this.authorized<ConfigurationBinding>(
         `/v1/personal-sync/bindings/${binding.id}/confirm`, { method: 'POST', body: { manifestHash } },
       );
       this.saveBinding(confirmed);
@@ -269,10 +277,10 @@ export class PersonalSyncService {
   }
 
   private async ensureDeviceKey(workspaceId: Uuid): Promise<SyncDeviceState> {
-    let state = await this.deps.auth.authorized<SyncDeviceState>('/v1/personal-sync/state');
+    let state = await this.authorized<SyncDeviceState>('/v1/personal-sync/state');
     if (state.keyStatus === 'ready' && this.deps.keys.hasWorkspaceKey(workspaceId)) return state;
     const registration = this.deps.keys.registrationForExisting(workspaceId);
-    state = await this.deps.auth.authorized<SyncDeviceState>('/v1/personal-sync/devices/current', {
+    state = await this.authorized<SyncDeviceState>('/v1/personal-sync/devices/current', {
       method: 'PUT', body: registration,
     });
     if (!state.wrappedWorkspaceKey) {
@@ -332,7 +340,7 @@ export class PersonalSyncService {
         deleted ? null : resource.value, deleted),
       baseChangeSeq,
     }));
-    const result = await this.deps.auth.authorized<{ latestChangeSeq: number }>('/v1/personal-sync/changes', {
+    const result = await this.authorized<{ latestChangeSeq: number }>('/v1/personal-sync/changes', {
       method: 'POST', body: { baseChangeSeq, objects },
     });
     const pendingByKey = new Map(pending.map((item) => [
@@ -381,7 +389,7 @@ export class PersonalSyncService {
     const objects: SyncObject[] = [];
     let cursor = after;
     do {
-      const page = await this.deps.auth.authorized<PullResponse>('/v1/personal-sync/changes', {
+      const page = await this.authorized<PullResponse>('/v1/personal-sync/changes', {
         query: { after: String(cursor), limit: '200' },
       });
       objects.push(...page.objects);
