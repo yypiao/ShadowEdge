@@ -39,6 +39,12 @@ export interface RpaPage {
   locator(selector: string): RpaLocator;
   frameLocator(selector: string): RpaFrameLocator;
   screenshot(options: { path: string; fullPage: boolean; type: 'png' }): Promise<Uint8Array>;
+  /**
+   * 在页面主世界执行函数（script 节点使用）。
+   * 函数由 Playwright/Patchright 序列化后注入浏览器，不能捕获 Node 侧闭包；
+   * 只能通过 arg 传入可 JSON 序列化的数据。
+   */
+  evaluate<R>(pageFunction: (arg: unknown) => R | Promise<R>, arg?: unknown): Promise<R>;
   bringToFront(): Promise<void>;
   waitForEvent(event: 'download', options: { timeout: number }): Promise<RpaDownload>;
   /** 硬取消时关闭当前 RPA 页面，使未结束的 CDP 调用失败并落定。 */

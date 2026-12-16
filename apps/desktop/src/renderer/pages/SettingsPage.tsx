@@ -7,10 +7,10 @@ import { PageHeader } from '../components/PageHeader.js';
 import { toastError, useStore } from '../store.js';
 
 interface SettingsPageProps {
-  onAuthenticated: (session: AuthSessionInfo, message: string) => void;
+  onAuthenticated?: (session: AuthSessionInfo, message: string) => void;
 }
 
-export function SettingsPage({ onAuthenticated }: SettingsPageProps) {
+export function SettingsPage({ onAuthenticated }: SettingsPageProps = {}) {
   const { toast } = useStore();
   const [runtime, setRuntime] = useState<KernelRuntimeStatus>();
   const [distribution, setDistribution] = useState<KernelDistributionStatus>();

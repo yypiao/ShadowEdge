@@ -277,6 +277,47 @@ const check: RpaNodeExecutor = async (execution) => {
   await locator.setChecked(optionalBoolean(execution, 'checked', true), { timeout });
 };
 
+const MAX_SCRIPT_CODE_LENGTH = 512 * 1024;
+
+/** 对 script 节点的结构化 input 递归做字符串插值，数字/布尔/空值原样保留。 */
+function interpolateDeep(value: unknown, execution: RpaNodeExecution): unknown {
+  if (typeof value === 'string') return interpolate(value, execution);
+  if (Array.isArray(value)) return value.map((item) => interpolateDeep(item, execution));
+  if (value !== null && typeof value === 'object') {
+    return Object.fromEntries(
+      Object.entries(value as Record<string, unknown>).map(([entryKey, entryValue]) => [
+        entryKey,
+        interpolateDeep(entryValue, execution),
+      ]),
+    );
+  }
+  return value;
+}
+
+const script: RpaNodeExecutor = async (execution) => {
+  const key = requiredString(execution, 'key');
+  const rawCode = requiredString(execution, 'code');
+  if (rawCode.length > MAX_SCRIPT_CODE_LENGTH) {
+    throw nodeError(execution.node, 'script 节点 code 长度不能超过 512KB');
+  }
+  // 支持 {{inputs.xxx}} / {{outputs.xxx}} 插值；普通花括号不会被触碰。
+  const code = interpolate(rawCode, execution);
+  const input = interpolateDeep(execution.node.params.input ?? null, execution);
+  // IIFE 包装：用户代码拥有独立函数作用域，可自由声明 input/document 等同名变量，
+  // 不会与注入参数冲突；new Function 无 Node 侧闭包，可被 Playwright 安全序列化注入页面主世界。
+  const fn = new Function(
+    'input',
+    `"use strict";\nreturn (async function () {\n${code}\n})();`,
+  ) as (arg: unknown) => unknown | Promise<unknown>;
+  const result = await execution.page.evaluate(fn, input);
+  execution.outputs[key] =
+    result === null || result === undefined
+      ? null
+      : typeof result === 'string'
+        ? result
+        : JSON.stringify(result);
+};
+
 const upload: RpaNodeExecutor = async (execution) => {
   const locator = await resolveTargetLocator(execution, { visible: false, enabled: false, stable: false });
   await locator.setInputFiles(requiredString(execution, 'path'), {
@@ -368,6 +409,7 @@ export const nodeExecutors: ReadonlyMap<RpaNodeKind, RpaNodeExecutor> = new Map(
   ['screenshot', screenshot],
   ['select', select],
   ['check', check],
+  ['script', script],
   ['upload', upload],
   ['download', download],
   ['newTab', newTab],

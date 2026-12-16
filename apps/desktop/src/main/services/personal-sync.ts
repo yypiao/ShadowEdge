@@ -305,13 +305,42 @@ export class PersonalSyncService {
       // 开发阶段采用云端优先：较新的云端 revision 直接覆盖本地未上传修改。
       accepted.push(object);
     }
-    if (accepted.some((object) => !object.deleted) && (await this.deps.activeProfileIds()).length > 0) {
-      throw new ShadowEdgeError('E_PROFILE_BUSY', '云端有配置更新，请先停止全部环境再应用');
+    if (accepted.length === 0) {
+      this.deps.db.db.prepare('DELETE FROM sync_conflicts').run();
+      this.setMeta(META_CHANGE_SEQ, String(objects.at(-1)?.changeSeq ?? after));
+      return 0;
     }
+    // 只有运行中环境自身的 profile 变更需要停机：指纹、内核等字段的交互式编辑同样禁止运行中修改；
+    // 交互入口也禁止把运行中环境移入回收站或永久删除，云端硬删会让仍在运行的浏览器直接从列表消失。
+    // 代理、分组、凭据、自动化与资源路由只落库、下次启动生效，运行中应用不会扰动正在使用的浏览器。
+    const activeIds = new Set(await this.deps.activeProfileIds());
+    const blocked = accepted.filter((object) =>
+      object.resourceType === 'profile' && activeIds.has(object.resourceId));
+    if (blocked.length > 0) {
+      const blockedSet = new Set(blocked);
+      const applied = accepted.filter((object) => !blockedSet.has(object));
+      if (applied.length > 0) this.applyPulledObjects(objects, applied, states, after, false);
+      // 被挡住的 profile 不推进 revision 与游标；停止对应环境后的下一轮同步会重新拉取并应用。
+      const names = this.profileNames(blocked.map((object) => object.resourceId));
+      const kind = blocked.some((object) => object.deleted) ? '配置变更（含删除）' : '配置更新';
+      throw new ShadowEdgeError(
+        'E_PROFILE_BUSY',
+        `云端有运行中环境（${names}）的${kind}，请停止对应环境后再同步；其他配置已应用`,
+      );
+    }
+    this.applyPulledObjects(objects, accepted, states, after, true);
+    return accepted.length;
+  }
+
+  /** 落库已接受的云端对象；advanceCursor 为 false 时保留游标与冲突，供部分应用后的下一轮重试。 */
+  private applyPulledObjects(
+    allObjects: SyncObject[], accepted: SyncObject[], states: Map<string, ResourceState>,
+    fallbackSeq: number, advanceCursor: boolean,
+  ): void {
     const resources = accepted.filter((object) => !object.deleted).map((object) => this.decrypt(object));
     const deletions = accepted.filter((object) => object.deleted).map((object) => ({
       resourceType: object.resourceType, resourceId: object.resourceId,
-      locator: states.get(resourceKey(object.resourceType, object.resourceId))?.locator ?? this.routeLocator(objects, object),
+      locator: states.get(resourceKey(object.resourceType, object.resourceId))?.locator ?? this.routeLocator(allObjects, object),
     }));
     this.deps.db.transaction(() => {
       this.deps.transfer.apply(resources, deletions);
@@ -320,13 +349,21 @@ export class PersonalSyncService {
         const key = resourceKey(object.resourceType, object.resourceId);
         const local = afterApply.get(key);
         this.saveResourceState(object.resourceType, object.resourceId, object.revision, local ? configurationContentHash(local) : '',
-          local ? this.locator(local) : states.get(key)?.locator ?? this.routeLocator(objects, object), object.deleted);
+          local ? this.locator(local) : states.get(key)?.locator ?? this.routeLocator(allObjects, object), object.deleted);
       }
-      // 未被接受的冲突记录只可能是已过期的共同基线，不再阻塞后续上传。
-      this.deps.db.db.prepare('DELETE FROM sync_conflicts').run();
-      this.setMeta(META_CHANGE_SEQ, String(objects.at(-1)?.changeSeq ?? after));
+      if (advanceCursor) {
+        // 未被接受的冲突记录只可能是已过期的共同基线，不再阻塞后续上传。
+        this.deps.db.db.prepare('DELETE FROM sync_conflicts').run();
+        this.setMeta(META_CHANGE_SEQ, String(allObjects.at(-1)?.changeSeq ?? fallbackSeq));
+      }
     });
-    return accepted.length;
+  }
+
+  private profileNames(ids: Uuid[]): string {
+    const nameById = new Map(this.deps.transfer.list()
+      .filter((resource): resource is Extract<ConfigurationResourcePayload, { resourceType: 'profile' }> => resource.resourceType === 'profile')
+      .map((resource) => [resource.resourceId, resource.value.name]));
+    return ids.map((id) => nameById.get(id) ?? id).join('、');
   }
 
   private async pushChanges(): Promise<number> {

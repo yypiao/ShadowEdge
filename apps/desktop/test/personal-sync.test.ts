@@ -2,8 +2,9 @@ import { randomUUID } from 'node:crypto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ShadowEdgeError } from '@shadowedge/core';
 import { EnvelopeCrypto, generateDeviceKeyPair, generateWorkspaceKey, unwrapWorkspaceKeyForDevice, wrapWorkspaceKeyForDevice } from '@shadowedge/crypto';
+import { generateFingerprint } from '@shadowedge/fingerprint';
 import type {
-  AuthSessionInfo, ConfigurationBinding, ConfigurationResourcePayload, ProfileGroup,
+  AuthSessionInfo, BrowserProfile, ConfigurationBinding, ConfigurationResourcePayload, ProfileGroup,
   SyncDeviceState, SyncObjectInput,
 } from '@shadowedge/core';
 import { sealSyncObject } from '@shadowedge/sync';
@@ -19,6 +20,13 @@ const group = (name: string): ProfileGroup => ({
 });
 const payload = (value: ProfileGroup): ConfigurationResourcePayload => ({
   resourceType: 'profile-group', resourceId: value.id, value,
+});
+const profileValue = (id: string, name: string): BrowserProfile => ({
+  id, orgId: 'org-test', name, tags: [], kernel: 'chromium-patched',
+  fingerprint: generateFingerprint({ seed: id }),
+  ownerId: 'owner-test', sharedWith: [],
+  storage: { userDataDir: `profiles/${id}` },
+  startupUrls: [], status: 'idle', createdAt: now, updatedAt: now,
 });
 
 describe('账号中心同步', () => {
@@ -177,6 +185,223 @@ describe('账号中心同步', () => {
     });
     expect(resources[0]?.value).toMatchObject({ name: '云端最新版本' });
     expect(await service.getStatus()).toMatchObject({ conflictCount: 0, pendingResources: 0 });
+  });
+
+  it('运行中的环境不阻塞其他环境与分组等云端更新', async () => {
+    db = openDatabase(':memory:');
+    const workspaceId = randomUUID();
+    const localWorkspaceId = randomUUID();
+    const workspaceKey = generateWorkspaceKey();
+    const crypto = new EnvelopeCrypto(workspaceKey);
+    const session: AuthSessionInfo = {
+      user: { id: randomUUID(), email: 'test@example.com', displayName: 'Test', status: 'active', createdAt: now, updatedAt: now },
+      workspace: { id: workspaceId, ownerUserId: randomUUID(), createdAt: now },
+      deviceId: randomUUID(), accessExpiresAt: now,
+    };
+    const runningProfileId = randomUUID();
+    const otherProfileId = randomUUID();
+    const otherGroup = group('云端新分组');
+    const cloudObjects = [
+      { ...sealSyncObject(crypto, workspaceId, 'profile', otherProfileId, 2, profileValue(otherProfileId, '云端新环境')), changeSeq: 2 },
+      { ...sealSyncObject(crypto, workspaceId, 'profile-group', otherGroup.id, 2, otherGroup), changeSeq: 3 },
+    ];
+    const binding: ConfigurationBinding = {
+      id: randomUUID(), userId: session.user.id, workspaceId, localWorkspaceId,
+      deviceId: session.deviceId, idempotencyKey: randomUUID(), configSchemaVersion: 1,
+      manifestHash: '0'.repeat(64), resourceCounts: { profiles: 1, proxies: 0, profileGroups: 0, rpaWorkflows: 0 },
+      status: 'bound', createdAt: now, confirmedAt: now,
+    };
+    db.db.prepare('INSERT INTO meta (key,value) VALUES (?,?)').run('personal_sync_binding', JSON.stringify(binding));
+    db.db.prepare('INSERT INTO meta (key,value) VALUES (?,?)').run('personal_sync_change_seq', '1');
+    for (const [type, id] of [['profile', otherProfileId], ['profile-group', otherGroup.id]] as const) {
+      db.db.prepare(`INSERT INTO sync_resource_state
+        (resource_type,resource_id,revision,content_hash,locator,deleted,updated_at)
+        VALUES (?,?,?,?,?,?,?)`).run(type, id, 1, 'a'.repeat(64), null, 0, now);
+    }
+    const applied: string[] = [];
+    const auth = {
+      getSession: () => session,
+      authorized: async <T>(path: string, options: { method?: string } = {}): Promise<T> => {
+        if (path === '/v1/personal-sync/state') return { keyStatus: 'ready', latestChangeSeq: 1 } as T;
+        if (path === '/v1/personal-sync/changes' && !options.method) {
+          return { objects: cloudObjects, nextChangeSeq: 3, hasMore: false } as T;
+        }
+        if (path === '/v1/personal-sync/changes' && options.method === 'POST') return { latestChangeSeq: 3 } as T;
+        throw new Error(`未预期的请求：${options.method ?? 'GET'} ${path}`);
+      },
+    } as AuthClient;
+    const keys = { hasWorkspaceKey: () => true, crypto: () => crypto } as WorkspaceKeys;
+    const transfer = {
+      list: () => [],
+      counts: () => ({ profiles: 0, proxies: 0, profileGroups: 0, rpaWorkflows: 0 }),
+      apply: (incoming: ConfigurationResourcePayload[]) => {
+        for (const item of incoming) applied.push(`${item.resourceType}:${item.resourceId}`);
+      },
+    } as ConfigurationTransfer;
+    const service = new PersonalSyncService({
+      auth, keys, transfer, db, localWorkspaceId,
+      activeProfileIds: async () => [runningProfileId],
+    });
+
+    const result = await service.syncNow();
+    expect(result.pulled).toBe(2);
+    expect(applied).toContain(`profile:${otherProfileId}`);
+    expect(applied).toContain(`profile-group:${otherGroup.id}`);
+    expect((await service.getStatus()).lastError).toBeUndefined();
+  });
+
+  it('云端更新涉及运行中环境自身时只暂缓该环境，其余先应用并给出定向提示', async () => {
+    db = openDatabase(':memory:');
+    const workspaceId = randomUUID();
+    const localWorkspaceId = randomUUID();
+    const workspaceKey = generateWorkspaceKey();
+    const crypto = new EnvelopeCrypto(workspaceKey);
+    const session: AuthSessionInfo = {
+      user: { id: randomUUID(), email: 'test@example.com', displayName: 'Test', status: 'active', createdAt: now, updatedAt: now },
+      workspace: { id: workspaceId, ownerUserId: randomUUID(), createdAt: now },
+      deviceId: randomUUID(), accessExpiresAt: now,
+    };
+    const runningProfileId = randomUUID();
+    const localProfileResource: ConfigurationResourcePayload = {
+      resourceType: 'profile', resourceId: runningProfileId, value: profileValue(runningProfileId, '运行中的环境'),
+    };
+    const otherGroup = group('云端新分组');
+    const cloudObjects = [
+      { ...sealSyncObject(crypto, workspaceId, 'profile', runningProfileId, 2, profileValue(runningProfileId, '云端改名')), changeSeq: 2 },
+      { ...sealSyncObject(crypto, workspaceId, 'profile-group', otherGroup.id, 2, otherGroup), changeSeq: 3 },
+    ];
+    const binding: ConfigurationBinding = {
+      id: randomUUID(), userId: session.user.id, workspaceId, localWorkspaceId,
+      deviceId: session.deviceId, idempotencyKey: randomUUID(), configSchemaVersion: 1,
+      manifestHash: '0'.repeat(64), resourceCounts: { profiles: 1, proxies: 0, profileGroups: 0, rpaWorkflows: 0 },
+      status: 'bound', createdAt: now, confirmedAt: now,
+    };
+    db.db.prepare('INSERT INTO meta (key,value) VALUES (?,?)').run('personal_sync_binding', JSON.stringify(binding));
+    db.db.prepare('INSERT INTO meta (key,value) VALUES (?,?)').run('personal_sync_change_seq', '1');
+    for (const [type, id] of [['profile', runningProfileId], ['profile-group', otherGroup.id]] as const) {
+      db.db.prepare(`INSERT INTO sync_resource_state
+        (resource_type,resource_id,revision,content_hash,locator,deleted,updated_at)
+        VALUES (?,?,?,?,?,?,?)`).run(type, id, 1, 'a'.repeat(64), null, 0, now);
+    }
+    let activeIds: string[] = [runningProfileId];
+    const applied: string[] = [];
+    const auth = {
+      getSession: () => session,
+      authorized: async <T>(path: string, options: { method?: string } = {}): Promise<T> => {
+        if (path === '/v1/personal-sync/state') return { keyStatus: 'ready', latestChangeSeq: 1 } as T;
+        if (path === '/v1/personal-sync/changes' && !options.method) {
+          return { objects: cloudObjects, nextChangeSeq: 3, hasMore: false } as T;
+        }
+        if (path === '/v1/personal-sync/changes' && options.method === 'POST') return { latestChangeSeq: 3 } as T;
+        throw new Error(`未预期的请求：${options.method ?? 'GET'} ${path}`);
+      },
+    } as AuthClient;
+    const keys = { hasWorkspaceKey: () => true, crypto: () => crypto } as WorkspaceKeys;
+    const transfer = {
+      list: () => [localProfileResource],
+      counts: () => ({ profiles: 1, proxies: 0, profileGroups: 0, rpaWorkflows: 0 }),
+      apply: (incoming: ConfigurationResourcePayload[]) => {
+        for (const item of incoming) applied.push(`${item.resourceType}:${item.resourceId}`);
+      },
+    } as ConfigurationTransfer;
+    const service = new PersonalSyncService({
+      auth, keys, transfer, db, localWorkspaceId,
+      activeProfileIds: async () => activeIds,
+    });
+
+    await expect(service.syncNow()).rejects.toMatchObject({
+      code: 'E_PROFILE_BUSY',
+      message: expect.stringContaining('运行中的环境'),
+    });
+    expect(applied).toEqual([`profile-group:${otherGroup.id}`]);
+    expect(db.db.prepare("SELECT value FROM meta WHERE key='personal_sync_change_seq'").get())
+      .toMatchObject({ value: '1' });
+    expect(db.db.prepare('SELECT revision FROM sync_resource_state WHERE resource_type=? AND resource_id=?')
+      .get('profile', runningProfileId)).toMatchObject({ revision: 1 });
+    expect((await service.getStatus()).lastErrorKind).toBe('action');
+
+    activeIds = [];
+    await expect(service.syncNow()).resolves.toMatchObject({ pulled: 1 });
+    expect(applied).toContain(`profile:${runningProfileId}`);
+    expect((await service.getStatus()).lastError).toBeUndefined();
+  });
+
+  it('云端删除运行中环境时暂缓该删除，其余先应用，停环境后再同步完成删除', async () => {
+    db = openDatabase(':memory:');
+    const workspaceId = randomUUID();
+    const localWorkspaceId = randomUUID();
+    const workspaceKey = generateWorkspaceKey();
+    const crypto = new EnvelopeCrypto(workspaceKey);
+    const session: AuthSessionInfo = {
+      user: { id: randomUUID(), email: 'test@example.com', displayName: 'Test', status: 'active', createdAt: now, updatedAt: now },
+      workspace: { id: workspaceId, ownerUserId: randomUUID(), createdAt: now },
+      deviceId: randomUUID(), accessExpiresAt: now,
+    };
+    const runningProfileId = randomUUID();
+    const localProfileResource: ConfigurationResourcePayload = {
+      resourceType: 'profile', resourceId: runningProfileId, value: profileValue(runningProfileId, '待删除的运行环境'),
+    };
+    const otherGroup = group('云端新分组');
+    const cloudObjects = [
+      { ...sealSyncObject(crypto, workspaceId, 'profile', runningProfileId, 2, null, true), changeSeq: 2 },
+      { ...sealSyncObject(crypto, workspaceId, 'profile-group', otherGroup.id, 2, otherGroup), changeSeq: 3 },
+    ];
+    const binding: ConfigurationBinding = {
+      id: randomUUID(), userId: session.user.id, workspaceId, localWorkspaceId,
+      deviceId: session.deviceId, idempotencyKey: randomUUID(), configSchemaVersion: 1,
+      manifestHash: '0'.repeat(64), resourceCounts: { profiles: 1, proxies: 0, profileGroups: 0, rpaWorkflows: 0 },
+      status: 'bound', createdAt: now, confirmedAt: now,
+    };
+    db.db.prepare('INSERT INTO meta (key,value) VALUES (?,?)').run('personal_sync_binding', JSON.stringify(binding));
+    db.db.prepare('INSERT INTO meta (key,value) VALUES (?,?)').run('personal_sync_change_seq', '1');
+    for (const [type, id] of [['profile', runningProfileId], ['profile-group', otherGroup.id]] as const) {
+      db.db.prepare(`INSERT INTO sync_resource_state
+        (resource_type,resource_id,revision,content_hash,locator,deleted,updated_at)
+        VALUES (?,?,?,?,?,?,?)`).run(type, id, 1, 'a'.repeat(64), null, 0, now);
+    }
+    let activeIds: string[] = [runningProfileId];
+    const applied: string[] = [];
+    const removed: string[] = [];
+    const auth = {
+      getSession: () => session,
+      authorized: async <T>(path: string, options: { method?: string } = {}): Promise<T> => {
+        if (path === '/v1/personal-sync/state') return { keyStatus: 'ready', latestChangeSeq: 1 } as T;
+        if (path === '/v1/personal-sync/changes' && !options.method) {
+          return { objects: cloudObjects, nextChangeSeq: 3, hasMore: false } as T;
+        }
+        if (path === '/v1/personal-sync/changes' && options.method === 'POST') return { latestChangeSeq: 3 } as T;
+        throw new Error(`未预期的请求：${options.method ?? 'GET'} ${path}`);
+      },
+    } as AuthClient;
+    const keys = { hasWorkspaceKey: () => true, crypto: () => crypto } as WorkspaceKeys;
+    const transfer = {
+      list: () => [localProfileResource],
+      counts: () => ({ profiles: 1, proxies: 0, profileGroups: 0, rpaWorkflows: 0 }),
+      apply: (incoming: ConfigurationResourcePayload[], deletions: Array<{ resourceType: string; resourceId: string }> = []) => {
+        for (const item of incoming) applied.push(`${item.resourceType}:${item.resourceId}`);
+        for (const item of deletions) removed.push(`${item.resourceType}:${item.resourceId}`);
+      },
+    } as ConfigurationTransfer;
+    const service = new PersonalSyncService({
+      auth, keys, transfer, db, localWorkspaceId,
+      activeProfileIds: async () => activeIds,
+    });
+
+    await expect(service.syncNow()).rejects.toMatchObject({
+      code: 'E_PROFILE_BUSY',
+      message: expect.stringContaining('待删除的运行环境'),
+    });
+    expect(applied).toEqual([`profile-group:${otherGroup.id}`]);
+    expect(removed).toEqual([]);
+    expect(db.db.prepare("SELECT value FROM meta WHERE key='personal_sync_change_seq'").get())
+      .toMatchObject({ value: '1' });
+    expect(db.db.prepare('SELECT revision FROM sync_resource_state WHERE resource_type=? AND resource_id=?')
+      .get('profile', runningProfileId)).toMatchObject({ revision: 1 });
+
+    activeIds = [];
+    await expect(service.syncNow()).resolves.toMatchObject({ pulled: 1 });
+    expect(removed).toContain(`profile:${runningProfileId}`);
+    expect((await service.getStatus()).lastError).toBeUndefined();
   });
 
   it('设备授权不包含明文工作区密钥，其他设备无法解开', () => {

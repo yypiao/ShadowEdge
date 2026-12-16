@@ -29,6 +29,7 @@ import { KernelReleaseClient } from './services/kernel-release-client.js';
 import { KernelUpdateService } from './services/kernel-update-service.js';
 import { selectKernelPackageDialog } from './services/kernel-distribution-dialog.js';
 import { RpaRepository } from './services/rpa-repository.js';
+import { RpaBridgeServer } from './services/rpa-bridge-server.js';
 import { StorageStateRepository } from './services/storage-state-repository.js';
 import { readProfileBackupDialog, saveProfileBackupDialog } from './services/backup-dialog.js';
 import { saveProfileInventoryDialog } from './services/inventory-export-dialog.js';
@@ -59,7 +60,9 @@ if (!app.commandLine.hasSwitch('user-data-dir')) {
   const developmentData = join(appData, '@shadowedge', 'desktop');
   const packagedData = join(appData, 'ShadowEdge');
   const dataDir = app.isPackaged
-    ? !existsSync(packagedData) && existsSync(developmentData) ? developmentData : packagedData
+    ? !existsSync(packagedData) && existsSync(developmentData)
+      ? developmentData
+      : packagedData
     : developmentData;
   app.setPath('userData', dataDir);
 }
@@ -77,6 +80,7 @@ let activeProfiles: ProfileRepository | undefined;
 let activeSessions: SessionRepository | undefined;
 let closeActiveProfiles: (() => Promise<void>) | undefined;
 let closeActiveRpaScheduler: (() => Promise<void>) | undefined;
+let closeActiveRpaBridge: (() => Promise<void>) | undefined;
 let closeActiveProxyRecovery: (() => void) | undefined;
 let closeActivePersonalSync: (() => void) | undefined;
 let shutdownStarted = false;
@@ -147,26 +151,39 @@ function createWindow(): void {
 function bundledKernelRuntime(): { version: string; executablePath: string } | undefined {
   if (!app.isPackaged) return undefined;
   try {
-    const value: unknown = JSON.parse(readFileSync(join(process.resourcesPath, 'kernel', 'manifest.json'), 'utf8'));
-    if (typeof value !== 'object' || value === null || Array.isArray(value)) throw new Error('manifest');
+    const value: unknown = JSON.parse(
+      readFileSync(join(process.resourcesPath, 'kernel', 'manifest.json'), 'utf8'),
+    );
+    if (typeof value !== 'object' || value === null || Array.isArray(value))
+      throw new Error('manifest');
     const version = (value as Record<string, unknown>).version;
     if (typeof version !== 'string' || !version) throw new Error('version');
-    const executablePath = join(process.resourcesPath, 'kernel', 'Chromium.app', 'Contents', 'MacOS', 'Chromium');
+    const executablePath = join(
+      process.resourcesPath,
+      'kernel',
+      'Chromium.app',
+      'Contents',
+      'MacOS',
+      'Chromium',
+    );
     return { version, executablePath };
   } catch (error) {
-    throw new ShadowEdgeError('E_KERNEL_PACKAGE_INVALID', '安装包内置 Chromium 清单缺失或损坏', { cause: error });
+    throw new ShadowEdgeError('E_KERNEL_PACKAGE_INVALID', '安装包内置 Chromium 清单缺失或损坏', {
+      cause: error,
+    });
   }
 }
 
 function ensureMetaId(handle: ShadowEdgeDb, key: string): string {
-  const existing = handle.db.prepare('SELECT value FROM meta WHERE key=?').get(key) as { value?: string } | undefined;
+  const existing = handle.db.prepare('SELECT value FROM meta WHERE key=?').get(key) as
+    { value?: string } | undefined;
   if (typeof existing?.value === 'string' && existing.value) return existing.value;
   const value = randomUUID();
   handle.db.prepare('INSERT INTO meta (key,value) VALUES (?,?)').run(key, value);
   return value;
 }
 
-function registerIpc(): void {
+async function registerIpc(): Promise<void> {
   const dataDir = app.getPath('userData');
   const handle = openDatabase(join(dataDir, 'shadowedge.db'));
   const localWorkspaceId = ensureMetaId(handle, 'local_workspace_id');
@@ -175,9 +192,15 @@ function registerIpc(): void {
   if (migratedProxyIds.size > 0) {
     logger.info('已为历史代理分配独立 UUID', { count: migratedProxyIds.size });
   }
-  handle.db.prepare('UPDATE profiles SET workspace_id=? WHERE workspace_id IS NULL').run(localWorkspaceId);
-  handle.db.prepare('UPDATE proxies SET workspace_id=? WHERE workspace_id IS NULL').run(localWorkspaceId);
-  handle.db.prepare('UPDATE profile_groups SET workspace_id=? WHERE workspace_id IS NULL').run(localWorkspaceId);
+  handle.db
+    .prepare('UPDATE profiles SET workspace_id=? WHERE workspace_id IS NULL')
+    .run(localWorkspaceId);
+  handle.db
+    .prepare('UPDATE proxies SET workspace_id=? WHERE workspace_id IS NULL')
+    .run(localWorkspaceId);
+  handle.db
+    .prepare('UPDATE profile_groups SET workspace_id=? WHERE workspace_id IS NULL')
+    .run(localWorkspaceId);
   const profiles = new ProfileRepository(handle);
   const keyring = loadKeyring(dataDir);
   const rpaRepo = new RpaRepository(handle, keyring);
@@ -200,11 +223,14 @@ function registerIpc(): void {
     });
   }
 
-  const trustedKernelKey = process.env.SHADOWEDGE_KERNEL_PUBLIC_KEY ??
+  const trustedKernelKey =
+    process.env.SHADOWEDGE_KERNEL_PUBLIC_KEY ??
     (process.env.SHADOWEDGE_KERNEL_PUBLIC_KEY_PATH
       ? readFileSync(process.env.SHADOWEDGE_KERNEL_PUBLIC_KEY_PATH, 'utf8')
       : undefined);
-  const kernelDistribution = new KernelDistributionService(dataDir, { publicKey: trustedKernelKey });
+  const kernelDistribution = new KernelDistributionService(dataDir, {
+    publicKey: trustedKernelKey,
+  });
   const bundledKernel = bundledKernelRuntime();
   let preservedBundledVersion: string | undefined;
   if (bundledKernel) {
@@ -220,7 +246,8 @@ function registerIpc(): void {
   const kernelRuntime = new KernelRuntimeService(
     dataDir,
     process.env,
-    (version) => version ? kernelDistribution.verifyVersion(version) : kernelDistribution.verifyActive(),
+    (version) =>
+      version ? kernelDistribution.verifyVersion(version) : kernelDistribution.verifyActive(),
     (version) => {
       if (version) return kernelDistribution.getExecutablePath(version);
       const status = kernelDistribution.getStatus();
@@ -253,19 +280,34 @@ function registerIpc(): void {
   );
   const workspaceKeys = new WorkspaceKeys(new SecureJsonStore(dataDir, 'workspace-keys'));
   const configurationTransfer = new ConfigurationTransfer({
-    db: handle, profileRepo: profiles, proxyRepo, accountRepo, groupRepo, rpaRepo, profilesDir, localWorkspaceId,
+    db: handle,
+    profileRepo: profiles,
+    proxyRepo,
+    accountRepo,
+    groupRepo,
+    rpaRepo,
+    profilesDir,
+    localWorkspaceId,
   });
   const personalSync = new PersonalSyncService({
-    auth: authClient, keys: workspaceKeys, transfer: configurationTransfer, db: handle, localWorkspaceId,
+    auth: authClient,
+    keys: workspaceKeys,
+    transfer: configurationTransfer,
+    db: handle,
+    localWorkspaceId,
     activeProfileIds: async () => activeKernel?.listActive() ?? [],
-    onChanged: () => sendRendererEvent(mainWindow, 'configurationBinding:changed', personalSync.getBindingView()),
+    onChanged: () =>
+      sendRendererEvent(mainWindow, 'configurationBinding:changed', personalSync.getBindingView()),
   });
   personalSync.startAutoSync();
   closeActivePersonalSync = () => personalSync.stopAutoSync();
 
   const storageStateRepo = new StorageStateRepository(handle, keyring);
   const profileStateSync = new ProfileStateSyncService({
-    auth: authClient, keys: workspaceKeys, states: storageStateRepo, db: handle,
+    auth: authClient,
+    keys: workspaceKeys,
+    states: storageStateRepo,
+    db: handle,
   });
 
   const kernelUpdate = new KernelUpdateService({
@@ -273,7 +315,7 @@ function registerIpc(): void {
     releases: new KernelReleaseClient(authClient, app.getVersion()),
     getCurrentVersion: () => kernelDistribution.getStatus().activeVersion,
     install: async (archivePath) => {
-      if ((await activeKernel?.listActive() ?? []).length > 0) {
+      if (((await activeKernel?.listActive()) ?? []).length > 0) {
         throw new ShadowEdgeError('E_PROFILE_BUSY', '请先停止全部环境，再安装并切换内核');
       }
       return kernelDistribution.install(archivePath);
@@ -356,6 +398,23 @@ function registerIpc(): void {
     });
   }
 
+  const bridgeEnabled = process.env.JUNJIE_RPA_BRIDGE_ENABLED !== '0';
+  const bridgePort = Number(process.env.JUNJIE_RPA_BRIDGE_PORT ?? '0');
+  const rpaBridge = new RpaBridgeServer({
+    enabled: bridgeEnabled,
+    handlers,
+    logger,
+    appVersion: app.getVersion(),
+    discoveryPath: join(dataDir, 'rpa-bridge.json'),
+    port: Number.isFinite(bridgePort) ? bridgePort : 0,
+    token: process.env.JUNJIE_RPA_BRIDGE_TOKEN || undefined,
+  });
+  const bridgeInfo = await rpaBridge.start();
+  if (bridgeInfo) {
+    closeActiveRpaBridge = () => rpaBridge.stop();
+    logger.info('本地 RPA Bridge 已就绪', { ...bridgeInfo });
+  }
+
   // 已登录工作区启动后立即全量对账；此后由配置变更触发增量同步，每小时再全量对账。
   if (authClient.getSession()) {
     void personalSync.syncAfterLogin().catch((error: unknown) => {
@@ -370,15 +429,18 @@ app.on('second-instance', () => {
   if (!focusMainWindow(mainWindow) && app.isReady() && !shutdownStarted) createWindow();
 });
 
-if (singleInstance) app.whenReady().then(() => {
-  registerRendererProtocol();
-  registerIpc();
-  createWindow();
+if (singleInstance)
+  app.whenReady().then(() => {
+    registerRendererProtocol();
+    void registerIpc().catch((error: unknown) => {
+      logger.error('主进程初始化失败', { error: String(error) });
+    });
+    createWindow();
 
-  app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) createWindow();
+    app.on('activate', () => {
+      if (BrowserWindow.getAllWindows().length === 0) createWindow();
+    });
   });
-});
 
 app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') app.quit();
@@ -392,6 +454,7 @@ app.on('before-quit', (event) => {
     try {
       closeActiveProxyRecovery?.();
       closeActivePersonalSync?.();
+      await closeActiveRpaBridge?.();
       await closeActiveRpaScheduler?.();
     } catch (error) {
       logger.error('退出时停止 RPA 定时调度失败', { error: String(error) });

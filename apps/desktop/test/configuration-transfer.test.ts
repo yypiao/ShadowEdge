@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import type { BrowserProfile } from '@shadowedge/core';
+import type { BrowserProfile, ConfigurationResourcePayload } from '@shadowedge/core';
 import { EnvelopeCrypto } from '@shadowedge/crypto';
 import { generateFingerprint } from '@shadowedge/fingerprint';
 import { AccountRepository } from '../src/main/services/account-repository.js';
@@ -37,6 +37,8 @@ describe('个人配置资源的账号二步验证往返', () => {
   beforeEach(() => {
     dir = mkdtempSync(join(tmpdir(), 'shadowedge-configuration-transfer-'));
     source = openDatabase(':memory:');
+    // 每个用例独立的 target，避免 afterEach 复用上一个用例已关闭的句柄
+    target = undefined;
   });
 
   afterEach(() => {
@@ -94,5 +96,39 @@ describe('个人配置资源的账号二步验证往返', () => {
     const rawPasskey = target.db.prepare('SELECT * FROM passkey_credentials').get();
     expect(JSON.stringify(rawPasskey)).not.toContain(PASSKEY_PRIVATE_KEY);
     expect(JSON.stringify(rawPasskey)).not.toContain('backup-user-handle');
+  });
+
+  it('云端 profile 更新在环境运行中保留实时状态与数据目录，新环境仍走标准路径', () => {
+    const crypto = new EnvelopeCrypto(KEK);
+    const profiles = new ProfileRepository(source);
+    const running = makeProfile();
+    profiles.save({ ...running, status: 'running' });
+    const transfer = new ConfigurationTransfer({
+      db: source, profileRepo: profiles, proxyRepo: new ProxyRepository(source, crypto),
+      accountRepo: new AccountRepository(source, crypto), groupRepo: new GroupRepository(source),
+      rpaRepo: new RpaRepository(source, crypto),
+      profilesDir: join(dir, 'source-profiles'), localWorkspaceId: 'source-workspace',
+    });
+
+    const cloudUpdate: ConfigurationResourcePayload = {
+      resourceType: 'profile', resourceId: running.id,
+      value: { ...running, name: '云端新名称', status: 'idle', updatedAt: new Date().toISOString() },
+    };
+    transfer.apply([cloudUpdate], []);
+
+    const updated = profiles.get(running.id);
+    expect(updated?.name).toBe('云端新名称');
+    expect(updated?.status).toBe('running');
+    expect(updated?.storage).toEqual(running.storage);
+
+    const freshId = 'sync-fresh-profile';
+    transfer.apply([{
+      resourceType: 'profile',
+      resourceId: freshId,
+      value: { ...running, id: freshId, name: '云端新环境', status: 'idle' },
+    }], []);
+    const fresh = profiles.get(freshId);
+    expect(fresh?.status).toBe('idle');
+    expect(fresh?.storage).toEqual({ userDataDir: join(dir, 'source-profiles', freshId) });
   });
 });

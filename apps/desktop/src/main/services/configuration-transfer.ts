@@ -123,9 +123,14 @@ export class ConfigurationTransfer {
       }
       case 'profile': {
         const profile = resource.value;
+        // 云端更新可能在环境运行中到达：保留内核持有的实时状态与现有数据目录。
+        // 状态由浏览器退出回调统一回写；存储目录不能改指尚未 materialize 的标准路径，否则下次启动会丢失登录态。
+        const existing = this.deps.profileRepo.list().find((item) => item.id === profile.id);
         this.deps.profileRepo.save({
-          ...profile, workspaceId: this.deps.localWorkspaceId, status: 'idle',
-          storage: { userDataDir: join(this.deps.profilesDir, profile.id) },
+          ...profile,
+          workspaceId: this.deps.localWorkspaceId,
+          status: existing?.status ?? 'idle',
+          storage: existing?.storage ?? { userDataDir: join(this.deps.profilesDir, profile.id) },
         });
         break;
       }

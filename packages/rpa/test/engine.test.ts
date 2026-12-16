@@ -115,6 +115,12 @@ class FakePage implements RpaPage {
     writeFileSync(options.path, 'fake-png');
     return new Uint8Array([1]);
   }
+  readonly evaluations: Array<{ source: string; input: unknown }> = [];
+  async evaluate<R>(pageFunction: (arg: unknown) => R, arg?: unknown): Promise<R> {
+    const result = pageFunction(arg);
+    this.evaluations.push({ source: pageFunction.toString(), input: arg ?? null });
+    return result;
+  }
 }
 
 const tempDirs: string[] = [];
@@ -214,6 +220,90 @@ describe('RpaEngine 真实节点执行语义', () => {
     expect(page.input.selected).toBe('GB');
     expect(page.input.checked).toBe(true);
     expect(page.input.files).toBe('/tmp/upload.txt');
+  });
+
+  it('script 节点在页面上下文执行代码并写入 outputs', async () => {
+    const page = new FakePage();
+    const { engine } = setup(page);
+    const result = await finish(engine, await engine.run(workflow({
+      entry: 'script_text',
+      nodes: {
+        script_text: {
+          id: 'script_text',
+          kind: 'script',
+          params: {
+            key: 'greeting',
+            code: 'return `hello ${input.name}`;',
+            input: { name: '{{inputs.name}}' },
+          },
+          next: 'script_json',
+        },
+        script_json: {
+          id: 'script_json',
+          kind: 'script',
+          params: {
+            key: 'dump',
+            code: 'return { region: input.region, checked: true, list: [1, 2] };',
+            input: { region: 'DE' },
+          },
+          next: 'script_interp',
+        },
+        script_interp: {
+          id: 'script_interp',
+          kind: 'script',
+          params: { key: 'interpolated', code: 'return "{{inputs.name}}" + "!";' },
+        },
+      },
+    }), ['profile-a'], { name: 'junjie' }));
+
+    expect(result.status).toBe('succeeded');
+    expect(result.outputs?.greeting).toBe('hello junjie');
+    expect(JSON.parse(result.outputs?.dump ?? '{}')).toEqual({
+      region: 'DE',
+      checked: true,
+      list: [1, 2],
+    });
+    expect(result.outputs?.interpolated).toBe('junjie!');
+    expect(page.evaluations).toHaveLength(3);
+    expect(page.evaluations[0]?.input).toEqual({ name: 'junjie' });
+  });
+
+  it('script 节点支持 await 异步代码', async () => {
+    const page = new FakePage();
+    const { engine } = setup(page);
+    const result = await finish(engine, await engine.run(workflow({
+      entry: 'async_script',
+      nodes: {
+        async_script: {
+          id: 'async_script',
+          kind: 'script',
+          params: {
+            key: 'awaited',
+            code: 'const value = await Promise.resolve(input.base + 1); return { value };',
+            input: { base: 41 },
+          },
+        },
+      },
+    }), ['profile-a']));
+    expect(result.status).toBe('succeeded');
+    expect(JSON.parse(result.outputs?.awaited ?? '{}')).toEqual({ value: 42 });
+  });
+
+  it('script 节点拒绝超长代码', async () => {
+    const page = new FakePage();
+    const { engine } = setup(page);
+    const result = await finish(engine, await engine.run(workflow({
+      entry: 'bad_script',
+      nodes: {
+        bad_script: {
+          id: 'bad_script',
+          kind: 'script',
+          params: { key: 'x', code: `return '${'a'.repeat(512 * 1024 + 1)}';` },
+        },
+      },
+    }), ['profile-a']));
+    expect(result.status).toBe('failed');
+    expect(result.error).toContain('512KB');
   });
 
   it('首选定位器失效后使用候选，并等待移动元素稳定', async () => {
