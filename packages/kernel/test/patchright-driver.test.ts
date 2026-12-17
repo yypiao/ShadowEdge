@@ -32,6 +32,13 @@ describe('Patchright 驱动启动配置', () => {
     expect(args).toContain('--force-webrtc-ip-handling-policy=disable_non_proxied_udp');
   });
 
+  it('不传递会触发 Chromium 警告条的 AutomationControlled 开关', () => {
+    const { args, ignoredDefaultArgs, injectionScript } = buildLaunchConfig(makeSpec());
+    expect(args.some((arg) => arg.startsWith('--disable-blink-features'))).toBe(false);
+    expect(ignoredDefaultArgs).toContain('--disable-blink-features=AutomationControlled');
+    expect(injectionScript).toContain("_def(_navProto, 'webdriver', () => false)");
+  });
+
   it('恢复 Chromium HTTPS 升级，同时保留 Patchright 其他默认禁用项', () => {
     const { args, ignoredDefaultArgs } = buildLaunchConfig(makeSpec());
     const replacement = args.find((arg) => arg.startsWith('--disable-features='));

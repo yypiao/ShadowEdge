@@ -22,6 +22,8 @@ export interface InjectionOptions {
    * 仅 chromium-cdp 驱动声明；Patchright 路径恒为空（全 JS 注入）。
    */
   coveredByKernel?: Array<'screen' | 'webgl' | 'audio' | 'canvas'>;
+  /** 不使用 AutomationControlled 启动开关时，由注入层隐藏 navigator.webdriver。 */
+  maskWebdriver?: boolean;
 }
 
 export function buildInjectionScript(fp: FingerprintProfile, opts: InjectionOptions = {}): string {
@@ -74,7 +76,7 @@ export function buildInjectionScript(fp: FingerprintProfile, opts: InjectionOpti
     `_def(_navProto, 'deviceMemory', () => P.navigator.deviceMemory);`,
     `_def(_navProto, 'maxTouchPoints', () => P.navigator.maxTouchPoints);`,
   );
-  if (fp.disabledFeatures.includes('webdriver')) {
+  if (opts.maskWebdriver || fp.disabledFeatures.includes('webdriver')) {
     lines.push(`_def(_navProto, 'webdriver', () => false);`);
   }
 

@@ -38,6 +38,7 @@ const PATCHRIGHT_DISABLED_FEATURES = [
 ] as const;
 
 const PATCHRIGHT_DISABLE_FEATURES_ARG = `--disable-features=${PATCHRIGHT_DISABLED_FEATURES.join(',')}`;
+const AUTOMATION_CONTROLLED_ARG = '--disable-blink-features=AutomationControlled';
 const SHADOWEDGE_DISABLE_FEATURES_ARG = `--disable-features=${PATCHRIGHT_DISABLED_FEATURES.filter(
   (feature) => feature !== 'HttpsUpgrades',
 ).join(',')}`;
@@ -79,7 +80,6 @@ export function buildLaunchConfig(
     WEBRTC_POLICY_FLAG,
     // QUIC 不走 HTTP/SOCKS5 代理的 TCP 通道，禁用防止流量绕过代理出口。
     '--disable-quic',
-    '--disable-blink-features=AutomationControlled',
     `--window-size=${fp.screen.width},${fp.screen.height}`,
     // 使用 Chromium 原生窗口命名，在窗口控制区固定显示环境名，网页标题不能覆盖。
     `--window-name=${getProfileDisplayName(spec.profile)}`,
@@ -119,10 +119,13 @@ export function buildLaunchConfig(
   return {
     args,
     contextOptions,
-    ignoredDefaultArgs: [PATCHRIGHT_DISABLE_FEATURES_ARG],
+    ignoredDefaultArgs: [PATCHRIGHT_DISABLE_FEATURES_ARG, AUTOMATION_CONTROLLED_ARG],
     injectionScript: buildInjectionScript(fp, {
       ...injectOpts,
       algorithmVersion: spec.profile.injectionVersion,
+      // 该 Blink 开关会触发 Chromium 的“不支持的命令行参数”提示。
+      // webdriver 改由内核补丁或主世界注入统一隐藏。
+      maskWebdriver: true,
     }),
   };
 }

@@ -19,6 +19,13 @@ describe('注入脚本 ServiceWorker 策略', () => {
     expect(script).not.toContain('__injectSrc');
   });
 
+  it('maskWebdriver：不依赖画像禁用项也隐藏 webdriver', () => {
+    expect(buildInjectionScript(fp)).not.toContain("_def(_navProto, 'webdriver'");
+    expect(buildInjectionScript(fp, { maskWebdriver: true })).toContain(
+      "_def(_navProto, 'webdriver', () => false)",
+    );
+  });
+
   it('shield 模式：保留 Worker 包装所需的源码载体', () => {
     const script = buildInjectionScript(fp);
     expect(script).toContain('_proxy(_OrigWorker');
