@@ -44,9 +44,9 @@ export function nativeProxyStatusUpdate(
 ): NativeProxyStatusUpdate {
   return {
     active: status.active === 'unavailable' ? 'failed' : status.active,
-    exitIp: display.hasProxy && status.active === 'backup'
+    exitIp: status.active === 'backup'
       ? status.routes.find((route) => route.active === 'backup' && route.backupExitIp)?.backupExitIp
-      : display.hasProxy && status.active !== 'unavailable' ? display.primaryExitIp : undefined,
+      : display.hasProxy && status.active === 'primary' ? display.primaryExitIp : undefined,
     backupExitStatus: status.backupExitStatus,
     hasProxy: display.hasProxy,
     primaryLabel: display.primaryLabel,

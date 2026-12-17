@@ -234,6 +234,16 @@ input[type="checkbox"] { width: 14px; height: 14px; margin: 0; border-radius: 4p
 .proxy-route-notice { margin: 8px 9px 0; padding: 7px 8px; border-radius: 5px; color: #8b672d; background: #fff8e9; font-size: 9px; }
 .proxy-route-notice.recovered { color: #237a5c; background: #edf8f3; }
 .proxy-route-notice.danger { color: #ae4a55; background: #fff1f2; }
+.proxy-connection-stats {
+  display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px;
+  margin: 7px 9px 0; padding: 6px 8px; border-radius: 5px;
+  color: #858e9f; background: #f1f3f8; font-size: 8px; line-height: 1.5;
+}
+.proxy-connection-stats > span:first-child { margin-right: auto; color: #737d90; }
+.proxy-connection-stats strong { font-size: 9px; font-weight: 600; }
+.proxy-connection-stats strong.primary { color: #5261d5; }
+.proxy-connection-stats strong.backup { color: #737d90; }
+.proxy-connection-counts { color: #9aa2b2; font-variant-numeric: tabular-nums; }
 .proxy-advanced-details { margin: 8px 9px 0; border-top: 1px solid #e7eaf0; }
 .proxy-advanced-details summary { display: flex; align-items: center; justify-content: space-between; padding: 8px 1px 6px; color: #737d90; cursor: pointer; font-size: 9px; list-style: none; }
 .proxy-advanced-details summary::-webkit-details-marker { display: none; }

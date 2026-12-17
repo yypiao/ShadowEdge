@@ -1,0 +1,128 @@
+diff --git a/chrome/browser/ui/views/toolbar/shadowedge_network_route_controller.cc b/chrome/browser/ui/views/toolbar/shadowedge_network_route_controller.cc
+--- a/chrome/browser/ui/views/toolbar/shadowedge_network_route_controller.cc
++++ b/chrome/browser/ui/views/toolbar/shadowedge_network_route_controller.cc
+@@ -45,6 +45,14 @@
+       contents->GetLastCommittedURL());
+ }
+ 
++void AppendNotice(std::u16string& notice,
++                  const std::u16string& addition) {
++  if (!notice.empty()) {
++    notice += u"\n";
++  }
++  notice += addition;
++}
++
+ std::u16string ModeText(content::WebContents* contents) {
+   const std::string mode =
+       contents ? contents->GetShadowEdgeTabProxyMode() : "auto";
+@@ -182,16 +190,18 @@
+     return result;
+   }
+ 
++  const bool mixed = partial && !chain_locked;
++
+   if (primary_locked) {
+     result.compact_text = u"● 主链已锁定";
+   } else if (backup_locked) {
+     result.compact_text = u"● 备链已锁定";
+   } else if (failed) {
+     result.compact_text = u"● 连接异常";
+-  } else if (direct) {
+-    result.compact_text = u"● 本地直连";
+   } else if (backup) {
+     result.compact_text = u"● 备用代理";
++  } else if (mixed) {
++    result.compact_text = u"● 部分备用";
+   } else {
+     result.compact_text = u"● 主代理";
+   }
+@@ -205,13 +215,16 @@
+       primary_locked  ? u"当前线路：主代理链（已锁定）"
+       : backup_locked ? u"当前线路：备用代理链（已锁定）"
+       : failed        ? u"当前线路：主备代理均不可用"
+-      : use_backup    ? u"当前线路：备用代理"
+-                      : u"当前线路：主代理";
++      : backup        ? u"当前线路：备用代理"
++      : mixed ? u"当前线路：按域名自动主备（部分域名走备用）"
++              : u"当前线路：主代理";
+   result.route_text = source;
+-  if (!label.empty()) {
++  if (!mixed && !label.empty()) {
+     result.route_text += u" · " + base::UTF8ToUTF16(label);
+   }
+-  if (chain_locked) {
++  if (mixed) {
++    result.exit_ip_text = u"出口 IP：随当前域名的线路变化";
++  } else if (chain_locked) {
+     result.exit_ip_text = u"出口 IP：由当前 Tab 的锁定链路使用";
+   } else if (!g_proxy_status->exit_ip.empty()) {
+     result.exit_ip_text =
+@@ -222,7 +235,41 @@
+   } else {
+     result.exit_ip_text = u"出口 IP：确认中";
+   }
+-  if (!address.empty()) {
++  if (mixed) {
++    if (!g_proxy_status->primary_label.empty() ||
++        !g_proxy_status->primary_address.empty()) {
++      result.address_text = u"主代理：";
++      if (!g_proxy_status->primary_label.empty()) {
++        result.address_text +=
++            base::UTF8ToUTF16(g_proxy_status->primary_label);
++      }
++      if (!g_proxy_status->primary_address.empty()) {
++        if (!g_proxy_status->primary_label.empty()) {
++          result.address_text += u" · ";
++        }
++        result.address_text +=
++            base::UTF8ToUTF16(g_proxy_status->primary_address);
++      }
++    }
++    if (!g_proxy_status->backup_label.empty() ||
++        !g_proxy_status->backup_address.empty()) {
++      if (!result.address_text.empty()) {
++        result.address_text += u"\n";
++      }
++      result.address_text += u"备用代理：";
++      if (!g_proxy_status->backup_label.empty()) {
++        result.address_text +=
++            base::UTF8ToUTF16(g_proxy_status->backup_label);
++      }
++      if (!g_proxy_status->backup_address.empty()) {
++        if (!g_proxy_status->backup_label.empty()) {
++          result.address_text += u" · ";
++        }
++        result.address_text +=
++            base::UTF8ToUTF16(g_proxy_status->backup_address);
++      }
++    }
++  } else if (!address.empty()) {
+     result.address_text = u"代理地址：" + base::UTF8ToUTF16(address);
+   }
+   if (primary_locked) {
+@@ -235,16 +282,20 @@
+     result.notice_text = u"主备代理均无法连接，请检查代理链路并重启环境";
+   } else if (backup) {
+     result.notice_text = u"主代理连接失败，已自动切换";
+-  } else if (partial) {
+-    result.notice_text = u"部分资源正在使用备用代理";
++  } else if (mixed) {
++    result.notice_text =
++        u"部分域名正在使用备用代理，其他域名仍优先尝试主代理；切换仅影响新连接";
+   }
+   if (chain_locked) {
+     return result;
+   }
+   if (!network::GetShadowEdgeNetworkPolicy().valid()) {
+-    result.notice_text = u"网络策略无效，已按安全设置禁止公网直连";
++    AppendNotice(result.notice_text,
++                 u"网络策略无效，已按安全设置禁止公网直连");
+   } else if (network::GetShadowEdgeNetworkPolicy().proxy_required()) {
+-    result.notice_text = u"该环境已配置代理，所有公网请求均走代理，不能切换到本地网络";
++    AppendNotice(
++        result.notice_text,
++        u"该环境已配置代理，所有公网请求均走代理，不能切换到本地网络");
+   }
+   return result;
+ }

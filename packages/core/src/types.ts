@@ -306,6 +306,11 @@ export interface ProfileProxyStatus {
   active: 'primary' | 'partial-backup' | 'backup' | 'unavailable';
   primaryProxyId?: Uuid;
   backupProxyId?: Uuid;
+  /** 本次启动后成功建立的新隧道数；不是请求数、字节数或代理可用率。 */
+  connectionStats?: {
+    primary: number;
+    backup: number;
+  };
   /** 备用已生效不代表出口探测成功；失败后必须披露后台重试，不能永久伪装成首次确认中。 */
   backupExitStatus?: 'checking' | 'verified' | 'retry-scheduled';
   /** 全局故障后台恢复进度；固定资源分流不会触发该状态。 */

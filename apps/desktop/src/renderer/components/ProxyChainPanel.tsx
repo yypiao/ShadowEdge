@@ -12,7 +12,7 @@ import { DIRECT_PROXY_ID } from '@shadowedge/core/proxy';
 import { getBackupUpstreamIds, getProfileUpstreamIds } from '@shadowedge/core/proxy-chain';
 import { Icon } from './Icon.js';
 import { ProxyLineCard } from './ProxyLineCard.js';
-import { presentProxyRoute } from './proxy-route-presentation.js';
+import { presentConnectionDistribution, presentProxyRoute } from './proxy-route-presentation.js';
 import { toastError, useStore } from '../store.js';
 
 const REASON_LABELS: Record<ProxyRouteReason, string> = {
@@ -156,6 +156,9 @@ export function ProxyChainPanel({
   const backupUpstreamHealths = backupUpstreamIds.map((id, index) =>
     result?.backupUpstreams?.[index] ?? health[id]);
   const presentation = activeRoute ? presentProxyRoute(activeRoute, primaryHealth) : undefined;
+  const connectionDistribution = profile.backupProxyId && profile.status === 'running'
+    ? presentConnectionDistribution(activeRoute?.connectionStats)
+    : undefined;
   const routeDetails = activeRoute?.routes.filter((item) => item.active !== 'primary') ?? [];
   const temporaryBackups = routeDetails.filter((item) => item.kind === 'temporary-host' && item.active === 'backup');
   const nextPrimaryRetry = temporaryBackups.map((item) => item.retryPrimaryAt).filter((value) => value !== undefined).sort()[0];
@@ -197,6 +200,27 @@ export function ProxyChainPanel({
       ) : presentation?.label ? (
         <div className={`proxy-route-notice ${presentation.tone}`}>{presentation.label}</div>
       ) : null}
+      {connectionDistribution && (
+        <div className="proxy-connection-stats"
+          title="仅统计本次启动后成功建立的新隧道连接，不代表请求数、流量或代理可用率。">
+          <span>本次启动新连接</span>
+          <strong className="primary">
+            主 {connectionDistribution.showPercentages
+              ? `${connectionDistribution.primaryPercent}%`
+              : connectionDistribution.primary}
+          </strong>
+          <strong className="backup">
+            备 {connectionDistribution.showPercentages
+              ? `${connectionDistribution.backupPercent}%`
+              : connectionDistribution.backup}
+          </strong>
+          {connectionDistribution.showPercentages && (
+            <span className="proxy-connection-counts">
+              主 {connectionDistribution.primary} · 备 {connectionDistribution.backup}
+            </span>
+          )}
+        </div>
+      )}
       {routeDetails.length > 0 && (
         <details className="proxy-advanced-details">
           <summary>分流与重试详情 <span>{routeDetails.length} 条</span></summary>

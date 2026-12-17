@@ -45,3 +45,30 @@ export function presentProxyRoute(
       : '主备代理均不可用';
   return { primaryRecovered, label, tone: 'warning' };
 }
+
+export interface ConnectionDistribution {
+  primary: number;
+  backup: number;
+  total: number;
+  primaryPercent: number;
+  backupPercent: number;
+  showPercentages: boolean;
+}
+
+/** 小样本只展示原始计数，避免把少量连接放大成误导性的百分比。 */
+export function presentConnectionDistribution(
+  stats: ProfileProxyStatus['connectionStats'],
+): ConnectionDistribution | undefined {
+  if (!stats) return undefined;
+  const total = stats.primary + stats.backup;
+  if (total <= 0) return undefined;
+  const primaryPercent = Math.round((stats.primary / total) * 100);
+  return {
+    primary: stats.primary,
+    backup: stats.backup,
+    total,
+    primaryPercent,
+    backupPercent: 100 - primaryPercent,
+    showPercentages: total >= 20,
+  };
+}

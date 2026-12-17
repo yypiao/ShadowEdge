@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import type { ProfileProxyStatus, ProxyHealth, ProxyRouteState } from '@shadowedge/core';
-import { presentProxyRoute } from '../src/renderer/components/proxy-route-presentation.js';
+import {
+  presentConnectionDistribution,
+  presentProxyRoute,
+} from '../src/renderer/components/proxy-route-presentation.js';
 
 const ROUTE_CHANGED_AT = '2026-11-12T10:00:00.000Z';
 
@@ -100,6 +103,43 @@ describe('代理路由与健康探测的统一展示', () => {
     }];
     expect(presentProxyRoute(fixed, health(true, '2026-11-12T10:01:00.000Z'))).toEqual({
       primaryRecovered: false, label: '部分固定资源使用备用代理', tone: 'warning',
+    });
+  });
+});
+
+describe('主备新连接分布', () => {
+  it('没有统计或尚未建立连接时不展示', () => {
+    expect(presentConnectionDistribution(undefined)).toBeUndefined();
+    expect(presentConnectionDistribution({ primary: 0, backup: 0 })).toBeUndefined();
+  });
+
+  it('少于 20 条时只展示计数，不显示百分比', () => {
+    expect(presentConnectionDistribution({ primary: 6, backup: 4 })).toEqual({
+      primary: 6,
+      backup: 4,
+      total: 10,
+      primaryPercent: 60,
+      backupPercent: 40,
+      showPercentages: false,
+    });
+  });
+
+  it('达到 20 条后展示百分比，备用比例由补数保证合计 100', () => {
+    expect(presentConnectionDistribution({ primary: 35, backup: 17 })).toMatchObject({
+      total: 52,
+      primaryPercent: 67,
+      backupPercent: 33,
+      showPercentages: true,
+    });
+    expect(presentConnectionDistribution({ primary: 2, backup: 1 })).toMatchObject({
+      primaryPercent: 67,
+      backupPercent: 33,
+      showPercentages: false,
+    });
+    expect(presentConnectionDistribution({ primary: 14, backup: 6 })).toMatchObject({
+      primaryPercent: 70,
+      backupPercent: 30,
+      showPercentages: true,
     });
   });
 });

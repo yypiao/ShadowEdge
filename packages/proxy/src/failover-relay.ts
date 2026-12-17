@@ -29,6 +29,8 @@ export interface FailoverRelayTiming {
   recoveryDelaysMs: number[];
 }
 
+const CONNECTION_STATS_EMIT_INTERVAL_MS = 5_000;
+
 const DEFAULT_TIMING: FailoverRelayTiming = {
   globalFailureWindowMs: 10_000,
   globalFailureHostThreshold: 3,
@@ -144,6 +146,8 @@ export async function startFailoverRelay(
   let recoveryAttempts = 0;
   let recoverySuccesses = 0;
   let nextRecoveryProbeAt: string | undefined;
+  const connectionStats = { primary: 0, backup: 0 };
+  let connectionStatsTimer: NodeJS.Timeout | undefined;
   let closed = false;
 
   for (const route of options.resourceRoutes ?? []) {
@@ -180,6 +184,7 @@ export async function startFailoverRelay(
       active,
       primaryProxyId: options.primaryProxyId,
       backupProxyId: options.backupProxyId,
+      connectionStats: { ...connectionStats },
       backupExitStatus,
       primaryRecovery: profileRoute ? {
         consecutiveSuccesses: recoverySuccesses,
@@ -190,7 +195,21 @@ export async function startFailoverRelay(
         .sort((a, b) => b.changedAt.localeCompare(a.changedAt)),
     };
   };
-  const emit = () => options.onStatus?.(status());
+  const emit = () => {
+    if (connectionStatsTimer) {
+      clearTimeout(connectionStatsTimer);
+      connectionStatsTimer = undefined;
+    }
+    options.onStatus?.(status());
+  };
+  const scheduleConnectionStatsEmit = () => {
+    if (closed || connectionStatsTimer) return;
+    connectionStatsTimer = setTimeout(() => {
+      connectionStatsTimer = undefined;
+      if (!closed) options.onStatus?.(status());
+    }, CONNECTION_STATS_EMIT_INTERVAL_MS);
+    connectionStatsTimer.unref();
+  };
   const hasActiveBackup = () => profileRoute?.active === 'backup' || resourceRoutes.size > 0 ||
     [...routes.values()].some((route) => route.active === 'backup');
 
@@ -430,6 +449,8 @@ export async function startFailoverRelay(
 
   const connectBackup = async (target: TunnelTarget, key: string): Promise<Socket> => {
     const socket = await connect('backup', target);
+    connectionStats.backup += 1;
+    scheduleConnectionStatsEmit();
     if (pendingStreamEvidence.delete(key)) recordResourceEvidence(key);
     return socket;
   };
@@ -465,6 +486,8 @@ export async function startFailoverRelay(
     const attempt = (async (): Promise<Socket> => {
       try {
         const socket = await connect('primary', target);
+        connectionStats.primary += 1;
+        scheduleConnectionStatsEmit();
         recentProxyConnectFailures.length = 0;
         if (current?.scope === 'host') {
           const successes = (primarySuccesses.get(key) ?? 0) + 1;
@@ -522,6 +545,7 @@ export async function startFailoverRelay(
     close: async () => {
       closed = true;
       clearRecoveryTimer();
+      if (connectionStatsTimer) clearTimeout(connectionStatsTimer);
       await relay.close();
     },
     getStatus: status,

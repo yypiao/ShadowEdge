@@ -58,6 +58,7 @@ describe('chromium-cdp 驱动', () => {
         backupExitIp: '198.51.100.20',
       }],
     }, display)).toMatchObject({ active: 'backup', exitIp: '198.51.100.20' });
+    expect(nativeProxyStatusUpdate({ ...base, active: 'partial-backup' }, display).exitIp).toBeUndefined();
     expect(nativeProxyStatusUpdate({ ...base, active: 'unavailable' }, display).exitIp).toBeUndefined();
     expect(nativeProxyStatusUpdate(
       { ...base, active: 'primary' }, { ...display, hasProxy: false },

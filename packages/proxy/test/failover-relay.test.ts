@@ -220,6 +220,18 @@ describe('主备代理自动故障分流', () => {
     expect(relay.getStatus()).toMatchObject({ active: 'partial-backup' });
   });
 
+  it('只统计成功建立的主备新隧道，失败的主代理尝试不计入', async () => {
+    const { relay, web } = await setup('deny-video');
+    const targetPort = portOf(web);
+
+    expect(relay.getStatus().connectionStats).toEqual({ primary: 0, backup: 0 });
+    expect(await request(relay.port, 'video.test', targetPort)).toContain('ok');
+    expect(relay.getStatus().connectionStats).toEqual({ primary: 0, backup: 1 });
+
+    expect(await request(relay.port, 'primary.test', targetPort)).toContain('ok');
+    expect(relay.getStatus().connectionStats).toEqual({ primary: 1, backup: 1 });
+  });
+
   it('主代理和备用代理分别经过各自的固定前置链路', async () => {
     const web = webServer();
     cleanup.push(web);

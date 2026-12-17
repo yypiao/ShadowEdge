@@ -1,5 +1,13 @@
+import { execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { createServer as createHttpServer, type Server as HttpServer } from 'node:http';
 import {
   createServer,
@@ -41,8 +49,25 @@ async function availablePort(): Promise<number> {
   return port;
 }
 
+function appleScript(source: string): string {
+  return execFileSync('osascript', ['-e', source], { encoding: 'utf8', timeout: 30000 });
+}
+
+function mainBrowserProcess(profileDir: string): { pid: number } {
+  const output = execFileSync('ps', ['-ww', '-axo', 'pid=,command='], { encoding: 'utf8' });
+  const resolvedDir = realpathSync(profileDir);
+  const line = output.split('\n').find((entry) =>
+    (entry.includes(`--user-data-dir=${profileDir}`)
+      || entry.includes(`--user-data-dir=${resolvedDir}`))
+    && !entry.includes(' --type='));
+  if (!line) throw new Error('找不到测试 Chromium 主进程');
+  const match = line.trim().match(/^(\d+)\s+/);
+  if (!match) throw new Error('无法解析 Chromium 主进程 PID');
+  return { pid: Number(match[1]) };
+}
+
 describe.skipIf(!SMOKE)('Electron 主机级主代理快速恢复 UI', () => {
-  it('个别主机备用后连续三次成功回切，中途失败重新计数', async () => {
+  it('个别主机备用后回切，并展示新连接分布与原生部分备用线路', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'shadowedge-proxy-recovery-ui-'));
     const artifactDir = process.env.SHADOWEDGE_UI_ARTIFACTS;
     if (artifactDir) mkdirSync(artifactDir, { recursive: true });
@@ -196,8 +221,10 @@ describe.skipIf(!SMOKE)('Electron 主机级主代理快速恢复 UI', () => {
       await card.waitFor();
       const profileId = await card.getAttribute('data-profile-id');
       expect(profileId).toBeTruthy();
-      const routeText = async () =>
-        (await card.locator('.profile-route').textContent())?.trim() ?? '';
+      const routeText = async () => {
+        const route = card.locator('.proxy-route-notice');
+        return (await route.count()) > 0 ? ((await route.textContent())?.trim() ?? '') : '';
+      };
 
       await card.getByRole('button', { name: '启动', exact: true }).click();
       await card.getByText('● 运行中', { exact: true }).waitFor({ timeout: 60000 });
@@ -218,15 +245,76 @@ describe.skipIf(!SMOKE)('Electron 主机级主代理快速恢复 UI', () => {
         timeout: 15000,
       });
       expect(await browserPage.locator('#result').textContent()).toContain('video.tiktok.com');
-      await expect.poll(routeText).toContain('部分资源使用备用代理');
+      await expect.poll(routeText, { timeout: 15000 }).toContain('部分资源使用备用代理');
       await card.getByText('主代理优先', { exact: false }).waitFor();
-      expect(await card.textContent()).toContain('连续 3 次成功后才切回');
+      expect(await card.textContent()).toContain('连续 3 次成功后自动切回');
       expect(primary.targets.filter((item) => item.startsWith('video.tiktok.com:'))).toHaveLength(
         1,
       );
       expect(backup.targets.filter((item) => item.startsWith('video.tiktok.com:'))).toHaveLength(1);
       await appPage.bringToFront();
+      const connectionStats = card.locator('.proxy-connection-stats');
+      await connectionStats.waitFor();
+      expect(await connectionStats.getAttribute('title')).toContain('不代表请求数');
+      await expect.poll(() => connectionStats.textContent()).toMatch(/主 \d+/);
+      await expect.poll(() => connectionStats.textContent()).toMatch(/备 \d+/);
       await capture('02-single-host-backup');
+
+      if (process.platform === 'darwin') {
+        const profileDir = join(dir, 'electron-data', 'profiles', profileId!);
+        const browser = mainBrowserProcess(profileDir);
+        if (artifactDir) {
+          writeFileSync(join(artifactDir, 'native-browser-process.txt'), JSON.stringify({
+            pid: browser.pid,
+            profileDir,
+          }, null, 2));
+        }
+        appleScript(`tell application "System Events"
+          set p to first process whose unix id is ${browser.pid}
+          tell p
+            set frontmost to true
+            delay 0.5
+            set elems to entire contents of window 1
+            repeat with e in elems
+              try
+                if role of e is "AXButton" and name of e is "● 部分备用" then click e
+              end try
+            end repeat
+            delay 0.8
+          end tell
+        end tell`);
+        const accessibilityText = appleScript(`tell application "System Events"
+          set p to first process whose unix id is ${browser.pid}
+          tell p
+            set output to "PROCESS:" & (unix id as text) & ":" & (name as text) & linefeed
+            repeat with w in windows
+              set output to output & "WINDOW:" & (name of w as text) & linefeed
+              set elems to entire contents of w
+              repeat with e in elems
+                try
+                  set output to output & (role of e as text) & ":" & (name of e as text) & linefeed
+                end try
+              end repeat
+            end repeat
+          end tell
+          return output
+        end tell`);
+        if (artifactDir) {
+          writeFileSync(join(artifactDir, 'native-accessibility.txt'), accessibilityText);
+          execFileSync('screencapture', ['-x', join(artifactDir, '02b-partial-native.png')]);
+        }
+        expect(accessibilityText).toContain('当前线路：按域名自动主备（部分域名走备用）');
+        expect(accessibilityText).toContain('出口 IP：随当前域名的线路变化');
+        expect(accessibilityText).toContain('主代理：recovery-primary');
+        expect(accessibilityText).toContain('备用代理：recovery-backup');
+        expect(accessibilityText).toContain('部分域名正在使用备用代理');
+        expect(accessibilityText).toContain('所有公网请求均走代理');
+        expect(accessibilityText).not.toContain('当前线路：主代理 ·');
+        appleScript(`tell application "System Events"
+          tell (first process whose unix id is ${browser.pid}) to key code 53
+        end tell`);
+      }
+
       await browserPage.bringToFront();
       await capture('03-backup-page', browserPage);
 
@@ -277,6 +365,21 @@ describe.skipIf(!SMOKE)('Electron 主机级主代理快速恢复 UI', () => {
       });
       await capture('06-restored-page', browserPage);
 
+      for (let index = 0; index < 24; index += 1) {
+        const status = await browserPage.evaluate(async (url) => {
+          const response = await fetch(url, { cache: 'no-store' });
+          return response.status;
+        }, target('video.tiktok.com', `/connection-stats=${index}`));
+        expect(status).toBe(200);
+      }
+      await appPage.bringToFront();
+      await expect.poll(() => connectionStats.textContent(), { timeout: 15000 }).toContain('%');
+      const distributionText = await connectionStats.textContent();
+      expect(distributionText).toMatch(/主 \d+%/);
+      expect(distributionText).toMatch(/备 \d+%/);
+      expect(distributionText).toMatch(/主 \d+ · 备 \d+/);
+      await capture('07-connection-percentages');
+
       if (artifactDir) {
         writeFileSync(
           join(artifactDir, 'verification.json'),
@@ -284,6 +387,7 @@ describe.skipIf(!SMOKE)('Electron 主机级主代理快速恢复 UI', () => {
             {
               profileId,
               finalRouteText: restoredRouteText,
+              connectionStatsText: await connectionStats.textContent(),
               primaryTargets: primary.targets,
               backupTargets: backup.targets,
               assertions: [
@@ -291,6 +395,8 @@ describe.skipIf(!SMOKE)('Electron 主机级主代理快速恢复 UI', () => {
                 'two-successes-stay-backup',
                 'failure-resets-count',
                 'third-success-restores-primary',
+                'connection-counts-and-percentages',
+                'native-partial-route-presentation',
               ],
             },
             null,
@@ -303,7 +409,8 @@ describe.skipIf(!SMOKE)('Electron 主机级主代理快速恢复 UI', () => {
       await appPage.bringToFront();
       await card.getByRole('button', { name: '停止', exact: true }).click();
       await card.getByText('● 空闲', { exact: true }).waitFor({ timeout: 30000 });
-      await capture('07-profile-stopped');
+      expect(await connectionStats.count()).toBe(0);
+      await capture('08-profile-stopped');
     } finally {
       await connection?.close().catch(() => undefined);
       await electronApp?.close().catch(() => undefined);
@@ -312,7 +419,11 @@ describe.skipIf(!SMOKE)('Electron 主机级主代理快速恢复 UI', () => {
       await Promise.all(
         servers.map((server) => new Promise<void>((resolve) => server.close(() => resolve()))),
       );
-      rmSync(dir, { recursive: true, force: true });
+      if (process.env.SHADOWEDGE_KEEP_TEST_DATA !== '1') {
+        rmSync(dir, { recursive: true, force: true });
+      } else if (artifactDir) {
+        writeFileSync(join(artifactDir, 'test-data-dir.txt'), dir);
+      }
     }
   }, 120000);
 });
