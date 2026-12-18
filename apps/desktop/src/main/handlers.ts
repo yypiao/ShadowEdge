@@ -102,6 +102,7 @@ import type { ConfigurationTransfer } from './services/configuration-transfer.js
 import type { ShadowEdgeDb } from './services/db.js';
 import { SecureJsonStore } from './services/secure-store.js';
 import { LankunAgentService } from './services/lankun-agent/agent-service.js';
+import { ensureProfileRunning } from './services/profile-runtime.js';
 import { isRpaGraph, toRunView } from './services/lankun-agent/protocol.js';
 import {
   createWorkspaceBackup,
@@ -459,6 +460,11 @@ export function createHandlers(deps: HandlerDeps): Handlers {
           name: managedName,
           graph,
           inputsSchema,
+        });
+        await ensureProfileRunning({
+          profileId,
+          isActive: (id) => kernel.isActive(id),
+          launch: handlers['profile:launch'],
         });
         const runs = await handlers['rpa:run']({
           workflowId: workflow.id,
