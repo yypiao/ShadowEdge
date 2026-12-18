@@ -400,6 +400,120 @@ const closeTab: RpaNodeExecutor = async (execution) => {
   }
 };
 
+const http: RpaNodeExecutor = async (execution) => {
+  const rawUrl = requiredString(execution, 'url');
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    throw nodeError(execution.node, 'url 不是有效地址');
+  }
+  const hostname = parsed.hostname.replace(/^\[|\]$/g, '').toLowerCase();
+  if (!['127.0.0.1', 'localhost', '::1'].includes(hostname)) {
+    throw nodeError(execution.node, 'http 节点仅允许访问本机回环地址');
+  }
+  if (parsed.protocol !== 'http:') {
+    throw nodeError(execution.node, '本机许可闸门仅允许 http://127.0.0.1');
+  }
+
+  const method = execution.node.params.method ?? 'POST';
+  if (typeof method !== 'string' || !['GET', 'POST'].includes(method.toUpperCase())) {
+    throw nodeError(execution.node, 'method 仅支持 GET/POST');
+  }
+  const headers: Record<string, string> = {};
+  const rawHeaders = execution.node.params.headers;
+  if (rawHeaders !== undefined) {
+    if (!rawHeaders || typeof rawHeaders !== 'object' || Array.isArray(rawHeaders)) {
+      throw nodeError(execution.node, 'headers 必须是对象');
+    }
+    for (const [key, value] of Object.entries(rawHeaders)) {
+      if (typeof value !== 'string') {
+        throw nodeError(execution.node, `headers.${key} 必须是字符串`);
+      }
+      headers[key] = interpolate(value, execution);
+    }
+  }
+  const bodyParam = execution.node.params.body;
+  if (bodyParam !== undefined && typeof bodyParam !== 'string') {
+    throw nodeError(execution.node, 'body 必须是字符串');
+  }
+  const body = typeof bodyParam === 'string'
+    ? interpolate(bodyParam, execution)
+    : undefined;
+  const requestedTimeout = optionalNumber(execution, 'timeout', 30_000);
+  if (requestedTimeout > 120_000) {
+    throw nodeError(execution.node, 'timeout 不能超过 120000ms');
+  }
+  const timeoutMs = nodeTimeout(execution, requestedTimeout);
+  const expected = execution.node.params.expectedStatuses;
+  const expectedStatuses = Array.isArray(expected) && expected.length > 0
+    ? expected.filter((value): value is number => typeof value === 'number')
+    : [];
+  if (Array.isArray(expected) && expectedStatuses.length !== expected.length) {
+    throw nodeError(execution.node, 'expectedStatuses 必须是数字数组');
+  }
+
+  const controller = new AbortController();
+  const onCancel = () => controller.abort();
+  execution.signal.addEventListener('abort', onCancel, { once: true });
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  timer.unref?.();
+  try {
+    const response = await fetch(parsed, {
+      method: method.toUpperCase(),
+      headers,
+      body: method.toUpperCase() === 'GET' ? undefined : body,
+      redirect: 'error',
+      signal: controller.signal,
+    });
+    let responseText = '';
+    if (response.body) {
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let total = 0;
+      while (total < 64 * 1024) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        total += value.byteLength;
+        responseText += decoder.decode(value, { stream: true });
+      }
+      await reader.cancel().catch(() => undefined);
+    } else {
+      responseText = await response.text();
+    }
+    const validStatus = expectedStatuses.length > 0
+      ? expectedStatuses.includes(response.status)
+      : response.status >= 200 && response.status < 300;
+    if (!validStatus) {
+      throw nodeError(
+        execution.node,
+        `本机 HTTP 闸门返回 ${response.status}: ${responseText.slice(0, 300)}`,
+      );
+    }
+    const outputKey = execution.node.params.outputKey;
+    if (outputKey !== undefined) {
+      if (typeof outputKey !== 'string' || !outputKey) {
+        throw nodeError(execution.node, 'outputKey 必须是非空字符串');
+      }
+      execution.outputs[outputKey] = responseText.slice(0, 4000);
+    }
+  } catch (error) {
+    if (error instanceof Error && error.message.startsWith(`节点 ${execution.node.id}:`)) {
+      throw error;
+    }
+    if (controller.signal.aborted) {
+      throw nodeError(execution.node, '本机 HTTP 闸门超时或已取消');
+    }
+    throw nodeError(
+      execution.node,
+      `本机 HTTP 闸门不可用: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  } finally {
+    clearTimeout(timer);
+    execution.signal.removeEventListener('abort', onCancel);
+  }
+};
+
 export const nodeExecutors: ReadonlyMap<RpaNodeKind, RpaNodeExecutor> = new Map([
   ['navigate', navigate],
   ['click', click],
@@ -415,4 +529,5 @@ export const nodeExecutors: ReadonlyMap<RpaNodeKind, RpaNodeExecutor> = new Map(
   ['newTab', newTab],
   ['switchTab', switchTab],
   ['closeTab', closeTab],
+  ['http', http],
 ]);
