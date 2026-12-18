@@ -27,6 +27,7 @@ const ALLOWED_NODE_KINDS = new Set([
   'closeTab',
   'condition',
   'loop',
+  'http',
 ]);
 
 type BridgeHandlers = Pick<

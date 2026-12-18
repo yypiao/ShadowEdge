@@ -165,6 +165,11 @@ describe('RpaBridgeServer', () => {
         timeoutMs: 180_000,
         nodes: {
           open: { id: 'open', kind: 'navigate', params: { url: '{{inputs.url}}' } },
+          guard: {
+            id: 'guard',
+            kind: 'http',
+            params: { url: '{{inputs.guard_url}}', method: 'POST' },
+          },
           shot: { id: 'shot', kind: 'screenshot', params: { key: 'pre_publish' } },
         },
       },
@@ -175,7 +180,10 @@ describe('RpaBridgeServer', () => {
       body: JSON.stringify({
         workflow,
         profileIds: ['profile-1'],
-        inputs: { url: 'https://example.com' },
+        inputs: {
+          url: 'https://example.com',
+          guard_url: 'http://127.0.0.1:51234/final-click',
+        },
       }),
     });
     expect(createResponse.status).toBe(202);
