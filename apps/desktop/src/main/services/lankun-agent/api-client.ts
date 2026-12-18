@@ -1,0 +1,247 @@
+import { createHash } from 'node:crypto';
+import { createWriteStream, mkdirSync, renameSync, rmSync } from 'node:fs';
+import { basename, dirname } from 'node:path';
+import { pipeline } from 'node:stream/promises';
+import { Readable } from 'node:stream';
+import { ShadowEdgeError } from '@shadowedge/core';
+import { parseEnrollment, type JsonRecord } from './protocol.js';
+
+const DEVICE_PREFIX = '/api/tiktok/device/v1/';
+
+export interface DeviceApiOptions {
+  apiBase: string;
+  deviceToken?: string;
+  fetchImpl?: typeof fetch;
+}
+
+export class DeviceApiClient {
+  private readonly apiBase: string;
+  private readonly deviceToken: string;
+  private readonly fetchImpl: typeof fetch;
+
+  constructor(options: DeviceApiOptions) {
+    this.apiBase = normalizeApiBase(options.apiBase);
+    this.deviceToken = options.deviceToken ?? '';
+    this.fetchImpl = options.fetchImpl ?? fetch;
+  }
+
+  static async enroll(
+    apiBase: string,
+    code: string,
+    deviceName: string,
+    fetchImpl?: typeof fetch,
+  ) {
+    const client = new DeviceApiClient({ apiBase, fetchImpl });
+    const response = await client.request('POST', 'enroll', {
+      code,
+      device_name: deviceName,
+      agent_version: '0.1.0-junjie',
+      capabilities: { junjie_bridge: true, native_desktop_agent: true },
+      bound_profile_ids: [],
+    });
+    return parseEnrollment(response);
+  }
+
+  heartbeat(payload: JsonRecord): Promise<unknown> {
+    return this.request('POST', 'heartbeat', payload);
+  }
+
+  claim(): Promise<unknown | undefined> {
+    return this.request('POST', 'executions/claim', {
+      agent_version: '0.1.0-junjie',
+      wait_seconds: 0,
+    }, true);
+  }
+
+  executionHeartbeat(executionId: string): Promise<unknown> {
+    return this.request('POST', `executions/${encodeURIComponent(executionId)}/heartbeat`);
+  }
+
+  recovery(executionId: string): Promise<unknown> {
+    return this.request('GET', `executions/${encodeURIComponent(executionId)}/recovery`);
+  }
+
+  finalClickIntent(executionId: string): Promise<unknown> {
+    return this.request('POST', `executions/${encodeURIComponent(executionId)}/final-click-intent`, {});
+  }
+
+  event(
+    executionId: string,
+    clientEventId: string,
+    type: string,
+    payload: JsonRecord = {},
+  ): Promise<unknown> {
+    return this.request('POST', `executions/${encodeURIComponent(executionId)}/events`, {
+      client_event_id: clientEventId,
+      type,
+      payload,
+    });
+  }
+
+  complete(executionId: string, payload: JsonRecord): Promise<unknown> {
+    return this.request('POST', `executions/${encodeURIComponent(executionId)}/complete`, payload);
+  }
+
+  setAcceptingJobs(accepting: boolean): Promise<unknown> {
+    return this.request('POST', 'preferences', { accepting_jobs: accepting });
+  }
+
+  async downloadAsset(
+    downloadPath: string,
+    destination: string,
+    expectedSize: number,
+    expectedSha256: string,
+  ): Promise<void> {
+    const path = safeDevicePath(downloadPath);
+    if (!expectedSha256) {
+      throw new ShadowEdgeError(
+        'E_LANKUN_AGENT_API_REJECTED',
+        '任务缺少视频 SHA256，已在下载前停止',
+        { retryable: false },
+      );
+    }
+    const response = await this.fetchImpl(`${this.apiBase}${path}`, {
+      method: 'GET',
+      headers: this.headers(false),
+      signal: AbortSignal.timeout(30 * 60_000),
+    });
+    if (!response.ok || !response.body) {
+      throw apiError(response.status, `视频下载失败 (HTTP ${response.status})`);
+    }
+    const temporary = `${destination}.part`;
+    rmSync(temporary, { force: true });
+    mkdirSync(dirname(destination), { recursive: true, mode: 0o700 });
+    const hash = createHash('sha256');
+    let size = 0;
+    async function* readChunks(body: ReadableStream<Uint8Array>) {
+      const reader = body.getReader();
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) return;
+        if (!value) continue;
+        const buffer = Buffer.from(value);
+        size += buffer.length;
+        hash.update(buffer);
+        yield buffer;
+      }
+    }
+    try {
+      await pipeline(
+        Readable.from(readChunks(response.body)),
+        createWriteStream(temporary, { mode: 0o600 }),
+      );
+    } catch (error) {
+      rmSync(temporary, { force: true });
+      throw error;
+    }
+    const actualSha256 = hash.digest('hex');
+    if (expectedSha256 && actualSha256.toLowerCase() !== expectedSha256.toLowerCase()) {
+      rmSync(temporary, { force: true });
+      throw new ShadowEdgeError('E_LANKUN_AGENT_API_REJECTED', '视频 SHA256 与任务快照不一致', {
+        retryable: false,
+      });
+    }
+    if (expectedSize && size !== expectedSize) {
+      rmSync(temporary, { force: true });
+      throw new ShadowEdgeError('E_LANKUN_AGENT_API_REJECTED', '视频大小与任务快照不一致', {
+        retryable: false,
+      });
+    }
+    renameSync(temporary, destination);
+  }
+
+  async uploadArtifact(executionId: string, path: string): Promise<{ artifactKey: string }> {
+    const bytes = await import('node:fs/promises').then((fs) => fs.readFile(path));
+    const form = new FormData();
+    form.append('file', new Blob([bytes]), basename(path));
+    const response = await this.fetchImpl(
+      `${this.apiBase}${DEVICE_PREFIX}executions/${encodeURIComponent(executionId)}/artifacts`,
+      { method: 'POST', headers: this.headers(false), body: form },
+    );
+    if (!response.ok) throw apiError(response.status, '执行证据上传失败');
+    const value = await response.json() as unknown;
+    const key = typeof value === 'object' && value !== null &&
+      'artifact_key' in value && typeof value.artifact_key === 'string'
+      ? value.artifact_key
+      : '';
+    return { artifactKey: key };
+  }
+
+  private async request(
+    method: string,
+    path: string,
+    body?: unknown,
+    allowEmpty = false,
+  ): Promise<unknown | undefined> {
+    const response = await this.fetchImpl(`${this.apiBase}${DEVICE_PREFIX}${path}`, {
+      method,
+      headers: this.headers(body !== undefined),
+      body: body === undefined ? undefined : JSON.stringify(body),
+      signal: AbortSignal.timeout(45_000),
+    });
+    if (allowEmpty && response.status === 204) return undefined;
+    if (!response.ok) {
+      let detail = `HTTP ${response.status}`;
+      try {
+        const value = await response.json() as unknown;
+        if (typeof value === 'object' && value !== null && 'detail' in value) {
+          const serverDetail = value.detail;
+          if (typeof serverDetail === 'string') detail = serverDetail.slice(0, 500);
+        }
+      } catch {
+        // 非 JSON 错误响应只保留状态码，避免把 HTML 或敏感正文写入日志。
+      }
+      throw apiError(response.status, detail);
+    }
+    if (response.status === 204) return undefined;
+    const textBody = await response.text();
+    if (!textBody) return undefined;
+    return JSON.parse(textBody) as unknown;
+  }
+
+  private headers(json: boolean): Record<string, string> {
+    const headers: Record<string, string> = { Accept: 'application/json' };
+    if (this.deviceToken) headers.Authorization = `Bearer ${this.deviceToken}`;
+    if (json) headers['Content-Type'] = 'application/json';
+    return headers;
+  }
+}
+
+function normalizeApiBase(value: string): string {
+  let url: URL;
+  try {
+    url = new URL(value.trim());
+  } catch {
+    throw new ShadowEdgeError('E_INVALID_INPUT', 'Lankun 服务地址无效');
+  }
+  if (url.protocol !== 'https:' && url.protocol !== 'http:') {
+    throw new ShadowEdgeError('E_INVALID_INPUT', 'Lankun 服务地址只支持 HTTP(S)');
+  }
+  url.pathname = url.pathname.replace(/\/+$/, '');
+  url.search = '';
+  url.hash = '';
+  return url.toString().replace(/\/$/, '');
+}
+
+function safeDevicePath(value: string): string {
+  if (!value.startsWith(DEVICE_PREFIX) || value.includes('..')) {
+    throw new ShadowEdgeError('E_PERMISSION_DENIED', '视频下载地址不属于设备执行接口');
+  }
+  return value;
+}
+
+function apiError(status: number, message: string): ShadowEdgeError {
+  if (status === 401) {
+    return new ShadowEdgeError('E_LANKUN_AGENT_UNAUTHORIZED', '设备配对已失效，请重新配对');
+  }
+  if (status >= 500 || status === 408 || status === 429) {
+    return new ShadowEdgeError('E_LANKUN_AGENT_API_UNAVAILABLE', message, {
+      retryable: true,
+      details: { status },
+    });
+  }
+  return new ShadowEdgeError('E_LANKUN_AGENT_API_REJECTED', message, {
+    retryable: status === 409,
+    details: { status },
+  });
+}

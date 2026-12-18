@@ -137,6 +137,11 @@ export const IPC_ACCESS_RULES: Readonly<Record<IpcChannel, IpcAccessRule>> = {
   'rpa:listRuns': resource('rpa:read'),
   'rpa:cancel': resource('rpa:run'),
   'rpa:openArtifact': resource('rpa:read'),
+  'lankunAgent:getStatus': LOCAL,
+  'lankunAgent:setEnabled': LOCAL,
+  'lankunAgent:enroll': LOCAL,
+  'lankunAgent:setAcceptingJobs': LOCAL,
+  'lankunAgent:unbind': LOCAL,
   'app:info': PUBLIC,
 };
 
@@ -150,5 +155,6 @@ export const IPC_EVENT_ACCESS_RULES: Readonly<Record<IpcEventName, IpcAccessRule
   'rpa:progress': resource('rpa:read'),
   'sync:progress': AUTHENTICATED,
   'kernelUpdate:stateChanged': LOCAL,
+  'lankunAgent:statusChanged': LOCAL,
   'app:toast': LOCAL,
 };

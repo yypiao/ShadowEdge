@@ -100,6 +100,9 @@ import type { PersonalSyncService as DesktopPersonalSyncService } from './servic
 import type { ProfileStateSyncService } from './services/profile-state-sync.js';
 import type { ConfigurationTransfer } from './services/configuration-transfer.js';
 import type { ShadowEdgeDb } from './services/db.js';
+import { SecureJsonStore } from './services/secure-store.js';
+import { LankunAgentService } from './services/lankun-agent/agent-service.js';
+import { isRpaGraph, toRunView } from './services/lankun-agent/protocol.js';
 import {
   createWorkspaceBackup,
   openWorkspaceBackup,
@@ -138,6 +141,10 @@ export interface HandlerDeps {
   ) => Promise<ProxyHealth>;
   /** 生产环境传 userData/rpa；测试缺省使用仓库已忽略的 data/rpa。 */
   rpaArtifactsDir?: string;
+  /** 生产传 app.getPath('userData')；助手配置、Token 保险库和 WAL 均落在此目录。 */
+  dataDir?: string;
+  /** 生产在 IPC 注册完成后启动已启用的助手；测试可延迟或注入手动生命周期。 */
+  onLankunAgent?: (agent: LankunAgentService) => void;
   /** 所有浏览器目录的唯一托管根；生产传 userData/profiles。 */
   profilesDir?: string;
   /** 生产由 Electron shell 打开；测试注入 spy，渲染层不接触本地路径。 */
@@ -424,6 +431,53 @@ export function createHandlers(deps: HandlerDeps): Handlers {
         runs: runs.length,
         succeeded: runs.filter((run) => run.status === 'succeeded').length,
       });
+    },
+  });
+  const lankunAgent = new LankunAgentService({
+    dataDir: deps.dataDir ?? join(process.cwd(), 'data'),
+    tokenStore: new SecureJsonStore(deps.dataDir ?? join(process.cwd(), 'data'), 'lankun-agent'),
+    logger: deps.logger,
+    emitStatus: (status) => deps.emit('lankunAgent:statusChanged', status),
+    runtime: {
+      listProfiles: async () => (await handlers['profile:list'](undefined)).map((profile) => ({
+        id: profile.id,
+        name: profile.name,
+      })),
+      startWorkflow: async ({ graph, inputsSchema, profileId, inputs }) => {
+        if (!isRpaGraph(graph)) {
+          throw new ShadowEdgeError('E_RPA_INVALID_GRAPH', '云端 workflow 图结构无效');
+        }
+        // 每次执行都新建定义会迅速堆满 RPA 列表；云端快照变化时更新同一条托管流程。
+        const managedName = 'Lankun 自动发布（云端快照）';
+        const existing = (await handlers['rpa:list'](undefined))
+          .find((item) => item.name === managedName);
+        const unchanged = existing &&
+          JSON.stringify(existing.graph) === JSON.stringify(graph) &&
+          JSON.stringify(existing.inputsSchema ?? null) === JSON.stringify(inputsSchema ?? null);
+        const workflow = unchanged ? existing : await handlers['rpa:save']({
+          id: existing?.id,
+          name: managedName,
+          graph,
+          inputsSchema,
+        });
+        const runs = await handlers['rpa:run']({
+          workflowId: workflow.id,
+          profileIds: [profileId],
+          inputs,
+        });
+        if (!runs[0]) throw new ShadowEdgeError('E_RPA_RUN_NOT_FOUND', 'JUNJIE 未创建运行记录');
+        return toRunView(runs[0]);
+      },
+      getRun: async (runId) => {
+        try {
+          return toRunView(await handlers['rpa:get'](runId));
+        } catch (error) {
+          if (error instanceof ShadowEdgeError && error.code === 'E_RPA_RUN_NOT_FOUND') {
+            return undefined;
+          }
+          throw error;
+        }
+      },
     },
   });
   // 健康检查缓存：住宅/双跳代理探测可达 30s+，建环境与预览不应每次重探
@@ -2101,10 +2155,32 @@ export function createHandlers(deps: HandlerDeps): Handlers {
       await deps.openArtifact(path);
     },
 
+    'lankunAgent:getStatus': async () => lankunAgent.getStatus(),
+    'lankunAgent:setEnabled': async (input) => {
+      if (typeof input?.enabled !== 'boolean') {
+        throw new ShadowEdgeError('E_INVALID_INPUT', '助手开关参数无效');
+      }
+      return lankunAgent.setEnabled(input.enabled);
+    },
+    'lankunAgent:enroll': async (input) => {
+      if (!input || typeof input.apiBase !== 'string' || typeof input.code !== 'string') {
+        throw new ShadowEdgeError('E_INVALID_INPUT', '配对地址和配对码不能为空');
+      }
+      return lankunAgent.enroll(input);
+    },
+    'lankunAgent:setAcceptingJobs': async (input) => {
+      if (typeof input?.accepting !== 'boolean') {
+        throw new ShadowEdgeError('E_INVALID_INPUT', '领取状态参数无效');
+      }
+      return lankunAgent.setAcceptingJobs(input.accepting);
+    },
+    'lankunAgent:unbind': async () => lankunAgent.unbind(),
+
     'app:info': async () => ({ version: '0.1.0', platform: process.platform }),
   };
   // 重启恢复的到期任务必须等 handlers 完整可调用后再启动调度器。
   deps.onRpaScheduler?.(rpaScheduler);
+  deps.onLankunAgent?.(lankunAgent);
   return withAutomaticSync(handlers, () => deps.personalSync?.notifyLocalChange());
 }
 

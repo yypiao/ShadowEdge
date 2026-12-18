@@ -1,0 +1,114 @@
+import type { RpaGraph, RpaRun } from '@shadowedge/core';
+
+export type JsonRecord = Record<string, unknown>;
+
+export function isRecord(value: unknown): value is JsonRecord {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+export function asRecord(value: unknown): JsonRecord {
+  return isRecord(value) ? value : {};
+}
+
+export function text(value: unknown, fallback = ''): string {
+  return typeof value === 'string' ? value : fallback;
+}
+
+export function number(value: unknown, fallback = 0): number {
+  return typeof value === 'number' && Number.isFinite(value) ? value : fallback;
+}
+
+export interface LankunAsset {
+  downloadUrl: string;
+  sha256: string;
+  fileSize: number;
+}
+
+export interface LankunCommand {
+  executionId: string;
+  bridgeRunId: string;
+  job: JsonRecord;
+  browserProfile: JsonRecord;
+  asset: LankunAsset;
+  workflow: JsonRecord;
+  executionPlan: JsonRecord;
+}
+
+export function parseCommand(value: unknown): LankunCommand {
+  const data = asRecord(value);
+  const executionId = text(data.execution_id);
+  if (!executionId) throw new Error('云端任务缺少 execution_id');
+  const asset = asRecord(data.asset);
+  return {
+    executionId,
+    bridgeRunId: text(data.bridge_run_id),
+    job: asRecord(data.job),
+    browserProfile: asRecord(data.browser_profile),
+    asset: {
+      downloadUrl: text(asset.download_url),
+      sha256: text(asset.sha256),
+      fileSize: number(asset.file_size),
+    },
+    workflow: asRecord(data.workflow),
+    executionPlan: asRecord(data.execution_plan),
+  };
+}
+
+export interface LankunRunView {
+  id: string;
+  status: RpaRun['status'];
+  error?: string;
+  outputs: Record<string, string | null>;
+  artifacts: RpaRun['artifacts'];
+  failure?: RpaRun['failure'];
+}
+
+export function toRunView(run: RpaRun): LankunRunView {
+  return {
+    id: run.id,
+    status: run.status,
+    error: run.error,
+    outputs: { ...(run.outputs ?? {}) },
+    artifacts: [...run.artifacts],
+    failure: run.failure,
+  };
+}
+
+export interface LankunHeartbeatResponse {
+  acceptingJobs: boolean;
+  currentExecutionId: string;
+}
+
+export function parseHeartbeat(value: unknown): LankunHeartbeatResponse {
+  const data = asRecord(value);
+  return {
+    acceptingJobs: data.accepting_jobs !== false,
+    currentExecutionId: text(data.current_execution_id),
+  };
+}
+
+export function parseEnrollment(value: unknown): {
+  deviceId: string;
+  deviceToken: string;
+  workspaceId: string;
+} {
+  const data = asRecord(value);
+  const deviceId = text(data.device_id);
+  const deviceToken = text(data.device_token);
+  if (!deviceId || !deviceToken) throw new Error('配对响应缺少设备凭据');
+  return { deviceId, deviceToken, workspaceId: text(data.workspace_id) };
+}
+
+export function isRpaGraph(value: unknown): value is RpaGraph {
+  if (!isRecord(value) || !isRecord(value.nodes) || typeof value.entry !== 'string') {
+    return false;
+  }
+  return Object.values(value.nodes).every(
+    (node) => isRecord(node) && typeof node.id === 'string' && typeof node.kind === 'string',
+  );
+}
+
+export function safeErrorMessage(error: unknown): string {
+  if (error instanceof Error) return error.message.slice(0, 500);
+  return String(error).slice(0, 500);
+}

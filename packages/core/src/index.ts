@@ -7,6 +7,7 @@ export * from './organization.js';
 export * from './profile-appearance.js';
 export * from './identity.js';
 export * from './personal-sync.js';
+export * from './lankun-agent.js';
 export * from './profile-state-sync.js';
 export * from './proxy.js';
 export * from './proxy-chain.js';

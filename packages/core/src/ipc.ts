@@ -87,6 +87,12 @@ import type {
 import type {
   PersonalSyncStatus, SyncNowResult, SyncRestoreInput, SyncRestoreResult,
 } from './personal-sync.js';
+import type {
+  LankunAgentAcceptingInput,
+  LankunAgentEnabledInput,
+  LankunAgentEnrollInput,
+  LankunAgentStatus,
+} from './lankun-agent.js';
 import type { ErrorPayload } from './errors.js';
 import type { Result } from './result.js';
 import type {
@@ -295,6 +301,14 @@ export interface IpcApi {
   'rpa:cancel': (runId: Uuid) => void;
   'rpa:openArtifact': (input: { runId: Uuid; uri: string }) => void;
 
+  'lankunAgent:getStatus': () => LankunAgentStatus;
+  'lankunAgent:setEnabled': (input: LankunAgentEnabledInput) => LankunAgentStatus;
+  'lankunAgent:enroll': (input: LankunAgentEnrollInput) => LankunAgentStatus;
+  'lankunAgent:setAcceptingJobs': (
+    input: LankunAgentAcceptingInput,
+  ) => LankunAgentStatus;
+  'lankunAgent:unbind': () => LankunAgentStatus;
+
   'app:info': () => { version: string; kernelVersion?: string; platform: string };
 }
 
@@ -312,6 +326,7 @@ export interface IpcEvents {
   'rpa:progress': { runId: Uuid; step: string; percent: number };
   'sync:progress': { profileId: Uuid; percent: number };
   'kernelUpdate:stateChanged': KernelUpdateState;
+  'lankunAgent:statusChanged': LankunAgentStatus;
   'app:toast': { level: 'info' | 'warn' | 'error'; message: string };
 }
 
@@ -437,6 +452,11 @@ export const IPC_CHANNELS: IpcChannel[] = [
   'rpa:listRuns',
   'rpa:cancel',
   'rpa:openArtifact',
+  'lankunAgent:getStatus',
+  'lankunAgent:setEnabled',
+  'lankunAgent:enroll',
+  'lankunAgent:setAcceptingJobs',
+  'lankunAgent:unbind',
   'app:info',
 ];
 
@@ -449,5 +469,6 @@ export const IPC_EVENTS: IpcEventName[] = [
   'rpa:progress',
   'sync:progress',
   'kernelUpdate:stateChanged',
+  'lankunAgent:statusChanged',
   'app:toast',
 ];

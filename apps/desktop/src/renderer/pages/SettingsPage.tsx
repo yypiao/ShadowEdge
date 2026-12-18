@@ -3,6 +3,7 @@ import type { AuthSessionInfo, KernelDistributionStatus, KernelRuntimeStatus } f
 import { AccountSyncPanel } from '../components/AccountSyncPanel.js';
 import { Icon } from '../components/Icon.js';
 import { KernelUpdatePanel } from '../components/KernelUpdatePanel.js';
+import { LankunAssistantPanel } from '../components/LankunAssistantPanel.js';
 import { PageHeader } from '../components/PageHeader.js';
 import { toastError, useStore } from '../store.js';
 
@@ -81,10 +82,12 @@ export function SettingsPage({ onAuthenticated }: SettingsPageProps = {}) {
       <div className="settings-layout">
         <nav className="settings-nav" aria-label="设置分类">
           <a href="#account-sync"><Icon name="shield" size={16} /><span>账号与云同步</span></a>
+          <a href="#lankun-assistant"><Icon name="upload" size={16} /><span>Lankun 发布</span></a>
           <a href="#browser-kernel"><Icon name="cpu" size={16} /><span>浏览器内核</span></a>
         </nav>
         <div className="settings-content">
           <section id="account-sync"><AccountSyncPanel onAuthenticated={onAuthenticated} /></section>
+          <section id="lankun-assistant"><LankunAssistantPanel /></section>
           <section id="browser-kernel" className="surface-card settings-card">
             <div className="section-heading">
               <div><h3 className="section-title">浏览器内核</h3><p className="section-description">用于打开和运行环境，已有环境会继续使用其固定版本</p></div>

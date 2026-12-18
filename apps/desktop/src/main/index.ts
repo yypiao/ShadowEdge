@@ -83,6 +83,7 @@ let closeActiveRpaScheduler: (() => Promise<void>) | undefined;
 let closeActiveRpaBridge: (() => Promise<void>) | undefined;
 let closeActiveProxyRecovery: (() => void) | undefined;
 let closeActivePersonalSync: (() => void) | undefined;
+let closeActiveLankunAgent: (() => void) | undefined;
 let shutdownStarted = false;
 
 // file:// 下 ES module 受 CORS 限制无法加载，注册特权自定义协议作为渲染层 origin。
@@ -346,6 +347,11 @@ async function registerIpc(): Promise<void> {
     defaultKernelVersion,
     selectKernelPackage: selectKernelPackageDialog,
     rpaArtifactsDir: join(dataDir, 'rpa'),
+    dataDir,
+    onLankunAgent: (agent) => {
+      closeActiveLankunAgent = () => agent.stop();
+      agent.start();
+    },
     profilesDir,
     openArtifact: async (path) => {
       const error = await shell.openPath(path);
@@ -454,6 +460,7 @@ app.on('before-quit', (event) => {
     try {
       closeActiveProxyRecovery?.();
       closeActivePersonalSync?.();
+      closeActiveLankunAgent?.();
       await closeActiveRpaBridge?.();
       await closeActiveRpaScheduler?.();
     } catch (error) {
