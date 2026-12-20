@@ -1,6 +1,7 @@
 import type { FingerprintProfile, Platform } from '@shadowedge/core';
-import { FINGERPRINT_PORTRAIT_VERSION_V2 } from '@shadowedge/core';
+import { FINGERPRINT_PORTRAIT_VERSION_V2, FINGERPRINT_PORTRAIT_VERSION_V3 } from '@shadowedge/core';
 import { findGeolocationTimezoneIssue } from './geo-consistency.js';
+import { checkKnownHardwarePolicy } from './hardware-policy.js';
 
 export interface ConsistencyOptions {
   /** 当前平台的合法字体池；未提供时跳过字体子集校验。 */
@@ -130,7 +131,11 @@ function checkPortraitCompatibility(
   warnings: string[],
 ): void {
   const version = fp.portraitVersion ?? 1;
-  if (version !== 1 && version !== FINGERPRINT_PORTRAIT_VERSION_V2) {
+  if (
+    version !== 1 &&
+    version !== FINGERPRINT_PORTRAIT_VERSION_V2 &&
+    version !== FINGERPRINT_PORTRAIT_VERSION_V3
+  ) {
     issues.push(`portraitVersion（${String(version)}）不受支持`);
     return;
   }
@@ -162,10 +167,12 @@ function checkPortraitCompatibility(
     );
   }
   if (appleX86) {
-    issues.push('v2 画像的 Apple GPU 必须与 arm 架构匹配；确需 Rosetta 时应保留 v1 自定义画像');
+    issues.push(
+      'v2 及以上画像的 Apple GPU 必须与 arm 架构匹配；确需 Rosetta 时应保留 v1 自定义画像',
+    );
   }
   if (fp.platform === 'macos' && fp.userAgentData.architecture === 'arm' && isIntelOrAmdGpu(fp)) {
-    issues.push('v2 画像的 Intel/AMD GPU 必须与 x86 架构匹配');
+    issues.push('v2 及以上画像的 Intel/AMD GPU 必须与 x86 架构匹配');
   }
 }
 
@@ -195,6 +202,7 @@ export function checkFingerprintConsistency(
   checkHardware(fp, issues);
   checkWebGl(fp, issues);
   checkPortraitCompatibility(fp, issues, warnings);
+  checkKnownHardwarePolicy(fp, issues);
   checkFonts(fp, issues, options.allowedFonts);
   const geolocationIssue = findGeolocationTimezoneIssue(fp.timezone, fp.geolocation);
   if (geolocationIssue) issues.push(geolocationIssue);

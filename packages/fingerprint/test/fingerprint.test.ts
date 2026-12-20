@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 import type { FingerprintDatabase } from '../src/index.js';
 import {
   BUILTIN_CATALOG_VERSION,
+  CURRENT_CATALOG_VERSION,
+  FINGERPRINT_PORTRAIT_VERSION_V3,
   auditFingerprint,
   createFingerprintDatabase,
   generateFingerprint,
@@ -28,6 +30,25 @@ const v2UserAgent =
 
 registerFingerprintCatalog('test-catalog-v1', catalogDb(v1UserAgent));
 registerFingerprintCatalog('test-catalog-v2', catalogDb(v2UserAgent));
+
+const retryCatalog = catalogDb(v1UserAgent);
+retryCatalog.webglVendors = [
+  {
+    vendor: 'Google Inc. (Apple)',
+    renderer: 'ANGLE (Apple, Apple M1 Pro, OpenGL 4.1)',
+    platforms: ['windows'],
+  },
+  {
+    vendor: 'Google Inc. (NVIDIA)',
+    renderer: 'ANGLE (NVIDIA, NVIDIA GeForce RTX 3060 Direct3D11 vs_5_0 ps_5_0, D3D11)',
+    platforms: ['windows'],
+  },
+];
+registerFingerprintCatalog('test-catalog-v3-retry', retryCatalog);
+
+const impossibleCatalog = catalogDb(v1UserAgent);
+impossibleCatalog.webglVendors = [retryCatalog.webglVendors[0]!];
+registerFingerprintCatalog('test-catalog-v3-impossible', impossibleCatalog);
 
 describe('generateFingerprint', () => {
   it('同一 seed 必须产出完全相同的画像', () => {
@@ -177,6 +198,93 @@ describe('auditFingerprint', () => {
     const result = auditFingerprint({ ...fp, catalogVersion: 'missing-catalog' });
     expect(result.consistent).toBe(false);
     expect(result.issues.join()).toContain('catalogVersion');
+  });
+});
+
+describe('v3 设备一致性', () => {
+  it.each(['windows', 'macos', 'linux'] as const)(
+    '%s：大量随机 seed 均可复现并通过完整审计',
+    (platform) => {
+      for (let i = 0; i < 100; i += 1) {
+        const seed = `v3-matrix-${platform}-${i}`;
+        const fp = generateFingerprint({
+          seed,
+          platform,
+          catalogVersion: CURRENT_CATALOG_VERSION,
+          portraitVersion: FINGERPRINT_PORTRAIT_VERSION_V3,
+        });
+        expect(fp.portraitVersion).toBe(3);
+        expect(
+          generateFingerprint({
+            seed,
+            platform,
+            catalogVersion: CURRENT_CATALOG_VERSION,
+            portraitVersion: FINGERPRINT_PORTRAIT_VERSION_V3,
+          }),
+        ).toEqual(fp);
+        const audit = auditFingerprint(fp);
+        expect(audit.issues, `${seed}: ${audit.issues.join('；')}`).toEqual([]);
+        expect(audit.consistent).toBe(true);
+      }
+    },
+  );
+
+  it('M1 Pro 的所有随机候选都使用 8/10 逻辑处理器与 16/32GB 内存', () => {
+    for (let i = 0; i < 60; i += 1) {
+      const fp = generateFingerprint({
+        seed: `v3-m1-pro-${i}`,
+        platform: 'macos',
+        catalogVersion: 'test-catalog-v1',
+        portraitVersion: FINGERPRINT_PORTRAIT_VERSION_V3,
+      });
+      expect(fp.webgl.renderer).toContain('Apple M1 Pro');
+      expect([8, 10]).toContain(fp.hardware.hardwareConcurrency);
+      expect([16, 32]).toContain(fp.hardware.deviceMemoryGb);
+      expect(auditFingerprint(fp).consistent).toBe(true);
+    }
+  });
+
+  it('首个候选矛盾时使用派生 seed 确定性重选，而不是输出矛盾画像', () => {
+    let initialSeed: string | undefined;
+    for (let i = 0; i < 20; i += 1) {
+      const seed = `v3-retry-search-${i}`;
+      const candidate = generateFingerprint({
+        seed,
+        platform: 'windows',
+        catalogVersion: 'test-catalog-v3-retry',
+      });
+      if (/Apple/.test(candidate.webgl.vendor)) {
+        initialSeed = seed;
+        break;
+      }
+    }
+    expect(initialSeed).toBeDefined();
+
+    const fp = generateFingerprint({
+      seed: initialSeed!,
+      platform: 'windows',
+      catalogVersion: 'test-catalog-v3-retry',
+      portraitVersion: FINGERPRINT_PORTRAIT_VERSION_V3,
+    });
+    expect(fp.seed).toBe(initialSeed);
+    expect(fp.webgl.renderer).toContain('RTX 3060');
+    expect(auditFingerprint(fp).consistent).toBe(true);
+  });
+
+  it('素材本身无法形成合法组合时在有限次尝试后明确失败', () => {
+    expect(() =>
+      generateFingerprint({
+        seed: 'v3-impossible',
+        platform: 'windows',
+        catalogVersion: 'test-catalog-v3-impossible',
+        portraitVersion: FINGERPRINT_PORTRAIT_VERSION_V3,
+      }),
+    ).toThrow(
+      expect.objectContaining({
+        code: 'E_FINGERPRINT_INCONSISTENT',
+        details: expect.objectContaining({ attempts: 24 }),
+      }),
+    );
   });
 });
 

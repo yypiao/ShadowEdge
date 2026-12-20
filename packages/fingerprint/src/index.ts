@@ -1,5 +1,10 @@
 import type { FingerprintPortraitVersion, FingerprintProfile, Platform } from '@shadowedge/core';
-import { FINGERPRINT_PORTRAIT_VERSION_V2, SeededRandom, ShadowEdgeError } from '@shadowedge/core';
+import {
+  FINGERPRINT_PORTRAIT_VERSION_V2,
+  FINGERPRINT_PORTRAIT_VERSION_V3,
+  SeededRandom,
+  ShadowEdgeError,
+} from '@shadowedge/core';
 import {
   BUILTIN_CATALOG_VERSION,
   cloneFingerprintDatabase,
@@ -8,6 +13,7 @@ import {
 } from './catalog-registry.js';
 import { checkFingerprintConsistency } from './consistency.js';
 import { LEGACY_CATALOG_VERSION, loadFingerprintCatalog } from './catalog-store.js';
+import { alignHardwareToGpu } from './hardware-policy.js';
 
 /* ------------------------------------------------------------------ */
 /*  指纹画像生成器：基于 seed 确定性产出所有指纹维度。               */
@@ -210,6 +216,15 @@ export interface FingerprintAuditOptions {
   catalogVersion?: string;
 }
 
+const PORTRAIT_V3_MAX_ATTEMPTS = 24;
+
+/** Linux 没有历史 D3D11/Apple 素材；v3 在空候选池时使用平台真实的 Mesa OpenGL 组合。 */
+const V3_LINUX_GPU: FingerprintDatabase['webglVendors'][number] = {
+  vendor: 'Google Inc. (Intel)',
+  renderer: 'ANGLE (Intel, Mesa Intel(R) UHD Graphics 620 (KBL GT2), OpenGL 4.6)',
+  platforms: ['linux'],
+};
+
 function dottedMacPlatformVersion(ua: string, current: string): string {
   const candidate = /^\d+(?:\.\d+){2,3}$/.test(current) ? current : undefined;
   if (candidate) return candidate;
@@ -222,14 +237,17 @@ function dottedMacPlatformVersion(ua: string, current: string): string {
 
 /**
  * v2 只修正派生的 UA-CH 字段，不重抽 seed，因此 UA、屏幕、GPU、噪声等保持不变。
+ * v3 在此基础上把已知 GPU 对应的 CPU/内存档位收敛到合理范围。
  * 显式迁移历史画像时调用；不能在读取旧画像时静默执行。
  */
 export function migrateFingerprintPortrait(
   profile: FingerprintProfile,
-  version: typeof FINGERPRINT_PORTRAIT_VERSION_V2 = FINGERPRINT_PORTRAIT_VERSION_V2,
+  version:
+    | typeof FINGERPRINT_PORTRAIT_VERSION_V2
+    | typeof FINGERPRINT_PORTRAIT_VERSION_V3 = FINGERPRINT_PORTRAIT_VERSION_V2,
 ): FingerprintProfile {
-  if (version !== FINGERPRINT_PORTRAIT_VERSION_V2) {
-    throw new ShadowEdgeError('E_FINGERPRINT_VERSION_UNSUPPORTED', '仅支持迁移到 v2 画像规则');
+  if (version !== FINGERPRINT_PORTRAIT_VERSION_V2 && version !== FINGERPRINT_PORTRAIT_VERSION_V3) {
+    throw new ShadowEdgeError('E_FINGERPRINT_VERSION_UNSUPPORTED', '仅支持迁移到 v2/v3 画像规则');
   }
   const userAgentData = { ...profile.userAgentData };
   if (profile.platform === 'macos') {
@@ -241,7 +259,11 @@ export function migrateFingerprintPortrait(
     if (/Apple|\bMetal\b/i.test(gpu)) userAgentData.architecture = 'arm';
     else if (/Intel|AMD|Radeon/i.test(gpu)) userAgentData.architecture = 'x86';
   }
-  return { ...profile, portraitVersion: version, userAgentData };
+  const hardware =
+    version === FINGERPRINT_PORTRAIT_VERSION_V3
+      ? alignHardwareToGpu(profile.hardware, profile.platform, profile.webgl)
+      : profile.hardware;
+  return { ...profile, portraitVersion: version, userAgentData, hardware };
 }
 
 /** 构造一份可注册的完整素材快照；注册后运行期不可修改。 */
@@ -252,6 +274,53 @@ export function createFingerprintDatabase(
 }
 
 export function generateFingerprint(options: FingerprintGeneratorOptions): FingerprintProfile {
+  const portraitVersion = options.portraitVersion ?? options.overrides?.portraitVersion ?? 1;
+  if (portraitVersion === FINGERPRINT_PORTRAIT_VERSION_V3) {
+    return generateV3Fingerprint(options);
+  }
+  return generateCandidate(options, options.seed, portraitVersion);
+}
+
+function generateV3Fingerprint(options: FingerprintGeneratorOptions): FingerprintProfile {
+  let lastIssues: string[] = [];
+  for (let attempt = 0; attempt < PORTRAIT_V3_MAX_ATTEMPTS; attempt += 1) {
+    // 派生 seed 只决定本次候选的随机序列；profile.seed 始终保留用户种子，审计才能重放。
+    const rngSeed =
+      attempt === 0 ? options.seed : `${options.seed}\u0000portrait-v3-attempt-${attempt}`;
+    const candidate = generateCandidate(
+      { ...options, overrides: undefined },
+      rngSeed,
+      FINGERPRINT_PORTRAIT_VERSION_V3,
+    );
+    const consistency = checkFingerprintConsistency(candidate);
+    if (consistency.consistent) {
+      const result = options.overrides ? applyOverrides(candidate, options.overrides) : candidate;
+      result.catalogVersion = candidate.catalogVersion;
+      result.seed = options.seed;
+      // overrides 可以改其他字段，但不能把 v3 的派生规则降级。
+      result.portraitVersion = FINGERPRINT_PORTRAIT_VERSION_V3;
+      return result;
+    }
+    lastIssues = consistency.issues;
+  }
+  throw new ShadowEdgeError(
+    'E_FINGERPRINT_INCONSISTENT',
+    `v3 画像连续 ${PORTRAIT_V3_MAX_ATTEMPTS} 次未通过一致性检查，已停止生成：${lastIssues.join('；')}`,
+    {
+      details: {
+        seed: options.seed,
+        attempts: PORTRAIT_V3_MAX_ATTEMPTS,
+        issues: lastIssues,
+      },
+    },
+  );
+}
+
+function generateCandidate(
+  options: FingerprintGeneratorOptions,
+  rngSeed: string,
+  portraitVersion: FingerprintPortraitVersion,
+): FingerprintProfile {
   const { seed, overrides } = options;
   const catalogVersion = options.catalogVersion ?? (options.db ? 'custom' : LEGACY_CATALOG_VERSION);
   const registeredDb = options.catalogVersion
@@ -275,7 +344,7 @@ export function generateFingerprint(options: FingerprintGeneratorOptions): Finge
       : options.db;
   const followHost = options.platform === 'host';
   const platform = resolvePlatform(options.platform ?? 'windows');
-  const rng = new SeededRandom(seed);
+  const rng = new SeededRandom(rngSeed);
   const replaceUaPools =
     options.catalogVersion !== undefined && options.catalogVersion !== 'custom';
   const db = mergeDb(versionedDb, replaceUaPools, registeredDb ?? DEFAULT_DB);
@@ -287,15 +356,22 @@ export function generateFingerprint(options: FingerprintGeneratorOptions): Finge
   const screen = rng.pick(db.screens);
   // 跟随宿主机时 GPU 限定同系（Mac 不出 NVIDIA D3D11）；显式平台维持旧候选集防历史环境漂移
   const enforcePlatformGpu =
-    options.enforcePlatformGpu ??
-    (followHost ||
-      (options.catalogVersion !== undefined &&
-        ![LEGACY_CATALOG_VERSION, 'custom'].includes(catalogVersion)));
-  const webglPool = enforcePlatformGpu
+    portraitVersion === FINGERPRINT_PORTRAIT_VERSION_V3 ||
+    (options.enforcePlatformGpu ??
+      (followHost ||
+        (options.catalogVersion !== undefined &&
+          ![LEGACY_CATALOG_VERSION, 'custom'].includes(catalogVersion))));
+  const compatibleWebgl = enforcePlatformGpu
     ? db.webglVendors.filter((g) => !g.platforms || g.platforms.includes(platform))
     : db.webglVendors;
-  // 平台素材缺失时（如 linux）回退全量，宁可跨系也不空集
-  const webgl = rng.pick(webglPool.length > 0 ? webglPool : db.webglVendors);
+  // 旧版本平台素材缺失时保持全量回退；v3 改用平台真实 GPU，避免把 D3D11/Apple 带到 Linux。
+  const webglPool =
+    compatibleWebgl.length > 0
+      ? compatibleWebgl
+      : portraitVersion === FINGERPRINT_PORTRAIT_VERSION_V3 && platform === 'linux'
+        ? [V3_LINUX_GPU]
+        : db.webglVendors;
+  const webgl = rng.pick(webglPool);
   const fontPool = db.fonts[platform];
 
   const profile: FingerprintProfile = {
@@ -342,12 +418,18 @@ export function generateFingerprint(options: FingerprintGeneratorOptions): Finge
     disabledFeatures: [],
   };
 
+  if (portraitVersion === FINGERPRINT_PORTRAIT_VERSION_V3) {
+    profile.hardware = alignHardwareToGpu(profile.hardware, platform, profile.webgl);
+  }
+
   const result = overrides ? applyOverrides(profile, overrides) : profile;
   // catalogVersion 由生成入口控制，不能被业务 overrides 偷换，否则审计会加载错误快照。
   result.catalogVersion = catalogVersion;
-  const portraitVersion = options.portraitVersion ?? result.portraitVersion;
   if (portraitVersion === FINGERPRINT_PORTRAIT_VERSION_V2) {
-    return migrateFingerprintPortrait(result);
+    return migrateFingerprintPortrait(result, FINGERPRINT_PORTRAIT_VERSION_V2);
+  }
+  if (portraitVersion === FINGERPRINT_PORTRAIT_VERSION_V3) {
+    return migrateFingerprintPortrait(result, FINGERPRINT_PORTRAIT_VERSION_V3);
   }
   return result;
 }
@@ -480,7 +562,7 @@ export function auditFingerprint(
       issues.push('WebGL vendor 与 seed 不匹配');
     }
     if (
-      portraitVersion === FINGERPRINT_PORTRAIT_VERSION_V2 &&
+      portraitVersion >= FINGERPRINT_PORTRAIT_VERSION_V2 &&
       !regenerated.some(
         (fp) =>
           fp.userAgentData.architecture === current.userAgentData.architecture &&
@@ -514,7 +596,7 @@ export function auditFingerprint(
 export { buildInjectionScript } from './inject.js';
 export type { InjectionOptions } from './inject.js';
 export { buildClientHintHeaders } from './client-hints.js';
-export { FINGERPRINT_PORTRAIT_VERSION_V2 } from '@shadowedge/core';
+export { FINGERPRINT_PORTRAIT_VERSION_V2, FINGERPRINT_PORTRAIT_VERSION_V3 } from '@shadowedge/core';
 export {
   checkFingerprintConsistency,
   detectUserAgentPlatform,

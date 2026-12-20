@@ -62,6 +62,7 @@ ShadowEdge 分两阶段推进：当前阶段以 **Patchright + 主世界 init sc
 - WebGL renderer 是 Apple M1，但 UA 是 Windows → 异常。
 - v2 画像中 Apple GPU 却声明 `architecture=x86`，或 Intel/AMD GPU 却声明 `architecture=arm` → 高风险组合；v1 的 x86 + Apple GPU 可能是 Rosetta，只告警不阻断。
 - macOS UA-CH `platformVersion` 使用 `14_6` 等 UA 字符串格式，而不是 `14.6.0` 点分格式 → v1 告警，v2 拒绝。
+- v3 画像中已知 GPU 与 CPU 逻辑处理器、内存档位不属于同一整机范围 → 拒绝；例如 Apple M1 Pro 不应出现 16 逻辑处理器或 8GB 上报内存。
 - `maxTouchPoints > 0` 但 macOS 平台 → 异常。
 
 `auditFingerprint()` 在保存地理覆盖项和启动前强制校验这些交叉约束，不通过则拒绝保存/启动并抛 `E_FINGERPRINT_INCONSISTENT`。坐标反查对时区边界做邻点容差，并允许时钟规则相同的 IANA 区域，避免把合法配置误判为伪造。这是相对竞品的关键增强 —— 宁可不启动，也不要用一个自相矛盾的身份去登录。
@@ -71,7 +72,18 @@ ShadowEdge 分两阶段推进：当前阶段以 **Patchright + 主世界 init sc
 使用版本化 UA catalog 的环境会把 `catalogVersion` 持久化到画像；审计自动选择同一份素材快照。当前新建环境绑定 `156.0.8078.91`；131 与 156.0.8078.73 历史快照只读，并用固定 seed 的完整画像 SHA-256 回归防止升级漂移。
 旧画像缺省该字段时回退 131 内置快照；未知、缺失或损坏的快照不会被静默替换，显式 `overrides` 仍需在审计时传入。
 
-画像生成规则另有 `portraitVersion`：历史画像缺省为 v1，保持原 seed 的完整字段不变；v2 不改变随机抽取顺序，只在生成或显式迁移时把 macOS UA-CH 平台版本规范化为点分格式，并让 `architecture` 与 Apple/Intel/AMD GPU 的常见整机组合一致。审计会按画像自身版本重放派生规则，旧版风险通过 `warnings` 披露，不会在应用升级时悄悄改变现有环境；需要修复时应逐环境显式迁移并重新验证。
+画像生成规则另有 `portraitVersion`：历史画像缺省为 v1，保持原 seed 的完整字段不变；v2 不改变随机抽取顺序，只在生成或显式迁移时把 macOS UA-CH 平台版本规范化为点分格式，并让 `architecture` 与 Apple/Intel/AMD GPU 的常见整机组合一致。v3 先保留原有确定性随机序列，再把已知 GPU 的硬件档位收敛到整机范围；生成后立即执行完整一致性检查，若自定义素材产生矛盾，则使用 `原 seed + 尝试序号` 派生的候选重选，最多 24 次，仍不合法就抛 `E_FINGERPRINT_INCONSISTENT`，不会勉强保存。审计会按画像自身版本重放派生规则，旧版风险通过 `warnings` 披露，不会在应用升级时悄悄改变现有环境；主动点击“随机更换指纹”时因为本来就要生成全新身份，会使用当前 v3 规则。其他老环境需要修复时仍应逐环境显式迁移并重新验证。
+
+当前 v3 验证矩阵：
+
+| 平台 / GPU | 必须满足的组合 |
+| --- | --- |
+| macOS / Apple M1 Pro | `architecture=arm`，`hardwareConcurrency=8或10`，`deviceMemoryGb=16或32` |
+| Windows、Linux / Intel UHD Graphics 620 | x86，`hardwareConcurrency=4/8/12`；内存仍取合法的 4/8/16/32GB 档位 |
+| Linux / 无专用 GPU 素材 | 使用 Mesa OpenGL 候选，不回退到 Windows D3D11 或 Apple Metal |
+| 全部平台 | 每个平台至少 100 个 seed 完整生成、重复生成与审计；另对 60 个强制 M1 Pro seed 和重选/耗尽路径做回归 |
+
+新 GPU 型号的整机规则只能追加到 `hardware-policy.ts`，同时补充对应反例和批量 seed 测试；不能用单一 seed 的人工抽查代替矩阵验证。未知型号保持保守的通用范围，不凭猜测添加限制。
 
 ### 2.4 跨版本画像与注入闸门
 

@@ -1861,7 +1861,8 @@ export function createHandlers(deps: HandlerDeps): Handlers {
         platform: profile.fingerprint.platform,
         catalogVersion: profile.fingerprint.catalogVersion,
         overrides: environmentOverrides,
-        portraitVersion: profile.fingerprint.portraitVersion,
+        // 轮换本身会生成全新身份，显式使用当前规则；读取/启动旧画像时仍保持原版本不变。
+        portraitVersion: CURRENT_FINGERPRINT_PORTRAIT_VERSION,
       });
       const audit = auditFingerprint(fingerprint);
       if (!audit.consistent) {

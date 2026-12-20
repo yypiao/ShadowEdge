@@ -107,6 +107,38 @@ describe('consistency: 屏幕 / 硬件 / GPU / 字体', () => {
     expect(result.issues.join()).toContain('Intel/AMD GPU');
   });
 
+  it('v3 显式迁移会收敛 M1 Pro 的内存与逻辑处理器范围', () => {
+    const fp = migrateFingerprintPortrait(
+      {
+        ...base(),
+        hardware: { ...base().hardware, deviceMemoryGb: 8, hardwareConcurrency: 16 },
+      },
+      3,
+    );
+    expect(fp.portraitVersion).toBe(3);
+    expect(fp.hardware).toMatchObject({ deviceMemoryGb: 16, hardwareConcurrency: 10 });
+    expect(checkFingerprintConsistency(fp).issues).toEqual([]);
+  });
+
+  it('反例：v3 的 M1 Pro 仍声明 16 逻辑处理器会被拒绝', () => {
+    const fp = migrateFingerprintPortrait(base(), 3);
+    const result = checkFingerprintConsistency({
+      ...fp,
+      hardware: { ...fp.hardware, hardwareConcurrency: 16 },
+    });
+    expect(result.consistent).toBe(false);
+    expect(result.issues.join()).toContain('M1 Pro');
+    expect(result.issues.join()).toContain('hardwareConcurrency');
+  });
+
+  it('v2 历史画像不追溯执行 v3 的整机硬件范围', () => {
+    const fp = {
+      ...migrateFingerprintPortrait(base(), 2),
+      hardware: { ...base().hardware, deviceMemoryGb: 8, hardwareConcurrency: 16 },
+    };
+    expect(checkFingerprintConsistency(fp).consistent).toBe(true);
+  });
+
   it('反例：availHeight 与 height 差值过小', () => {
     const fp = base();
     const result = checkFingerprintConsistency({

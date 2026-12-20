@@ -8,6 +8,7 @@ import {
   LOCAL_BACKUP_PROXY_ID,
   ShadowEdgeError,
   CURRENT_PLATFORM_POLICY_CATALOG_VERSION,
+  CURRENT_FINGERPRINT_PORTRAIT_VERSION,
   LEGACY_PLATFORM_POLICY_CATALOG_VERSION,
   type BrowserProfile,
   type ProfileUpdateInput,
@@ -210,12 +211,18 @@ describe('环境分组、编辑与删除', () => {
         },
       },
     });
+    // 模拟旧环境：轮换是显式生成新身份，应升级到当前画像规则而不是继续使用旧规则。
+    profiles.save({
+      ...located,
+      fingerprint: { ...located.fingerprint, portraitVersion: 2 },
+    });
 
     const rotated = await handlers['fingerprint:rotate'](profile.id);
 
     expect(rotated.id).toBe(profile.id);
     expect(rotated.fingerprint.seed).not.toBe(located.fingerprint.seed);
     expect(rotated.fingerprint.catalogVersion).toBe(located.fingerprint.catalogVersion);
+    expect(rotated.fingerprint.portraitVersion).toBe(CURRENT_FINGERPRINT_PORTRAIT_VERSION);
     expect(rotated.fingerprint.platform).toBe(located.fingerprint.platform);
     expect(rotated.fingerprint.timezone).toBe('Europe/Berlin');
     expect(rotated.fingerprint.languages).toEqual(['de-DE', 'de']);
