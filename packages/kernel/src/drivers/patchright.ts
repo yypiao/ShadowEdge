@@ -66,6 +66,7 @@ export function buildLaunchConfig(
   spec: KernelLaunchSpec,
   cdpPort?: number,
   injectOpts?: InjectionOptions,
+  nativeUserAgent = false,
 ) {
   const fp = spec.profile.fingerprint;
 
@@ -90,6 +91,8 @@ export function buildLaunchConfig(
     `--window-name=${getProfileDisplayName(spec.profile)}`,
     ...(cdpPort ? [`--remote-debugging-port=${cdpPort}`] : []),
     ...(spec.options.extraArgs ?? []),
+    // 自研内核从启动参数提供 UA；不能再把 UA 交给 Playwright 推导 UA-CH。
+    ...(nativeUserAgent ? [`--user-agent=${fp.userAgent}`] : []),
   ];
 
   const contextOptions = {
@@ -97,7 +100,10 @@ export function buildLaunchConfig(
     // Patchright 默认追加 --no-sandbox；桌面业务浏览器必须保留 Chromium 进程沙箱。
     chromiumSandbox: true,
     args,
-    userAgent: fp.userAgent,
+    // 保留 locale 初始化会让 Playwright 发送空 UA 覆盖；Chromium 将空值视为
+    // 不覆盖 UA，因此这里可安全避开它根据 "Intel Mac OS X" 推导的 x86/14_6
+    // 元数据。自研内核的 0007 补丁继续提供完整且与画像一致的 UA-CH。
+    userAgent: nativeUserAgent ? undefined : fp.userAgent,
     // HTTP Client Hints 不受 addInitScript 影响，必须与画像同步覆盖。
     extraHTTPHeaders: buildClientHintHeaders(fp),
     locale: fp.languages[0] ?? 'en-US',

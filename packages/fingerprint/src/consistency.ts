@@ -1,4 +1,5 @@
 import type { FingerprintProfile, Platform } from '@shadowedge/core';
+import { FINGERPRINT_PORTRAIT_VERSION_V2 } from '@shadowedge/core';
 import { findGeolocationTimezoneIssue } from './geo-consistency.js';
 
 export interface ConsistencyOptions {
@@ -9,6 +10,8 @@ export interface ConsistencyOptions {
 export interface ConsistencyResult {
   consistent: boolean;
   issues: string[];
+  /** 高风险但不能证明伪造的组合；不会阻断历史环境启动。 */
+  warnings?: string[];
 }
 
 const UA_DATA_PLATFORM: Record<Platform, string> = {
@@ -113,6 +116,59 @@ function checkWebGl(fp: FingerprintProfile, issues: string[]): void {
   }
 }
 
+function isAppleGpu(fp: FingerprintProfile): boolean {
+  return /Apple|\bMetal\b/i.test(`${fp.webgl.vendor} ${fp.webgl.renderer}`);
+}
+
+function isIntelOrAmdGpu(fp: FingerprintProfile): boolean {
+  return /Intel|AMD|Radeon/i.test(`${fp.webgl.vendor} ${fp.webgl.renderer}`);
+}
+
+function checkPortraitCompatibility(
+  fp: FingerprintProfile,
+  issues: string[],
+  warnings: string[],
+): void {
+  const version = fp.portraitVersion ?? 1;
+  if (version !== 1 && version !== FINGERPRINT_PORTRAIT_VERSION_V2) {
+    issues.push(`portraitVersion（${String(version)}）不受支持`);
+    return;
+  }
+
+  const appleX86 =
+    fp.platform === 'macos' && fp.userAgentData.architecture === 'x86' && isAppleGpu(fp);
+  const legacyPlatformVersion =
+    fp.platform === 'macos' && !/^\d+\.\d+\.\d+(?:\.\d+)?$/.test(fp.userAgentData.platformVersion);
+
+  if (version === 1) {
+    // Intel 版 Chrome 确实可以经 Rosetta 在 Apple Silicon 上运行，因此不能把它当成绝对矛盾。
+    if (appleX86) {
+      warnings.push('x86 Chrome + Apple GPU 可能是 Rosetta 组合，但属于较少见的高风险画像');
+    }
+    if (legacyPlatformVersion) {
+      warnings.push(
+        'macOS UA-CH platformVersion 使用了下划线或为空，不符合 Client Hints 的点分版本格式',
+      );
+    }
+    return;
+  }
+
+  if (!['x86', 'arm'].includes(fp.userAgentData.architecture)) {
+    issues.push(`userAgentData.architecture（${fp.userAgentData.architecture}）必须是 x86 或 arm`);
+  }
+  if (legacyPlatformVersion) {
+    issues.push(
+      `macOS UA-CH platformVersion（${fp.userAgentData.platformVersion}）必须使用点分版本，例如 14.6.0`,
+    );
+  }
+  if (appleX86) {
+    issues.push('v2 画像的 Apple GPU 必须与 arm 架构匹配；确需 Rosetta 时应保留 v1 自定义画像');
+  }
+  if (fp.platform === 'macos' && fp.userAgentData.architecture === 'arm' && isIntelOrAmdGpu(fp)) {
+    issues.push('v2 画像的 Intel/AMD GPU 必须与 x86 架构匹配');
+  }
+}
+
 function checkFonts(
   fp: FingerprintProfile,
   issues: string[],
@@ -133,12 +189,18 @@ export function checkFingerprintConsistency(
   options: ConsistencyOptions = {},
 ): ConsistencyResult {
   const issues: string[] = [];
+  const warnings: string[] = [];
   checkUserAgent(fp, issues);
   checkScreen(fp, issues);
   checkHardware(fp, issues);
   checkWebGl(fp, issues);
+  checkPortraitCompatibility(fp, issues, warnings);
   checkFonts(fp, issues, options.allowedFonts);
   const geolocationIssue = findGeolocationTimezoneIssue(fp.timezone, fp.geolocation);
   if (geolocationIssue) issues.push(geolocationIssue);
-  return { consistent: issues.length === 0, issues };
+  return {
+    consistent: issues.length === 0,
+    issues,
+    ...(warnings.length > 0 ? { warnings } : {}),
+  };
 }

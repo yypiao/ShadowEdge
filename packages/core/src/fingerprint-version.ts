@@ -22,3 +22,14 @@ export function resolveFingerprintInjectionVersion(
     { details: { injectionVersion: version } },
   );
 }
+
+/**
+ * 画像生成规则版本。缺省归入 v1，保证历史 seed 的完整画像不会因应用升级而漂移。
+ * v2 在不改变随机抽取顺序的前提下，修正 UA-CH 与 GPU 的常见整机组合。
+ */
+export const FINGERPRINT_PORTRAIT_VERSION_V1 = 1 as const;
+export const FINGERPRINT_PORTRAIT_VERSION_V2 = 2 as const;
+export const CURRENT_FINGERPRINT_PORTRAIT_VERSION = FINGERPRINT_PORTRAIT_VERSION_V2;
+
+export type FingerprintPortraitVersion =
+  typeof FINGERPRINT_PORTRAIT_VERSION_V1 | typeof FINGERPRINT_PORTRAIT_VERSION_V2;

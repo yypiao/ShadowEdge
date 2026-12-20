@@ -60,11 +60,22 @@ describe.skipIf(!SMOKE)('Chromium 网络层 Client Hints', () => {
     });
     const port = (server.address() as AddressInfo).port;
     const now = new Date().toISOString();
-    const fingerprint = generateFingerprint({
+    const generated = generateFingerprint({
       seed: 'network-client-hints',
       platform: 'host',
       catalogVersion: '131.0.6778.86',
     });
+    // Mac UA 按惯例包含 Intel；ARM 画像必须仍由原生元数据提供 arm 和点分版本，
+    // 防止 Playwright 的 UA 字符串推导再次把高熵头改回 x86/14_6。
+    const fingerprint = {
+      ...generated,
+      portraitVersion: 2 as const,
+      userAgentData: {
+        ...generated.userAgentData,
+        architecture: 'arm',
+        platformVersion: '14.6.0',
+      },
+    };
     const profile: BrowserProfile = {
       id: 'network-client-hints',
       orgId: 'local',

@@ -88,6 +88,18 @@ describe('Patchright 驱动启动配置', () => {
     expect(contextOptions.chromiumSandbox).toBe(true);
   });
 
+  it('自研内核使用原生 UA，避免 Playwright 从 UA 重推高熵 Client Hints', () => {
+    const spec = makeSpec();
+    const { args, contextOptions } = buildLaunchConfig(spec, undefined, undefined, true);
+    expect(args).toContain(`--user-agent=${spec.profile.fingerprint.userAgent}`);
+    expect(contextOptions.userAgent).toBeUndefined();
+    expect(contextOptions.locale).toBe(spec.profile.fingerprint.languages[0]);
+
+    const fallback = buildLaunchConfig(spec);
+    expect(fallback.args.some((arg) => arg.startsWith('--user-agent='))).toBe(false);
+    expect(fallback.contextOptions.userAgent).toBe(spec.profile.fingerprint.userAgent);
+  });
+
   it('允许站点写入剪贴板但不允许读取，并保留画像地理位置权限', () => {
     const spec = makeSpec();
     spec.profile.fingerprint.geolocation = { latitude: 1, longitude: 2, accuracy: 3 };

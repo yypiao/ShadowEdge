@@ -1,5 +1,5 @@
-import type { FingerprintProfile, Platform } from '@shadowedge/core';
-import { SeededRandom, ShadowEdgeError } from '@shadowedge/core';
+import type { FingerprintPortraitVersion, FingerprintProfile, Platform } from '@shadowedge/core';
+import { FINGERPRINT_PORTRAIT_VERSION_V2, SeededRandom, ShadowEdgeError } from '@shadowedge/core';
 import {
   BUILTIN_CATALOG_VERSION,
   cloneFingerprintDatabase,
@@ -197,6 +197,8 @@ export interface FingerprintGeneratorOptions {
   db?: Partial<FingerprintDatabase>;
   /** 审计旧 host 画像时重放同平台 GPU 过滤；新生成通常无需显式传入。 */
   enforcePlatformGpu?: boolean;
+  /** 缺省沿用画像自身版本；历史 seed 的重放必须显式保持 v1。 */
+  portraitVersion?: FingerprintPortraitVersion;
 }
 
 export interface FingerprintAuditOptions {
@@ -206,6 +208,40 @@ export interface FingerprintAuditOptions {
   overrides?: Partial<FingerprintProfile>;
   /** 仅用于缺少 catalogVersion 的历史画像；正常审计以画像字段为准。 */
   catalogVersion?: string;
+}
+
+function dottedMacPlatformVersion(ua: string, current: string): string {
+  const candidate = /^\d+(?:\.\d+){2,3}$/.test(current) ? current : undefined;
+  if (candidate) return candidate;
+  const match =
+    current.match(/^(\d+)[._](\d+)(?:[._](\d+))?/) ??
+    ua.match(/Mac OS X (\d+)[._](\d+)(?:[._](\d+))?/i);
+  if (!match) return current;
+  return `${match[1]}.${match[2]}.${match[3] ?? '0'}`;
+}
+
+/**
+ * v2 只修正派生的 UA-CH 字段，不重抽 seed，因此 UA、屏幕、GPU、噪声等保持不变。
+ * 显式迁移历史画像时调用；不能在读取旧画像时静默执行。
+ */
+export function migrateFingerprintPortrait(
+  profile: FingerprintProfile,
+  version: typeof FINGERPRINT_PORTRAIT_VERSION_V2 = FINGERPRINT_PORTRAIT_VERSION_V2,
+): FingerprintProfile {
+  if (version !== FINGERPRINT_PORTRAIT_VERSION_V2) {
+    throw new ShadowEdgeError('E_FINGERPRINT_VERSION_UNSUPPORTED', '仅支持迁移到 v2 画像规则');
+  }
+  const userAgentData = { ...profile.userAgentData };
+  if (profile.platform === 'macos') {
+    userAgentData.platformVersion = dottedMacPlatformVersion(
+      profile.userAgent,
+      userAgentData.platformVersion,
+    );
+    const gpu = `${profile.webgl.vendor} ${profile.webgl.renderer}`;
+    if (/Apple|\bMetal\b/i.test(gpu)) userAgentData.architecture = 'arm';
+    else if (/Intel|AMD|Radeon/i.test(gpu)) userAgentData.architecture = 'x86';
+  }
+  return { ...profile, portraitVersion: version, userAgentData };
 }
 
 /** 构造一份可注册的完整素材快照；注册后运行期不可修改。 */
@@ -309,6 +345,10 @@ export function generateFingerprint(options: FingerprintGeneratorOptions): Finge
   const result = overrides ? applyOverrides(profile, overrides) : profile;
   // catalogVersion 由生成入口控制，不能被业务 overrides 偷换，否则审计会加载错误快照。
   result.catalogVersion = catalogVersion;
+  const portraitVersion = options.portraitVersion ?? result.portraitVersion;
+  if (portraitVersion === FINGERPRINT_PORTRAIT_VERSION_V2) {
+    return migrateFingerprintPortrait(result);
+  }
   return result;
 }
 
@@ -408,8 +448,10 @@ export function auditFingerprint(
 ): {
   consistent: boolean;
   issues: string[];
+  warnings?: string[];
 } {
   const issues: string[] = [];
+  const portraitVersion: FingerprintPortraitVersion = current.portraitVersion ?? 1;
   const catalogVersion = options.catalogVersion ?? current.catalogVersion ?? LEGACY_CATALOG_VERSION;
   const catalogDb = resolveFingerprintCatalog(catalogVersion);
   const regenerated: FingerprintProfile[] = [];
@@ -420,6 +462,7 @@ export function auditFingerprint(
       db: options.db,
       catalogVersion,
       overrides: options.overrides,
+      portraitVersion,
     };
     // host 生成与显式平台生成在历史版本中使用不同 GPU 候选池。两种都按画像内
     // 固定平台重放，不读取当前审计机器，兼顾跨机器确定性与旧 host 环境兼容。
@@ -436,6 +479,16 @@ export function auditFingerprint(
     if (!regenerated.some((fp) => fp.webgl.vendor === current.webgl.vendor)) {
       issues.push('WebGL vendor 与 seed 不匹配');
     }
+    if (
+      portraitVersion === FINGERPRINT_PORTRAIT_VERSION_V2 &&
+      !regenerated.some(
+        (fp) =>
+          fp.userAgentData.architecture === current.userAgentData.architecture &&
+          fp.userAgentData.platformVersion === current.userAgentData.platformVersion,
+      )
+    ) {
+      issues.push('userAgentData 架构或平台版本与 v2 画像派生规则不匹配');
+    }
   } else {
     issues.push(`catalogVersion（${catalogVersion}）未注册，无法按历史素材复现`);
   }
@@ -451,12 +504,17 @@ export function auditFingerprint(
       DEFAULT_DB.fonts[current.platform],
   });
   issues.push(...crossCheck.issues);
-  return { consistent: issues.length === 0, issues };
+  return {
+    consistent: issues.length === 0,
+    issues,
+    ...(crossCheck.warnings?.length ? { warnings: crossCheck.warnings } : {}),
+  };
 }
 
 export { buildInjectionScript } from './inject.js';
 export type { InjectionOptions } from './inject.js';
 export { buildClientHintHeaders } from './client-hints.js';
+export { FINGERPRINT_PORTRAIT_VERSION_V2 } from '@shadowedge/core';
 export {
   checkFingerprintConsistency,
   detectUserAgentPlatform,

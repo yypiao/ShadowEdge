@@ -331,6 +331,7 @@ export class ChromiumCdpDriver implements KernelDriver {
         // 0004/0005 已下沉 Screen/WebGL/Audio；Canvas 保留 JS，见 ADR 0005。
         coveredByKernel: ['screen', 'webgl', 'audio'],
       },
+      true,
     );
     const userDataDir = spec.profile.storage.userDataDir;
     const artifactsDir = downloadArtifactsDir(userDataDir);

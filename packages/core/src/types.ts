@@ -1,7 +1,10 @@
 import type { ErrorCode } from './errors.js';
 import type { ProfileAppearance } from './profile-appearance.js';
 import type { Permission } from './organization.js';
-import type { FingerprintInjectionVersion } from './fingerprint-version.js';
+import type {
+  FingerprintInjectionVersion,
+  FingerprintPortraitVersion,
+} from './fingerprint-version.js';
 
 export * from './organization.js';
 
@@ -30,6 +33,8 @@ export interface GeoCoordinates {
 export interface FingerprintProfile {
   /** 生成此画像的不可变 UA/UA-CH 素材快照版本，审计必须加载同一版本。 */
   catalogVersion: string;
+  /** 画像生成规则版本；历史数据缺省为 v1，不能静默套用新的派生规则。 */
+  portraitVersion?: FingerprintPortraitVersion;
   /** 画像种子。相同种子必须产出完全一致的指纹，保证环境可复现。 */
   seed: string;
   platform: Platform;

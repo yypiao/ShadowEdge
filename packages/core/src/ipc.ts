@@ -240,7 +240,12 @@ export interface IpcApi {
     platform?: Platform | 'host';
     overrides?: Partial<FingerprintProfile>;
   }) => FingerprintProfile;
-  'fingerprint:audit': (id: Uuid) => { consistent: boolean; issues: string[] };
+  'fingerprint:audit': (id: Uuid) => {
+    consistent: boolean;
+    issues: string[];
+    /** 不一定阻断启动的高风险组合，例如 v1 画像中的 Rosetta x86 + Apple GPU。 */
+    warnings?: string[];
+  };
   /** 为已保存环境重新生成随机核心画像；地理纠偏项由主进程保留。 */
   'fingerprint:rotate': (profileId: Uuid) => BrowserProfile;
   /** 实时读取主代理出口并生成可确认的地理纠偏项，不直接修改环境。 */

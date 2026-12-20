@@ -60,6 +60,8 @@ ShadowEdge 分两阶段推进：当前阶段以 **Patchright + 主世界 init sc
 - 地理坐标在纽约，但时区为 `Europe/Berlin` → 异常；坐标与代理出口相距过远同样异常。
 - 屏幕 `1920x1080` 但 `availHeight` 也是 `1080`（无任务栏）→ 可疑。
 - WebGL renderer 是 Apple M1，但 UA 是 Windows → 异常。
+- v2 画像中 Apple GPU 却声明 `architecture=x86`，或 Intel/AMD GPU 却声明 `architecture=arm` → 高风险组合；v1 的 x86 + Apple GPU 可能是 Rosetta，只告警不阻断。
+- macOS UA-CH `platformVersion` 使用 `14_6` 等 UA 字符串格式，而不是 `14.6.0` 点分格式 → v1 告警，v2 拒绝。
 - `maxTouchPoints > 0` 但 macOS 平台 → 异常。
 
 `auditFingerprint()` 在保存地理覆盖项和启动前强制校验这些交叉约束，不通过则拒绝保存/启动并抛 `E_FINGERPRINT_INCONSISTENT`。坐标反查对时区边界做邻点容差，并允许时钟规则相同的 IANA 区域，避免把合法配置误判为伪造。这是相对竞品的关键增强 —— 宁可不启动，也不要用一个自相矛盾的身份去登录。
@@ -68,6 +70,8 @@ ShadowEdge 分两阶段推进：当前阶段以 **Patchright + 主世界 init sc
 屏幕可用区差值、macOS 触摸点、内存 2 的幂、Apple/D3D11/SwiftShader GPU 矛盾与平台字体子集。
 使用版本化 UA catalog 的环境会把 `catalogVersion` 持久化到画像；审计自动选择同一份素材快照。当前新建环境绑定 `156.0.8078.91`；131 与 156.0.8078.73 历史快照只读，并用固定 seed 的完整画像 SHA-256 回归防止升级漂移。
 旧画像缺省该字段时回退 131 内置快照；未知、缺失或损坏的快照不会被静默替换，显式 `overrides` 仍需在审计时传入。
+
+画像生成规则另有 `portraitVersion`：历史画像缺省为 v1，保持原 seed 的完整字段不变；v2 不改变随机抽取顺序，只在生成或显式迁移时把 macOS UA-CH 平台版本规范化为点分格式，并让 `architecture` 与 Apple/Intel/AMD GPU 的常见整机组合一致。审计会按画像自身版本重放派生规则，旧版风险通过 `warnings` 披露，不会在应用升级时悄悄改变现有环境；需要修复时应逐环境显式迁移并重新验证。
 
 ### 2.4 跨版本画像与注入闸门
 
@@ -132,7 +136,7 @@ ShadowEdge 分两阶段推进：当前阶段以 **Patchright + 主世界 init sc
 | Worker 源码读取失败 | Pixelscan 禁止同步 XHR 读取 `blob:` URL，旧包装静默回退，Worker 暴露真实 `Chrome/156 + Apple M4`            | 在 `Blob` 构造与 `URL.createObjectURL()` 时登记源码，Worker 构造直接取用；不再依赖 XHR                                                             |
 | Worker GPU 裸奔     | Worker 无 `WebGLRenderingContext` 全局构造器，OffscreenCanvas 返回的上下文未被覆盖                          | 包装 `OffscreenCanvas.prototype.getContext`，从实例原型套用 WebGL spoof；兼容 `WorkerNavigator.prototype`                                          |
 | Canvas 噪声可被回读 | 持久修改原画布会让重复读取累积漂移，并可能破坏纯色检测块                                                    | `toDataURL` 先做 8×8 网格纯色采样；纯色直接原生编码；纹理才复制到临时画布，并只在 5×5 邻域颜色数 ≥5 的位置落点；`getImageData` 只改返回副本        |
-| UA / UA-CH 不一致   | HTTP Client Hints 不受页面 JS 注入影响，服务端看到内核真实版本                                              | 低熵头由 `buildClientHintHeaders()` 覆盖；0007 在浏览器进程统一原生 `UserAgentMetadata`，使 `Accept-CH` 高熵协商与页面 `userAgentData`、UA 同源    |
+| UA / UA-CH 不一致   | HTTP Client Hints 不受页面 JS 注入影响，服务端看到内核真实版本；Playwright 还会从含 `Intel` 的 Mac UA 重推 `x86/14_6` | 低熵头由 `buildClientHintHeaders()` 覆盖；0007 在浏览器进程统一原生 `UserAgentMetadata`；chromium-cdp 改用 `--user-agent` 且不传 Playwright UA，避免 CDP 元数据覆盖 |
 | Navigator 伪造痕迹  | 属性挂在 `navigator` 实例上，`Object.getOwnPropertyNames(navigator)` 非空                                   | 全部属性定义到 `Navigator.prototype` / `WorkerNavigator.prototype`                                                                                 |
 | SDP 候选泄漏        | 只过滤 ICE 事件时，`localDescription.sdp` 仍含 host/srflx IP；mDNS 候选因正则只认 IP 字符集而漏删           | 同步过滤 `c=` 与 `a=candidate` 行；地址匹配改为 `[^\s]+`，覆盖带连字符的 mDNS；`0.0.0.0` / `::` 归为 unspecified                                   |
 | 包装函数 toString   | Worker / SharedWorker 包装器暴露源码；Proxy 默认返回 32 字符匿名原生串，Pixelscan C14 直接判失败            | Proxy 增加 `toString` / `name` get 陷阱：`fn.toString()` 返回带名原生串（`toDataURL` 为 38 字符），`Function.prototype.toString.call` 仍不泄漏源码 |

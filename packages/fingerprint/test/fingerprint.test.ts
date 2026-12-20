@@ -36,6 +36,35 @@ describe('generateFingerprint', () => {
     expect(a).toEqual(b);
   });
 
+  it('v2 画像可复现且通过自身审计，同时不改变 seed 抽取的其他维度', () => {
+    const options = {
+      seed: 'seed-v2-compat',
+      platform: 'macos' as const,
+      overrides: {
+        webgl: {
+          vendor: 'Google Inc. (Apple)',
+          renderer: 'ANGLE (Apple, Apple M1 Pro, OpenGL 4.1)',
+          noise: 'noise' as const,
+        },
+      },
+    };
+    const v1 = generateFingerprint(options);
+    const a = generateFingerprint({ ...options, portraitVersion: 2 });
+    const b = generateFingerprint({ ...options, portraitVersion: 2 });
+    expect(a).toEqual(b);
+    expect(a.portraitVersion).toBe(2);
+    expect(a.userAgentData).toMatchObject({ architecture: 'arm', platformVersion: '14.6.0' });
+    expect({ ...a, portraitVersion: undefined }).toEqual({
+      ...v1,
+      userAgentData: {
+        ...v1.userAgentData,
+        architecture: 'arm',
+        platformVersion: '14.6.0',
+      },
+    });
+    expect(auditFingerprint(a)).toMatchObject({ consistent: true, issues: [] });
+  });
+
   it('不同 seed 产出不同画像', () => {
     const seeds = Array.from({ length: 50 }, (_, i) => `seed-${i}`);
     const signatures = seeds.map((seed) => {

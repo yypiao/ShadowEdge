@@ -4,6 +4,7 @@ import {
   generateFingerprint,
   detectUserAgentPlatform,
   detectUserAgentVersion,
+  migrateFingerprintPortrait,
 } from '../src/index.js';
 
 const base = () =>
@@ -67,6 +68,45 @@ describe('consistency: UA 与 UA-CH', () => {
 });
 
 describe('consistency: 屏幕 / 硬件 / GPU / 字体', () => {
+  it('v1 的 x86 + Apple GPU 只提示 Rosetta 风险，不阻断历史环境', () => {
+    const result = checkFingerprintConsistency(base());
+    expect(result.consistent).toBe(true);
+    expect(result.warnings.join()).toContain('Rosetta');
+    expect(result.warnings.join()).toContain('platformVersion');
+  });
+
+  it('v2 迁移为 Apple GPU + arm，并将 platformVersion 改为点分格式', () => {
+    const migrated = migrateFingerprintPortrait(base());
+    expect(migrated.portraitVersion).toBe(2);
+    expect(migrated.userAgentData.architecture).toBe('arm');
+    expect(migrated.userAgentData.platformVersion).toBe('14.6.0');
+    expect(checkFingerprintConsistency(migrated).issues).toEqual([]);
+  });
+
+  it('反例：v2 仍出现 Apple GPU + x86', () => {
+    const fp = migrateFingerprintPortrait(base());
+    const result = checkFingerprintConsistency({
+      ...fp,
+      userAgentData: { ...fp.userAgentData, architecture: 'x86' },
+    });
+    expect(result.consistent).toBe(false);
+    expect(result.issues.join()).toContain('Apple GPU');
+  });
+
+  it('反例：v2 的 Intel/AMD GPU 与 arm 架构不匹配', () => {
+    const fp = migrateFingerprintPortrait(base());
+    const result = checkFingerprintConsistency({
+      ...fp,
+      webgl: {
+        ...fp.webgl,
+        vendor: 'Google Inc. (Intel)',
+        renderer: 'ANGLE (Intel, Intel(R) UHD Graphics 630, OpenGL 4.1)',
+      },
+    });
+    expect(result.consistent).toBe(false);
+    expect(result.issues.join()).toContain('Intel/AMD GPU');
+  });
+
   it('反例：availHeight 与 height 差值过小', () => {
     const fp = base();
     const result = checkFingerprintConsistency({

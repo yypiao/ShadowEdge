@@ -32,6 +32,7 @@ import type {
 } from '@shadowedge/core';
 import {
   CURRENT_FINGERPRINT_INJECTION_VERSION,
+  CURRENT_FINGERPRINT_PORTRAIT_VERSION,
   CURRENT_PLATFORM_POLICY_CATALOG_VERSION,
   compatUpstreamSelection,
   DIRECT_PROXY_ID,
@@ -1018,6 +1019,7 @@ export function createHandlers(deps: HandlerDeps): Handlers {
           platform: input.platform ?? 'host',
           overrides,
           catalogVersion: CURRENT_CATALOG_VERSION,
+          portraitVersion: CURRENT_FINGERPRINT_PORTRAIT_VERSION,
         }),
         proxyId: input.proxyId,
         proxyUpstreamIds: input.proxyId ? primaryUpstreamIds : [],
@@ -1838,6 +1840,7 @@ export function createHandlers(deps: HandlerDeps): Handlers {
           selectedUpstreamIds({ proxyUpstreamIds, proxyUpstreamId }),
         ),
         catalogVersion: CURRENT_CATALOG_VERSION,
+        portraitVersion: CURRENT_FINGERPRINT_PORTRAIT_VERSION,
       }),
 
     'fingerprint:audit': async (id) => auditFingerprint(requireProfile(id).fingerprint),
@@ -1858,6 +1861,7 @@ export function createHandlers(deps: HandlerDeps): Handlers {
         platform: profile.fingerprint.platform,
         catalogVersion: profile.fingerprint.catalogVersion,
         overrides: environmentOverrides,
+        portraitVersion: profile.fingerprint.portraitVersion,
       });
       const audit = auditFingerprint(fingerprint);
       if (!audit.consistent) {
