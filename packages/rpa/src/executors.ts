@@ -333,18 +333,20 @@ function artifactKey(execution: RpaNodeExecution): string {
 
 const download: RpaNodeExecutor = async (execution) => {
   const timeout = nodeTimeout(execution, optionalNumber(execution, 'timeout', 30000));
-  const [file] = await Promise.all([
-    execution.page.waitForEvent('download', { timeout }),
-    clickTarget(execution, await resolveTargetLocator(execution)),
-  ]);
   const key = artifactKey(execution);
-  const suggested = file.suggestedFilename();
-  const safeName = suggested.replace(/[^\w.-]/g, '_').replace(/^\.+/, '').slice(-120) || 'download.bin';
-  const path = execution.artifactPath(`${key}-${safeName}`);
-  await file.saveAs(path);
-  chmodSync(path, 0o600);
-  execution.outputs[key] = suggested;
-  execution.run.artifacts.push({ kind: 'download', uri: path });
+  await execution.withArtifactDownloads(async () => {
+    const [file] = await Promise.all([
+      execution.page.waitForEvent('download', { timeout }),
+      clickTarget(execution, await resolveTargetLocator(execution)),
+    ]);
+    const suggested = file.suggestedFilename();
+    const safeName = suggested.replace(/[^\w.-]/g, '_').replace(/^\.+/, '').slice(-120) || 'download.bin';
+    const path = execution.artifactPath(`${key}-${safeName}`);
+    await file.saveAs(path);
+    chmodSync(path, 0o600);
+    execution.outputs[key] = suggested;
+    execution.run.artifacts.push({ kind: 'download', uri: path });
+  });
 };
 
 const newTab: RpaNodeExecutor = async (execution) => {

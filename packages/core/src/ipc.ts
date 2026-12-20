@@ -18,6 +18,7 @@ import type {
   LaunchResult,
   ProfileBatchUpdateInput,
   ProfileCreateInput,
+  ProfileDownloadItem,
   ProfileUpdateInput,
   ProfileGroupInput,
   ProfileGroup,
@@ -178,6 +179,10 @@ export interface IpcApi {
     items: LaunchOptions[];
   }) => Array<Result<LaunchResult, ErrorPayload>>;
   'profile:close': (id: Uuid) => void;
+  'profile:listDownloads': (input: { profileId: Uuid }) => ProfileDownloadItem[];
+  'profile:showDownloadInFolder': (input: { profileId: Uuid; downloadId: string }) => void;
+  'profile:openDownloadsFolder': (input: { profileId: Uuid }) => void;
+  'profile:openDownloadsPage': (input: { profileId: Uuid }) => void;
   'profile:closeMany': (input: {
     profileIds: Uuid[];
   }) => Array<Result<{ profileId: Uuid }, ErrorPayload>>;
@@ -388,6 +393,10 @@ export const IPC_CHANNELS: IpcChannel[] = [
   'profile:deleteProxyResourceRoute',
   'profile:launchMany',
   'profile:close',
+  'profile:listDownloads',
+  'profile:showDownloadInFolder',
+  'profile:openDownloadsFolder',
+  'profile:openDownloadsPage',
   'profile:closeMany',
   'profile:export',
   'profile:exportInventory',

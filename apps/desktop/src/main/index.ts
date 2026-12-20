@@ -1,5 +1,5 @@
 import { app, BrowserWindow, ipcMain, net, protocol, shell } from 'electron';
-import { join, normalize, sep } from 'node:path';
+import { join, normalize, resolve, sep } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
@@ -353,9 +353,20 @@ async function registerIpc(): Promise<void> {
       agent.start();
     },
     profilesDir,
+    // 冒烟测试与便携部署可覆盖下载位置；默认仍使用系统下载目录下的独立子目录。
+    downloadsDir: process.env.SHADOWEDGE_DOWNLOADS_DIR
+      ? resolve(process.env.SHADOWEDGE_DOWNLOADS_DIR)
+      : join(app.getPath('downloads'), 'JueJie'),
     openArtifact: async (path) => {
       const error = await shell.openPath(path);
       if (error) throw new ShadowEdgeError('E_INTERNAL', `无法打开 RPA 产物: ${error}`);
+    },
+    revealDownload: (filePath) => {
+      shell.showItemInFolder(filePath);
+    },
+    openDownloadsFolder: async (directory) => {
+      const error = await shell.openPath(directory);
+      if (error) throw new Error(error);
     },
     saveProfileBackup: saveProfileBackupDialog,
     saveProfileInventory: saveProfileInventoryDialog,

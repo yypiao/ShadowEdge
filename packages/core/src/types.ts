@@ -235,6 +235,21 @@ export interface ProfileReorderInput {
   profileIds: Uuid[];
 }
 
+export type ProfileDownloadState = 'in_progress' | 'complete' | 'cancelled' | 'interrupted';
+
+/** 只暴露下载记录元数据；本地绝对路径由主进程按 downloadId 重新读取。 */
+export interface ProfileDownloadItem {
+  id: string;
+  fileName: string;
+  state: ProfileDownloadState;
+  receivedBytes: number;
+  totalBytes?: number;
+  startedAt?: IsoDateTime;
+  fileExists: boolean;
+  /** 旧版本自动化下载遗留在 Playwright 临时目录中。 */
+  temporary: boolean;
+}
+
 export interface ProxyFailoverPolicy {
   enabled: boolean;
 }

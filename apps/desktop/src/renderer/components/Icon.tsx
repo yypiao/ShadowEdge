@@ -4,7 +4,7 @@ export type IconName =
   | 'activity' | 'alert' | 'bell' | 'check' | 'chevron' | 'clock' | 'cpu' | 'download'
   | 'folder' | 'globe' | 'grip' | 'key' | 'layers' | 'more' | 'pencil' | 'play'
   | 'plus' | 'search' | 'settings' | 'shield' | 'square' | 'table' | 'trash'
-  | 'upload' | 'workflow' | 'scroll' | 'users' | 'star';
+  | 'upload' | 'workflow' | 'scroll' | 'users' | 'star' | 'refresh' | 'history';
 
 const paths: Record<IconName, ReactNode> = {
   activity: <><path d="M3 12h4l3-8 4 16 3-8h4" /></>,
@@ -35,6 +35,8 @@ const paths: Record<IconName, ReactNode> = {
   scroll: <><path d="M6 3h12v18H6a3 3 0 0 1 0-6h12" /><path d="M6 15V3M10 7h4m-4 4h4" /></>,
   users: <><circle cx="9" cy="8" r="3" /><path d="M3 20v-2a5 5 0 0 1 10 0v2M16 5.5a3 3 0 0 1 0 5.8M17 14a4 4 0 0 1 4 4v2" /></>,
   star: <path d="m12 3.6 2.55 5.17 5.7.83-4.13 4.02.98 5.68L12 16.62l-5.1 2.68.98-5.68L3.75 9.6l5.7-.83Z" />,
+  refresh: <><path d="M20 7v5h-5" /><path d="M19 12a7 7 0 1 0-2.1 5" /></>,
+  history: <><path d="M3 12a9 9 0 1 0 3-6.7L3 8" /><path d="M3 3v5h5" /><path d="M12 7v5l3 2" /></>,
 };
 
 export function Icon({ name, size = 18, className }: { name: IconName; size?: number; className?: string }) {

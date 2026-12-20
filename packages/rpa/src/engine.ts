@@ -21,6 +21,7 @@ function diagnosticPageUrl(rawUrl: string): string | undefined {
 
 export interface RpaEngineDeps {
   resolveContext: (profileId: Uuid) => RpaBrowserContext | Promise<RpaBrowserContext>;
+  withArtifactDownloads?: <T>(profileId: Uuid, operation: () => Promise<T>) => Promise<T>;
   artifactsDir: string;
   emit?: (progress: IpcEvents['rpa:progress']) => void;
   onRunUpdate?: (run: RpaRun) => void;
@@ -172,6 +173,9 @@ export class RpaEngine {
           outputs: run.outputs!,
           loopIndices,
           artifactPath: (fileName) => join(runDir, fileName),
+          withArtifactDownloads: (operation) => this.deps.withArtifactDownloads
+            ? this.deps.withArtifactDownloads(run.profileId, operation)
+            : operation(),
         };
         currentExecution = execution;
         if (node.kind !== 'condition' && node.kind !== 'loop') await this.executeNode(node, execution);

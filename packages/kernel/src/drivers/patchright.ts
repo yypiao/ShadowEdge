@@ -10,6 +10,11 @@ import {
 import type { KernelDriver, KernelLaunchSpec, RunningInstance } from '../driver.js';
 import { applyMacDockProfileAppearance } from '../mac-dock-tile.js';
 import { installQuitWhenLastWindowClosed } from './last-window-lifecycle.js';
+import {
+  createBrowserDownloadController,
+  downloadArtifactsDir,
+  resolveDownloadsDir,
+} from '../downloads.js';
 
 /** T0 实验结论：禁止非代理 UDP，否则 WebRTC 泄漏真实出口 IP。 */
 const WEBRTC_POLICY_FLAG = '--force-webrtc-ip-handling-policy=disable_non_proxied_udp';
@@ -157,6 +162,7 @@ export class PatchrightDriver implements KernelDriver {
       cdpPort,
     );
     const userDataDir = spec.profile.storage.userDataDir;
+    const artifactsDir = downloadArtifactsDir(userDataDir);
     mkdirSync(userDataDir, { recursive: true });
 
     let context: BrowserContext;
@@ -164,6 +170,7 @@ export class PatchrightDriver implements KernelDriver {
       context = await chromium.launchPersistentContext(userDataDir, {
         ...contextOptions,
         ignoreDefaultArgs: ignoredDefaultArgs,
+        downloadsPath: artifactsDir,
       });
     } catch (error) {
       throw new ShadowEdgeError(
@@ -174,6 +181,16 @@ export class PatchrightDriver implements KernelDriver {
           cause: error,
         },
       );
+    }
+    let downloads;
+    try {
+      downloads = await createBrowserDownloadController(context, {
+        normalDir: resolveDownloadsDir(spec.downloadsDir),
+        artifactsDir,
+      });
+    } catch (error) {
+      await context.close().catch(() => undefined);
+      throw error;
     }
     const lastWindowLifecycle = installQuitWhenLastWindowClosed(context);
     await context.addInitScript({ content: injectionScript });
@@ -189,8 +206,11 @@ export class PatchrightDriver implements KernelDriver {
       startedAt,
       onExit: (listener) => context.on('close', listener),
       getContext: () => context,
+      openDownloadsPage: downloads.openDownloadsPage,
+      withArtifactDownloads: downloads.withArtifacts,
       close: async () => {
         lastWindowLifecycle.deactivate();
+        await downloads.close();
         await context.close().catch(() => undefined);
       },
     };

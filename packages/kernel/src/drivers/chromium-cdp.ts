@@ -13,6 +13,11 @@ import { createKernelLaunchAuthorization, KERNEL_LAUNCH_KEK_ENV } from '../launc
 import { applyMacDockProfileAppearance } from '../mac-dock-tile.js';
 import { ensureProfileBrandedKernelApp } from '../branded-kernel-app.js';
 import { installQuitWhenLastWindowClosed } from './last-window-lifecycle.js';
+import {
+  createBrowserDownloadController,
+  downloadArtifactsDir,
+  resolveDownloadsDir,
+} from '../downloads.js';
 
 export interface ChromiumCdpDriverOptions {
   /** 自构建内核可执行文件路径；缺省读环境变量 SHADOWEDGE_KERNEL_EXECUTABLE。 */
@@ -328,6 +333,7 @@ export class ChromiumCdpDriver implements KernelDriver {
       },
     );
     const userDataDir = spec.profile.storage.userDataDir;
+    const artifactsDir = downloadArtifactsDir(userDataDir);
     const proxyRequired = Boolean(spec.profile.proxyId);
     const launchArgs = proxyRequired
       ? replaceWindowNameWithProxyLabel(contextOptions.args, getProfileDisplayName(spec.profile))
@@ -355,6 +361,7 @@ export class ChromiumCdpDriver implements KernelDriver {
         ],
         executablePath,
         env: { ...environment, [KERNEL_LAUNCH_KEK_ENV]: authorization.kekHex },
+        downloadsPath: artifactsDir,
       });
     } catch (error) {
       const reason = redactLaunchError(error as Error);
@@ -366,6 +373,16 @@ export class ChromiumCdpDriver implements KernelDriver {
         });
       }
       return this.launchFallback(spec, `kernel launch failed: ${reason}`);
+    }
+    let downloads;
+    try {
+      downloads = await createBrowserDownloadController(context, {
+        normalDir: resolveDownloadsDir(spec.downloadsDir),
+        artifactsDir,
+      });
+    } catch (error) {
+      await context.close().catch(() => undefined);
+      throw error;
     }
     const lastWindowLifecycle = installQuitWhenLastWindowClosed(context);
     await context.addInitScript({ content: injectionScript });
@@ -422,6 +439,8 @@ export class ChromiumCdpDriver implements KernelDriver {
           throw nativeTabRoutingError(error);
         }
       },
+      openDownloadsPage: downloads.openDownloadsPage,
+      withArtifactDownloads: downloads.withArtifacts,
       close: async () => {
         lastWindowLifecycle.deactivate();
         context.off('page', onPage);
@@ -430,6 +449,7 @@ export class ChromiumCdpDriver implements KernelDriver {
           await router?.close();
         }));
         await nativeProxyStatus?.close();
+        await downloads.close();
         await context.close().catch(() => undefined);
       },
     };

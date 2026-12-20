@@ -33,6 +33,7 @@ interface ProfileTableProps {
   onViewFingerprint: (profile: BrowserProfile) => void;
   onUpgrade: (profile: BrowserProfile) => void;
   onShowVersions: (profile: BrowserProfile) => void;
+  onShowDownloads: (profile: BrowserProfile) => void;
   onBackup: (profile: BrowserProfile) => void;
   onDelete: (profile: BrowserProfile) => void;
   onSwitchSite: (profileId: string, siteId: string) => Promise<void>;
@@ -61,7 +62,7 @@ function routeSummary(
 
 export function ProfileTable({
   profiles, groups, proxies, proxyHealth, proxyRoutes, policies, columns, selectedIds, disabled, pendingLaunches,
-  favoritePending, onToggleSelected, onToggleFavorite, onLaunch, onClose, onEdit, onViewFingerprint, onUpgrade, onShowVersions, onBackup,
+  favoritePending, onToggleSelected, onToggleFavorite, onLaunch, onClose, onEdit, onViewFingerprint, onUpgrade, onShowVersions, onShowDownloads, onBackup,
   onDelete, onSwitchSite,
 }: ProfileTableProps) {
   const proxyLabel = (proxyId?: string) => {
@@ -179,6 +180,10 @@ export function ProfileTable({
                     <button type="button" className="icon-button" aria-label={`登录态版本 ${profile.name}`} title="登录态版本"
                       disabled={disabled} onClick={() => onShowVersions(profile)}>
                       <Icon name="scroll" size={13} />
+                    </button>
+                    <button type="button" className="icon-button" aria-label={`下载记录 ${profile.name}`} title="下载记录与文件定位"
+                      disabled={disabled} onClick={() => onShowDownloads(profile)}>
+                      <Icon name="history" size={13} />
                     </button>
                     {profile.status === 'running' && (
                       <button type="button" className="icon-button" aria-label={`加密备份 ${profile.name}`} title="加密备份"

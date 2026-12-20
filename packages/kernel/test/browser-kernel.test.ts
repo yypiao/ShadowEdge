@@ -487,4 +487,37 @@ describe('BrowserKernel 生命周期', () => {
     expect(closed).toEqual([first.id, second.id]);
     expect(await kernel.listRunning()).toEqual([]);
   });
+
+  it('传递下载目录，并转发浏览器下载页与 RPA artifact 模式', async () => {
+    const profile = makeProfile('downloads');
+    const state = makeDriver(profile.id);
+    const openDownloadsPage = vi.fn().mockResolvedValue(undefined);
+    const withArtifactDownloads = vi.fn(
+      async <T>(operation: () => Promise<T>): Promise<T> => operation(),
+    );
+    state.instance.openDownloadsPage = openDownloadsPage;
+    state.instance.withArtifactDownloads = withArtifactDownloads;
+    let launchSpec: Parameters<KernelDriver['launch']>[0] | undefined;
+    const kernel = new BrowserKernel({
+      downloadsDir: '/tmp/shadowedge-downloads',
+      drivers: [{
+        name: 'download-driver',
+        launch: async (spec) => {
+          launchSpec = spec;
+          return state.instance;
+        },
+      }],
+    });
+
+    await kernel.launch(profile, { profileId: profile.id });
+    expect(launchSpec?.downloadsDir).toBe('/tmp/shadowedge-downloads');
+    await kernel.openDownloadsPage(profile.id);
+    expect(openDownloadsPage).toHaveBeenCalledOnce();
+    await expect(kernel.withArtifactDownloads(profile.id, async () => 'artifact')).resolves.toBe('artifact');
+    expect(withArtifactDownloads).toHaveBeenCalledOnce();
+    await kernel.close(profile.id);
+    await expect(kernel.openDownloadsPage(profile.id)).rejects.toMatchObject({
+      code: 'E_PROFILE_NOT_RUNNING',
+    });
+  });
 });

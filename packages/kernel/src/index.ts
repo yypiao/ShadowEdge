@@ -49,6 +49,8 @@ export {
 export type { ChromiumCdpDriverOptions } from './drivers/chromium-cdp.js';
 
 export interface BrowserKernelDeps {
+  /** 用户可见下载目录；由桌面端显式传入系统 Downloads/JueJie。 */
+  downloadsDir?: string;
   /** 按 proxyId 解析出可用代理（含已解封凭据）。由 handlers 层从加密仓储提供。 */
   resolveProxy?: (profileId: Uuid, proxyId: Uuid, upstreamSelection?: Uuid | Uuid[]) => Promise<ResolvedUpstreamProxy | undefined>;
   resolveProxyExit?: (proxyId: Uuid, forceRefresh?: boolean, upstreamSelection?: Uuid | Uuid[]) => Promise<ProxyHealth | undefined>;
@@ -79,6 +81,7 @@ export class BrowserKernel {
   private readonly proxyStatuses = new Map<Uuid, ProfileProxyStatus>();
   private readonly failoverRelays = new Map<Uuid, FailoverRelayHandle>();
   private readonly onExit?: (exit: BrowserProcessExit) => void;
+  private readonly downloadsDir?: string;
   private running = new Map<Uuid, RunningInstance>();
   private launching = new Map<Uuid, Promise<LaunchResult>>();
   /** 与 running 同生命周期；代理环境的 direct 请求必须在主进程先拒绝。 */
@@ -93,6 +96,7 @@ export class BrowserKernel {
     this.resolveLocalBackup = deps.resolveLocalBackup ?? resolveLocalUpstream;
     this.onProxyStatusCallback = deps.onProxyStatus;
     this.onExit = deps.onExit;
+    this.downloadsDir = deps.downloadsDir;
   }
 
   async launch(profile: BrowserProfile, options: LaunchOptions): Promise<LaunchResult> {
@@ -315,7 +319,9 @@ export class BrowserKernel {
     let instance: RunningInstance;
     this.proxyRequired.delete(profile.id);
     try {
-      instance = await driver.launch({ profile, options, proxy, routeDisplay });
+      instance = await driver.launch({
+        profile, options, proxy, routeDisplay, downloadsDir: this.downloadsDir,
+      });
     } catch (error) {
       await closeResources().catch(() => undefined);
       throw error;
@@ -564,6 +570,30 @@ export class BrowserKernel {
       throw new ShadowEdgeError('E_INTERNAL', `环境 ${profileId} 的驱动不支持自动化上下文`);
     }
     return instance.getContext();
+  }
+
+  async openDownloadsPage(profileId: Uuid): Promise<void> {
+    const instance = this.running.get(profileId);
+    if (!instance) {
+      throw new ShadowEdgeError('E_PROFILE_NOT_RUNNING', `环境 ${profileId} 未在运行`);
+    }
+    if (!instance.openDownloadsPage) {
+      throw new ShadowEdgeError('E_KERNEL_CAPABILITY_UNSUPPORTED', '当前内核不支持直接打开下载页');
+    }
+    await instance.openDownloadsPage();
+  }
+
+  async withArtifactDownloads<T>(
+    profileId: Uuid,
+    operation: () => Promise<T>,
+  ): Promise<T> {
+    const instance = this.running.get(profileId);
+    if (!instance) {
+      throw new ShadowEdgeError('E_PROFILE_NOT_RUNNING', `环境 ${profileId} 未在运行`);
+    }
+    return instance.withArtifactDownloads
+      ? instance.withArtifactDownloads(operation)
+      : operation();
   }
 
   async listRunning(): Promise<Uuid[]> {

@@ -1,5 +1,5 @@
 import { randomBytes, randomUUID } from 'node:crypto';
-import { existsSync } from 'node:fs';
+import { existsSync, mkdirSync } from 'node:fs';
 import { join, resolve, sep } from 'node:path';
 import type {
   BrowserProfile,
@@ -91,6 +91,7 @@ import {
 import { checkPlatformRegion, findPlatformSite, listPlatformPolicyCatalog } from './services/platform-policies.js';
 import { captureStorageState, openStartupPages, resolveStartupUrls, restoreOrCheckpointState, restoreSessionStorage, storageStateFailure, trackOpenTabs, trackSessionCookies } from './services/profile-state.js';
 import { captureProfileHistory, restoreProfileHistory } from './services/profile-history.js';
+import { readDownloadHistory } from './services/download-history.js';
 import { commitKernelUpgrade, prepareKernelUpgrade } from './services/kernel-upgrade.js';
 import { RpaRecorder } from './services/rpa-recorder.js';
 import { RpaScheduler } from './services/rpa-scheduler.js';
@@ -150,6 +151,12 @@ export interface HandlerDeps {
   profilesDir?: string;
   /** 生产由 Electron shell 打开；测试注入 spy，渲染层不接触本地路径。 */
   openArtifact?: (path: string) => Promise<void>;
+  /** 日常下载统一保存到系统下载目录下的独立子目录。 */
+  downloadsDir?: string;
+  /** 在 Finder/资源管理器中选中具体下载文件；路径由主进程从 History 读取。 */
+  revealDownload?: (filePath: string) => Promise<void> | void;
+  /** 打开下载目录；测试注入 spy，避免真的弹出系统文件管理器。 */
+  openDownloadsFolder?: (directory: string) => Promise<void> | void;
   saveProfileBackup?: (fileName: string, contents: string) => Promise<string | undefined>;
   saveProfileInventory?: (fileName: string, contents: string) => Promise<string | undefined>;
   readProfileBackup?: () => Promise<string | undefined>;
@@ -293,6 +300,7 @@ export function createDesktopKernel(
   onBrowserExit?: (profileId: Uuid) => void,
 ): BrowserKernel {
   return new BrowserKernel({
+    downloadsDir: deps.downloadsDir,
     resolveProxyExit,
     resolveProxyResourceRoutes: (profileId) => deps.profileRepo.listProxyResourceRoutes(profileId),
     onProxyResourceRouteLearned: (route) => {
@@ -370,6 +378,7 @@ export function createHandlers(deps: HandlerDeps): Handlers {
   const proxyManager = new ProxyManager();
   const profilesDir = resolve(deps.profilesDir ?? join(process.cwd(), 'data', 'profiles'));
   const artifactsRoot = resolve(deps.rpaArtifactsDir ?? join(process.cwd(), 'data', 'rpa'));
+  const downloadsDir = resolve(deps.downloadsDir ?? join(process.cwd(), 'data', 'downloads'));
   const proxyRecovery = new ProxyRecoveryMonitor({
     checkPrimary: (profileId, proxyId) => {
       const profile = deps.profileRepo.get(profileId);
@@ -387,6 +396,8 @@ export function createHandlers(deps: HandlerDeps): Handlers {
       return kernel.getAutomationContext(profileId);
     },
     artifactsDir: artifactsRoot,
+    withArtifactDownloads: (profileId, operation) =>
+      kernel.withArtifactDownloads(profileId, operation),
     emit: (progress) => deps.emit('rpa:progress', progress),
     onRunUpdate: (run) => deps.rpaRepo.saveRun(run),
     profileUnavailable: (profileId) => {
@@ -1529,6 +1540,83 @@ export function createHandlers(deps: HandlerDeps): Handlers {
         await handlers['profile:close'](profileId);
         return { profileId };
       }),
+
+    'profile:listDownloads': async ({ profileId }) => {
+      const profile = requireProfile(profileId);
+      const snapshot = existsSync(join(profile.storage.userDataDir, 'Default', 'History'))
+        ? undefined
+        : deps.storageStateRepo.reveal(profile.id)?.history;
+      const downloads = await readDownloadHistory({
+        userDataDir: profile.storage.userDataDir,
+        ...(snapshot ? { snapshot } : {}),
+      });
+      return downloads.map((download) => download.item);
+    },
+
+    'profile:showDownloadInFolder': async ({ profileId, downloadId }) => {
+      const profile = requireProfile(profileId);
+      if (!/^\d+$/.test(downloadId)) {
+        throw new ShadowEdgeError('E_DOWNLOAD_NOT_FOUND', '下载记录不存在或已被清除');
+      }
+      const snapshot = existsSync(join(profile.storage.userDataDir, 'Default', 'History'))
+        ? undefined
+        : deps.storageStateRepo.reveal(profile.id)?.history;
+      const [download] = await readDownloadHistory({
+        userDataDir: profile.storage.userDataDir,
+        ...(snapshot ? { snapshot } : {}),
+        downloadId,
+      });
+      if (!download) {
+        throw new ShadowEdgeError('E_DOWNLOAD_NOT_FOUND', '下载记录不存在或已被清除');
+      }
+      if (!download.filePath) {
+        throw new ShadowEdgeError(
+          'E_DOWNLOAD_FILE_MISSING',
+          '文件已被移动、删除或由旧版临时目录清理，请打开下载目录重新查找',
+        );
+      }
+      if (!deps.revealDownload) {
+        throw new ShadowEdgeError('E_DOWNLOAD_OPEN_FAILED', '当前环境不支持定位下载文件');
+      }
+      try {
+        await deps.revealDownload(download.filePath);
+      } catch (error) {
+        throw new ShadowEdgeError('E_DOWNLOAD_OPEN_FAILED', '无法打开文件所在位置，请重试', {
+          retryable: true,
+          cause: error,
+        });
+      }
+      deps.audit.record('profile:showDownloadInFolder', 'profile', profile.id, { downloadId });
+    },
+
+    'profile:openDownloadsFolder': async ({ profileId }) => {
+      requireProfile(profileId);
+      try {
+        mkdirSync(downloadsDir, { recursive: true, mode: 0o700 });
+      } catch (error) {
+        throw new ShadowEdgeError(
+          'E_DOWNLOAD_OPEN_FAILED',
+          '无法创建下载目录，请检查系统“下载”文件夹的写入权限',
+          { retryable: true, cause: error },
+        );
+      }
+      if (!deps.openDownloadsFolder) {
+        throw new ShadowEdgeError('E_DOWNLOAD_OPEN_FAILED', '当前环境不支持打开下载目录');
+      }
+      try {
+        await deps.openDownloadsFolder(downloadsDir);
+      } catch (error) {
+        throw new ShadowEdgeError('E_DOWNLOAD_OPEN_FAILED', '无法打开下载目录，请重试', {
+          retryable: true,
+          cause: error,
+        });
+      }
+    },
+
+    'profile:openDownloadsPage': async ({ profileId }) => {
+      requireProfile(profileId);
+      await kernel.openDownloadsPage(profileId);
+    },
 
     'profile:export': async ({ profileId, passphrase }) => {
       const profile = requireProfile(profileId);

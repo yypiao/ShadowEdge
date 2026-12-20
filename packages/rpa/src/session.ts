@@ -73,6 +73,8 @@ export interface RpaNodeExecution {
   /** key 为 loop 节点 id，value 从 0 开始。 */
   loopIndices: Record<string, number>;
   artifactPath(fileName: string): string;
+  /** 下载节点需要 Playwright artifact 路径；执行期间由内核切换到临时命名模式。 */
+  withArtifactDownloads<T>(operation: () => Promise<T>): Promise<T>;
 }
 
 export type RpaNodeExecutor = (execution: RpaNodeExecution) => Promise<void>;

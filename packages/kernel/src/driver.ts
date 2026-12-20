@@ -60,6 +60,8 @@ export interface KernelLaunchSpec {
   options: LaunchOptions;
   proxy?: ResolvedProxy;
   routeDisplay: NativeProxyRouteDisplay;
+  /** 用户可见下载目录；缺省由内核门面提供，避免写入 Playwright 临时目录。 */
+  downloadsDir?: string;
 }
 
 export interface RunningInstance {
@@ -80,6 +82,10 @@ export interface RunningInstance {
   /** 自研内核逐 Tab 网络路由；旧内核/Patchright 不提供，调用方必须明确提示。 */
   setTabProxyMode?: (page: Page, mode: TabProxyMode) => Promise<TabNetworkRouting>;
   inspectTabNetworkRouting?: (page: Page) => Promise<TabNetworkRouting>;
+  /** 直接激活或创建 chrome://downloads；普通 page.goto 不允许该协议。 */
+  openDownloadsPage?: () => Promise<void>;
+  /** RPA 下载期间切换到 Playwright artifact 模式，结束后恢复用户下载目录。 */
+  withArtifactDownloads?: <T>(operation: () => Promise<T>) => Promise<T>;
   close(): Promise<void>;
 }
 
