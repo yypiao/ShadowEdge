@@ -679,6 +679,35 @@ describe('RpaEngine 真实节点执行语义', () => {
     expect((await engine.wait(third.id)).status).toBe('succeeded');
   });
 
+  it('启动准备期间已占用 Profile，关闭与新 run 都会被拒绝，关闭占用可释放', async () => {
+    const page = new FakePage();
+    const { engine } = setup(page);
+    let releasePrepare: (() => void) | undefined;
+    const prepareGate = new Promise<void>((resolve) => { releasePrepare = resolve; });
+    const definition = workflow({
+      entry: 'wait',
+      nodes: { wait: { id: 'wait', kind: 'wait', params: { ms: 0 } } },
+    });
+    const first = (await engine.run(definition, ['profile-a'], {}, async () => {
+      expect(engine.isProfileActive('profile-a')).toBe(true);
+      expect(() => engine.beginProfileClose('profile-a')).toThrow(/正在执行 RPA/);
+      await prepareGate;
+    }))[0]!;
+    const blocked = (await engine.run(definition, ['profile-a']))[0]!;
+    expect(blocked.status).toBe('failed');
+    expect(blocked.error).toContain('已有正在执行');
+    releasePrepare?.();
+    expect((await engine.wait(first.id)).status).toBe('succeeded');
+
+    const releaseClose = engine.beginProfileClose('profile-a');
+    expect(engine.isProfileActive('profile-a')).toBe(true);
+    const closing = (await engine.run(definition, ['profile-a']))[0]!;
+    expect(closing.status).toBe('failed');
+    expect(closing.error).toContain('正在关闭');
+    releaseClose();
+    expect(engine.isProfileActive('profile-a')).toBe(false);
+  });
+
   it('产物目录不可写时进入 failed，不会留下永远 running 的记录', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'shadowedge-rpa-test-'));
     tempDirs.push(dir);

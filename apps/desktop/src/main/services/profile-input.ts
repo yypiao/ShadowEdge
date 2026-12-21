@@ -70,6 +70,14 @@ export function normalizeCreateInput(input: ProfileCreateInput): ProfileCreateIn
       proxyUpstreamId: input.backupProxyUpstreamId,
     })
     : [];
+  const lankunProfileId = normalizeBindingId(input.lankunProfileId, 'Lankun Profile ID');
+  const tiktokShopId = normalizeBindingId(
+    input.tiktokShopId !== undefined ? input.tiktokShopId : input.shopId,
+    'TikTok Shop ID',
+  );
+  const shopRegion = normalizeShopRegion(
+    input.shopRegion !== undefined ? input.shopRegion : input.region,
+  );
   return {
     ...input,
     name: normalizeProfileName(input.name),
@@ -78,6 +86,11 @@ export function normalizeCreateInput(input: ProfileCreateInput): ProfileCreateIn
     tags: normalizeTags(input.tags),
     notes: normalizeNotes(input.notes),
     platformTag: normalizePlatformTag(input.platformTag),
+    lankunProfileId,
+    tiktokShopId,
+    shopId: tiktokShopId,
+    shopRegion,
+    region: shopRegion,
     proxyId,
     ...upstreamFields(primaryUpstreamIds),
     backupProxyId,
@@ -105,6 +118,25 @@ export function normalizeUpdateInput(patch: ProfileUpdateInput): ProfileUpdateIn
         : patch.backupProxyUpstreamId,
     )
     : undefined;
+  const bindingPatch: ProfileUpdateInput = {};
+  if (patch.lankunProfileId !== undefined) {
+    bindingPatch.lankunProfileId = normalizeBindingId(patch.lankunProfileId, 'Lankun Profile ID');
+  }
+  if (patch.tiktokShopId !== undefined || patch.shopId !== undefined) {
+    const tiktokShopId = normalizeBindingId(
+      patch.tiktokShopId !== undefined ? patch.tiktokShopId : patch.shopId,
+      'TikTok Shop ID',
+    );
+    bindingPatch.tiktokShopId = tiktokShopId;
+    bindingPatch.shopId = tiktokShopId;
+  }
+  if (patch.shopRegion !== undefined || patch.region !== undefined) {
+    const shopRegion = normalizeShopRegion(
+      patch.shopRegion !== undefined ? patch.shopRegion : patch.region,
+    );
+    bindingPatch.shopRegion = shopRegion;
+    bindingPatch.region = shopRegion;
+  }
   return {
     ...(patch.name === undefined ? {} : { name: normalizeProfileName(patch.name) }),
     ...(Object.prototype.hasOwnProperty.call(patch, 'appearance')
@@ -112,6 +144,7 @@ export function normalizeUpdateInput(patch: ProfileUpdateInput): ProfileUpdateIn
     ...(patch.platformTag === undefined ? {} : {
       platformTag: normalizePlatformTag(patch.platformTag ?? undefined),
     }),
+    ...bindingPatch,
     ...(patch.groupId === undefined ? {} : { groupId: patch.groupId }),
     ...(patch.tags === undefined ? {} : { tags: normalizeTags(patch.tags) }),
     ...(patch.favorite === undefined ? {} : { favorite: patch.favorite }),
@@ -181,6 +214,24 @@ export function normalizePlatformTag(tag: string | undefined): string | undefine
     throw new ShadowEdgeError('E_PROFILE_INVALID', '平台标识不能超过 64 个字符');
   }
   return normalized || undefined;
+}
+
+function normalizeBindingId(value: string | null | undefined, label: string): string | undefined {
+  const normalized = value?.trim() || undefined;
+  if (normalized && (normalized.length > 128 || /[\p{Cc}]/u.test(normalized))) {
+    throw new ShadowEdgeError('E_PROFILE_INVALID', `${label}长度不能超过 128 个字符，且不能包含控制字符`);
+  }
+  return normalized;
+}
+
+function normalizeShopRegion(value: string | null | undefined): string | undefined {
+  const normalized = value?.trim().toUpperCase();
+  if (!normalized) return undefined;
+  const region = normalized === 'UK' ? 'GB' : normalized;
+  if (!/^[A-Z]{2}$/.test(region)) {
+    throw new ShadowEdgeError('E_PROFILE_INVALID', '店铺地区须为两位国家/地区代码，例如 GB、US');
+  }
+  return region;
 }
 
 function normalizeFingerprintOverrides(

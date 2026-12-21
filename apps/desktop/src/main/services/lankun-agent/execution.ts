@@ -1,11 +1,12 @@
 import { existsSync, statSync } from 'node:fs';
 import { basename, join } from 'node:path';
-import { isShadowEdgeError, type Logger } from '@shadowedge/core';
+import { isShadowEdgeError, ShadowEdgeError, type Logger } from '@shadowedge/core';
 import type { DeviceApiClient } from './api-client.js';
 import { ExecutionFailure, type ExecutionOutcome } from './errors.js';
 import { FinalClickGuard } from './final-click-guard.js';
 import {
   asRecord,
+  executionHeartbeatStopReason,
   isRpaGraph,
   isGenerationOperation,
   parseCommand,
@@ -17,15 +18,19 @@ import {
 } from './protocol.js';
 import type { ExecutionWal } from './wal.js';
 import {
+  assessGenerationSubmission,
   applyGuardInputs,
   explicitGenerationOutcome,
   failureAfterGenerationGuard,
+  generationTaskIdentityError,
+  resolveProfileForCommand,
   type GenerationOutcome,
   interpretRun,
+  type LankunProfile,
   parseGenerationResult,
   prepareGenerationWorkflow,
   prepareWorkflow,
-  resolveInstanceName,
+  validateGenerationImagePlan,
   type RunInterpretation,
 } from './workflow.js';
 
@@ -34,7 +39,7 @@ const POLL_INTERVAL_MS = 5000;
 const POLL_TIMEOUT_MS = 29 * 60_000 + 50_000;
 
 export interface LankunRuntime {
-  listProfiles(): Promise<Array<{ id: string; name: string }>>;
+  listProfiles(): Promise<LankunProfile[]>;
   startWorkflow(input: {
     name: string;
     graph: unknown;
@@ -43,10 +48,14 @@ export interface LankunRuntime {
     inputs: Record<string, unknown>;
   }): Promise<LankunRunView>;
   getRun(runId: string): Promise<LankunRunView | undefined>;
+  cancelRun?(runId: string): Promise<void>;
 }
 
 export class ExecutionRunner {
   private heartbeatTimer?: ReturnType<typeof setInterval>;
+  private heartbeatInFlight?: Promise<void>;
+  private activeRunId = '';
+  private leaseLostFailure?: ExecutionFailure;
 
   constructor(
     private readonly client: DeviceApiClient,
@@ -91,17 +100,8 @@ export class ExecutionRunner {
         let prepared: ReturnType<typeof prepareWorkflow> | undefined;
         if (!runId) {
           await this.downloadVideo(command, wal);
-          const instanceName = resolveInstanceName(command);
           const profiles = await this.runtime.listProfiles();
-          const profile = profiles.find((item) => item.name === instanceName);
-          if (!profile) {
-            throw new ExecutionFailure(
-              'needs_attention',
-              `JUNJIE 实例不存在或 Bridge 不可见: ${instanceName}`,
-              'junjie_profile_not_found',
-              { publish_clicked: false },
-            );
-          }
+          const profile = resolveProfileForCommand(command, profiles);
           profileId = profile.id;
           prepared = prepareWorkflow(command, wal.sourcePath);
         }
@@ -111,6 +111,7 @@ export class ExecutionRunner {
 
         let activeRunId = runId;
         if (!activeRunId && prepared && profileId) {
+          this.throwIfLeaseLost();
           await this.emit(wal, 'bridge_starting', { step: 'bridge_starting' });
           wal.update({ bridgeStartAuthorized: true, phase: 'bridge_starting' });
           try {
@@ -122,6 +123,7 @@ export class ExecutionRunner {
               inputs: applyGuardInputs(prepared.inputs, guardConfig),
             });
             activeRunId = started.id;
+            this.activeRunId = started.id;
             wal.update({ bridgeRunId: started.id, phase: 'running' });
             try {
               await this.emit(wal, 'bridge_run_started', {
@@ -184,19 +186,13 @@ export class ExecutionRunner {
         let profileId = '';
         let prepared: ReturnType<typeof prepareGenerationWorkflow> | undefined;
         if (!runId) {
-          const imagePaths = await this.downloadGenerationImages(command, wal);
-          const instanceName = resolveInstanceName(command);
-          const profiles = await this.runtime.listProfiles();
-          const profile = profiles.find((item) => item.name === instanceName);
-          if (!profile) {
-            throw new ExecutionFailure(
-              'needs_attention',
-              `JUNJIE 实例不存在或 Bridge 不可见: ${instanceName}`,
-              'junjie_profile_not_found',
-              { submission_attempted: false },
-            );
+          if (command.operationType === 'generation_submit') {
+            validateGenerationImagePlan(command);
           }
+          const profiles = await this.runtime.listProfiles();
+          const profile = resolveProfileForCommand(command, profiles);
           profileId = profile.id;
+          const imagePaths = await this.downloadGenerationImages(command, wal);
           prepared = prepareGenerationWorkflow(command, imagePaths);
         }
 
@@ -208,6 +204,7 @@ export class ExecutionRunner {
 
         let activeRunId = runId;
         if (!activeRunId && prepared && profileId) {
+          this.throwIfLeaseLost();
           await this.emit(wal, 'bridge_starting', {
             step: 'bridge_starting',
             operation_type: command.operationType,
@@ -224,6 +221,7 @@ export class ExecutionRunner {
                 : prepared.inputs,
             });
             activeRunId = started.id;
+            this.activeRunId = started.id;
             wal.update({ bridgeRunId: started.id, phase: 'running' });
             this.onStep('running_generation_workflow', started.id);
             try {
@@ -270,13 +268,31 @@ export class ExecutionRunner {
         : {};
       let artifacts: Array<LankunRunView['artifacts'][number] & { storage_key?: string }> = [];
       let video: JsonRecord | undefined;
-      if (run) {
+      let taskIdentityError: '' | 'conflicting_task_ids' | 'external_task_id_mismatch' |
+        'external_task_id_missing' = '';
+      if (run && !this.leaseLostFailure) {
         generationResult = parseGenerationResult(run.outputs.generation_result);
+        if (command.operationType !== 'generation_submit') {
+          taskIdentityError = generationTaskIdentityError(command, generationResult);
+          if (taskIdentityError) {
+            executionError ??= new ExecutionFailure(
+              'needs_attention',
+              taskIdentityError === 'external_task_id_missing'
+                ? '云端任务缺少外部任务 ID，已停止后续判断和视频回传'
+                : '生成结果中的外部任务 ID 与云端任务不一致，已停止后续判断和视频回传',
+              taskIdentityError === 'external_task_id_missing'
+                ? 'generation_task_id_missing'
+                : 'generation_task_identity_mismatch',
+              { run_id: run.id, reason: taskIdentityError },
+            );
+          }
+        }
         artifacts = await this.uploadGenerationArtifacts(command, run);
-        if (command.operationType === 'generation_download') {
-          const videoArtifact = this.findGenerationVideo(run);
-          if (videoArtifact) {
-            try {
+        if (command.operationType === 'generation_download' && !taskIdentityError &&
+          !this.leaseLostFailure) {
+          try {
+            const videoArtifact = this.findGenerationVideo(run);
+            if (videoArtifact) {
               const uploaded = await this.client.uploadGenerationVideo(
                 command.executionId,
                 videoArtifact.uri,
@@ -287,15 +303,17 @@ export class ExecutionRunner {
                 size: uploaded.size,
                 sha256: uploaded.sha256,
               };
-            } catch (error) {
-              executionError ??= error;
             }
+          } catch (error) {
+            executionError ??= this.normalizeVideoError(error);
           }
         }
       }
 
-      const confirmedSubmission = command.operationType === 'generation_submit' &&
-        generationResult.submitted === true;
+      const submissionAssessment = command.operationType === 'generation_submit'
+        ? assessGenerationSubmission(command, generationResult)
+        : undefined;
+      const confirmedSubmission = submissionAssessment?.confirmed === true;
       const explicit = explicitGenerationOutcome(generationResult);
       let failure: ExecutionFailure | undefined;
       let outcome: GenerationOutcome;
@@ -338,6 +356,18 @@ export class ExecutionRunner {
         generationResult.submitted === false) {
         outcome = explicit && explicit !== 'succeeded' ? explicit : 'needs_attention';
         failure = this.failureFromGenerationResult(outcome, generationResult, run.id);
+      } else if (command.operationType === 'generation_submit') {
+        outcome = 'needs_attention';
+        failure = new ExecutionFailure(
+          'needs_attention',
+          '生成提交结果缺少显式 submitted=false/true 或可靠的新任务证据，不能按成功处理',
+          'generation_submission_unconfirmed',
+          {
+            run_id: run.id,
+            submission_attempted: submissionAssessment?.possibleUnknown ? null : false,
+            reason: submissionAssessment?.reason ?? 'missing_generation_result',
+          },
+        );
       } else if (command.operationType === 'generation_download' && !video) {
         outcome = explicit && explicit !== 'succeeded' ? explicit : 'needs_attention';
         failure = new ExecutionFailure(
@@ -354,15 +384,18 @@ export class ExecutionRunner {
       }
 
       if (!confirmedSubmission && command.operationType === 'generation_submit') {
-        if (this.submissionMayHaveOccurred(command, wal, run, generationResult)) {
+        if (submissionAssessment?.possibleUnknown ||
+          this.submissionMayHaveOccurred(command, wal, run, generationResult)) {
           outcome = 'result_unknown';
           failure = new ExecutionFailure(
             'result_unknown',
-            '生成提交意图已记录或提交后流程中断，无法确认是否已创建生成任务；请先核对 TikTok，禁止盲目重提',
+            '生成提交结果缺失、矛盾或缺少本次新任务证据，无法确认是否已创建生成任务；请先核对 TikTok，禁止盲目重提',
             'GENERATION_SUBMISSION_UNKNOWN',
             {
               run_id: run?.id ?? wal.bridgeRunId,
               submission_attempted: null,
+              reason: submissionAssessment?.reason,
+              external_generation_task_id: submissionAssessment?.taskId,
             },
           );
         } else if (recovery && wal.bridgeRunId && outcome === 'retry') {
@@ -374,6 +407,11 @@ export class ExecutionRunner {
             { run_id: wal.bridgeRunId, submission_attempted: null },
           );
         }
+      }
+
+      if (this.leaseLostFailure) {
+        outcome = 'result_unknown';
+        failure = this.leaseLostFailure;
       }
 
       await this.completeGeneration(
@@ -444,6 +482,7 @@ export class ExecutionRunner {
   ): boolean {
     if (wal.value.finalClickPermitGranted || command.submissionIntentAt) return true;
     if (generationResult.submission_intent === true) return true;
+    if (generationResult.submitted === true) return true;
     if (run?.outputs && Object.values(run.outputs).some((value) =>
       typeof value === 'string' && /"granted"\s*:\s*true/.test(value))) return true;
     const failureNodeId = run?.failure?.nodeId ?? '';
@@ -577,6 +616,7 @@ export class ExecutionRunner {
     const paths: string[] = [];
     const records: Array<JsonRecord> = [];
     for (const [index, image] of images.entries()) {
+      this.throwIfLeaseLost();
       if (!image.downloadUrl) {
         throw new ExecutionFailure(
           'needs_attention',
@@ -596,6 +636,7 @@ export class ExecutionRunner {
           image.downloadUrl,
           destination,
           image.sha256,
+          image.fileSize,
         );
         paths.push(destination);
         records.push({
@@ -603,6 +644,8 @@ export class ExecutionRunner {
           file_name: image.fileName,
           local_path: destination,
           expected_sha256: image.sha256,
+          expected_size: image.fileSize,
+          content_type: image.contentType,
           sha256: downloaded.sha256,
           size: downloaded.size,
         });
@@ -622,6 +665,7 @@ export class ExecutionRunner {
         );
       }
     }
+    this.throwIfLeaseLost();
     this.logger.info('生成图片已下载并记录 SHA256', {
       executionId: command.executionId,
       count: records.length,
@@ -649,6 +693,7 @@ export class ExecutionRunner {
       .filter((artifact) => !excludeDownloads || artifact.kind !== 'download')
       .map((artifact) => ({ ...artifact }));
     for (const artifact of artifacts) {
+      if (this.leaseLostFailure) break;
       try {
         if (!existsSync(artifact.uri) || statSync(artifact.uri).size > 12 * 1024 * 1024) {
           continue;
@@ -669,22 +714,49 @@ export class ExecutionRunner {
   ): LankunRunView['artifacts'][number] | undefined {
     const candidates = run.artifacts.filter((artifact) => {
       if (artifact.kind !== 'download') return false;
-      try {
-        return existsSync(artifact.uri) && statSync(artifact.uri).size > 0;
-      } catch {
-        return false;
-      }
+      const name = basename(artifact.uri);
+      return name === 'generated_video' || name.startsWith('generated_video-') ||
+        name.startsWith('generated_video.');
     });
-    return candidates.find((artifact) => isVideoArtifact(artifact.uri)) ?? candidates[0];
+    if (candidates.length === 0) return undefined;
+    if (candidates.length > 1) {
+      throw new ExecutionFailure(
+        'needs_attention',
+        '本次运行产生了多个 generated_video artifact，拒绝猜测应回传哪一个',
+        'generation_video_ambiguous',
+        { artifact_count: candidates.length, run_id: run.id },
+      );
+    }
+    const artifact = candidates[0]!;
+    try {
+      if (!existsSync(artifact.uri) || statSync(artifact.uri).size <= 0) return undefined;
+    } catch {
+      return undefined;
+    }
+    return artifact;
+  }
+
+  private normalizeVideoError(error: unknown): ExecutionFailure {
+    if (error instanceof ExecutionFailure) return error;
+    const nonRetryable = isShadowEdgeError(error) && !error.retryable;
+    return new ExecutionFailure(
+      nonRetryable ? 'needs_attention' : 'retry',
+      `生成视频校验或上传失败: ${safeErrorMessage(error)}`,
+      nonRetryable ? 'generation_video_invalid' : 'generation_video_upload_failed',
+      {},
+    );
   }
 
   private async waitForRun(
     runId: string,
     context?: { runningStep: string; operationLabel: string },
   ): Promise<LankunRunView> {
+    this.activeRunId = runId;
     const deadline = Date.now() + POLL_TIMEOUT_MS;
     while (Date.now() < deadline) {
+      this.throwIfLeaseLost();
       const run = await this.runtime.getRun(runId);
+      this.throwIfLeaseLost();
       if (!run) {
         throw new ExecutionFailure(
           'result_unknown',
@@ -824,18 +896,95 @@ export class ExecutionRunner {
 
   private startHeartbeat(executionId: string): void {
     this.stopHeartbeat();
+    this.leaseLostFailure = undefined;
+    this.activeRunId = '';
     this.heartbeatTimer = setInterval(() => {
-      void this.client.executionHeartbeat(executionId).catch((error: unknown) => {
-        this.logger.warn('执行心跳上报失败', { error: safeErrorMessage(error) });
-      });
+      void this.heartbeatTick(executionId);
     }, 15_000);
     this.heartbeatTimer.unref?.();
+  }
+
+  private heartbeatTick(executionId: string): Promise<void> {
+    if (this.heartbeatInFlight) return this.heartbeatInFlight;
+    this.heartbeatInFlight = this.client.executionHeartbeat(executionId)
+      .then((response) => {
+        const reason = executionHeartbeatStopReason(response);
+        if (reason) this.markLeaseLost(reason);
+      })
+      .catch((error: unknown) => {
+        const reason = executionHeartbeatErrorReason(error);
+        if (reason) {
+          this.markLeaseLost(reason);
+          return;
+        }
+        // 网络抖动、5xx、429 等仍按原有容错处理；只有明确失约/取消才停止。
+        this.logger.warn('执行心跳上报失败', { error: safeErrorMessage(error) });
+      })
+      .finally(() => {
+        this.heartbeatInFlight = undefined;
+      });
+    return this.heartbeatInFlight;
+  }
+
+  private markLeaseLost(reason: 'lease_lost' | 'cancelled'): void {
+    if (this.leaseLostFailure) return;
+    this.leaseLostFailure = new ExecutionFailure(
+      'result_unknown',
+      reason === 'cancelled'
+        ? '云端已取消当前执行；已停止后续动作并保留结果未知状态，请先核对 TikTok'
+        : '云端已明确当前执行失去租约或所有权；已停止后续动作，请先核对任务与 TikTok',
+      reason === 'cancelled' ? 'execution_cancelled' : 'execution_lease_lost',
+      { submission_attempted: null },
+    );
+    this.stopHeartbeat();
+    if (this.activeRunId) {
+      void this.runtime.cancelRun?.(this.activeRunId).catch((error: unknown) => {
+        this.logger.warn('失约后取消 RPA run 失败', { error: safeErrorMessage(error) });
+      });
+    }
+  }
+
+  private throwIfLeaseLost(): void {
+    if (this.leaseLostFailure) throw this.leaseLostFailure;
   }
 
   private stopHeartbeat(): void {
     if (this.heartbeatTimer) clearInterval(this.heartbeatTimer);
     this.heartbeatTimer = undefined;
   }
+}
+
+export function executionHeartbeatErrorReason(error: unknown): 'lease_lost' | 'cancelled' | '' {
+  if (!(error instanceof ShadowEdgeError)) return '';
+  const details = asRecord(error.details);
+  const status = Number(details.status ?? 0);
+  const serverCode = text(details.server_code).toLowerCase().replaceAll('-', '_');
+  const message = error.message.toLowerCase();
+  if (serverCode.includes('cancel') || serverCode.includes('canceled')) return 'cancelled';
+  if (serverCode.includes('lease_lost') || serverCode.includes('lease_expired') ||
+    serverCode.includes('not_owner') || serverCode.includes('execution_reassigned')) {
+    return 'lease_lost';
+  }
+  // 只有明确指向 execution 本身不存在的 404 才能停止；通用 Not Found、
+  // Profile/资产不存在以及网络错误均可能是暂时的接口/网关问题，不能误杀执行。
+  if (status === 404 && isMissingExecutionError(serverCode, message)) return 'lease_lost';
+  if (status !== 404 && status !== 409 && status !== 410) return '';
+  if (/cancel(?:led|ed)?|取消/.test(message)) return 'cancelled';
+  if (/lease|租约|not[ _-]?owner|ownership|reassign|重新领取|失约/.test(message)) {
+    return 'lease_lost';
+  }
+  return '';
+}
+
+function isMissingExecutionError(serverCode: string, message: string): boolean {
+  if (/(?:^|_)execution(?:_record)?_(?:not_found|missing|gone|deleted|does_not_exist)(?:_|$)/
+    .test(serverCode)) {
+    return true;
+  }
+  return /执行(?:记录)?(?:已经|已)?(?:不存在|未找到|被删除|已删除)/.test(message) ||
+    /\bexecution(?:\s+record)?(?:\s+with\s+(?:id|execution_id)\s+['":\w-]+)?\s+(?:was\s+)?(?:not\s+found|does\s+not\s+exist|is\s+missing|is\s+gone|has\s+been\s+deleted)\b/.test(message) ||
+    /\bno\s+execution(?:\s+record)?\s+(?:was\s+)?found\b/.test(message) ||
+    /\b(?:unknown|missing)\s+execution(?:\s+id)?\b/.test(message);
 }
 
 export function commandJobSummary(command: unknown): {
@@ -863,8 +1012,4 @@ function safeGenerationImageName(fileName: string, index: number): string {
     .replace(/^\.+/, '')
     .slice(-120);
   return base && base !== '.' && base !== '..' ? base : `image-${index + 1}.jpg`;
-}
-
-function isVideoArtifact(path: string): boolean {
-  return /\.(mp4|webm|mov|m4v|avi|mkv)$/i.test(path);
 }

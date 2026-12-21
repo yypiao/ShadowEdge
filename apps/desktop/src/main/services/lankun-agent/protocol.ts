@@ -2,6 +2,13 @@ import type { RpaGraph, RpaRun } from '@shadowedge/core';
 
 export type JsonRecord = Record<string, unknown>;
 
+export const AGENT_VERSION = '0.2.0';
+export const AGENT_CAPABILITIES = {
+  junjie_bridge: true,
+  native_desktop_agent: true,
+  generation_workflows: true,
+} as const;
+
 export function isRecord(value: unknown): value is JsonRecord {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
@@ -37,6 +44,8 @@ export interface LankunGenerationImage {
   fileName: string;
   downloadUrl: string;
   sha256: string;
+  fileSize: number;
+  contentType: string;
 }
 
 export interface LankunGeneration {
@@ -45,6 +54,8 @@ export interface LankunGeneration {
   prompt: string;
   images: LankunGenerationImage[];
   externalGenerationTaskId: string;
+  externalGenerationExecuteId: string;
+  imageCount?: number;
 }
 
 export interface LankunCommand {
@@ -85,9 +96,16 @@ export function parseCommand(value: unknown): LankunCommand {
           fileName: text(image.file_name),
           downloadUrl: text(image.download_url),
           sha256: text(image.sha256),
+          fileSize: number(image.file_size ?? image.size),
+          contentType: text(image.content_type) || text(image.mime_type),
         };
       }),
       externalGenerationTaskId: text(generation.external_generation_task_id),
+      externalGenerationExecuteId: text(generation.external_generation_execute_id),
+      imageCount: generation.image_count === undefined &&
+        generation.expected_image_count === undefined
+        ? undefined
+        : number(generation.image_count ?? generation.expected_image_count, -1),
     },
     workflowSha256: text(data.workflow_sha256),
     submissionIntentAt: text(data.submission_intent_at) ||
@@ -139,6 +157,27 @@ export function parseHeartbeat(value: unknown): LankunHeartbeatResponse {
     acceptingJobs: data.accepting_jobs !== false,
     currentExecutionId: text(data.current_execution_id),
   };
+}
+
+/** 仅识别云端明确表达的失约/取消；普通 200 响应和 accepting_jobs=false 不视为失约。 */
+export function executionHeartbeatStopReason(value: unknown): 'lease_lost' | 'cancelled' | '' {
+  if (!isRecord(value)) return '';
+  const records = [value, asRecord(value.execution), asRecord(value.job)];
+  for (const record of records) {
+    if (record.renewed === false || record.lease_lost === true || record.lease_valid === false ||
+      record.owned === false || record.is_owner === false) {
+      return 'lease_lost';
+    }
+    if (record.cancelled === true || record.canceled === true ||
+      record.cancel_requested === true || record.stop_requested === true) {
+      return 'cancelled';
+    }
+    const status = text(record.status).toLowerCase();
+    if (['cancelled', 'canceled', 'lease_lost', 'lease_expired', 'not_owner'].includes(status)) {
+      return status.includes('cancel') ? 'cancelled' : 'lease_lost';
+    }
+  }
+  return '';
 }
 
 export function parseEnrollment(value: unknown): {

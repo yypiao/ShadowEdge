@@ -190,6 +190,13 @@ export interface BrowserProfile {
   platformTag?: string;
   /** 已选择的内置站点；独立持久化，不能靠可能被编辑的启动 URL 猜测。 */
   platformSiteId?: string;
+  /** 云端 Lankun/JUNJIE Profile ID；仅用于可靠绑定，不能从实例名推断。 */
+  lankunProfileId?: string;
+  /** TikTok 店铺与地区绑定；旧别名 shopId/region 与规范字段同时暴露。 */
+  tiktokShopId?: string;
+  shopRegion?: string;
+  shopId?: string;
+  region?: string;
   /** 创建或显式切换站点时固定的策略目录快照，不随默认目录升级。 */
   platformPolicyVersion?: string;
   groupId?: Uuid;
@@ -543,6 +550,12 @@ export interface ProfileCreateInput {
   appearance?: ProfileAppearance;
   platformTag?: string;
   platformSiteId?: string;
+  /** 云端 Profile/店铺/地区绑定；空字符串或 null 视为未配置。 */
+  lankunProfileId?: string | null;
+  tiktokShopId?: string | null;
+  shopRegion?: string | null;
+  shopId?: string | null;
+  region?: string | null;
   groupId?: Uuid;
   tags?: string[];
   /** 缺省为 DEFAULT_PROFILE_PROXY_ID；DIRECT_PROXY_ID 或空字符串表示直连，持久化时为 undefined。 */
@@ -593,6 +606,12 @@ export interface ProfileUpdateInput {
   appearance?: ProfileAppearance;
   /** null 或空字符串明确清除平台标签；undefined 表示不修改。 */
   platformTag?: string | null;
+  /** null 或空字符串清除对应绑定；undefined 表示不修改。 */
+  lankunProfileId?: string | null;
+  tiktokShopId?: string | null;
+  shopRegion?: string | null;
+  shopId?: string | null;
+  region?: string | null;
   /** null 表示明确移出分组；undefined 表示不修改。 */
   groupId?: Uuid | null;
   tags?: string[];

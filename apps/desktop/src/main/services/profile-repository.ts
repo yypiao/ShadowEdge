@@ -17,6 +17,9 @@ interface ProfileRow {
   appearance: string | null;
   platform_tag: string | null;
   platform_site_id: string | null;
+  lankun_profile_id: string | null;
+  tiktok_shop_id: string | null;
+  shop_region: string | null;
   platform_policy_version: string | null;
   kernel_version: string | null;
   kernel_upgrade_source_id: string | null;
@@ -94,6 +97,11 @@ function rowToProfile(row: ProfileRow): BrowserProfile {
     appearance: row.appearance ? JSON.parse(row.appearance) as BrowserProfile['appearance'] : undefined,
     platformTag: row.platform_tag ?? undefined,
     platformSiteId: row.platform_site_id ?? undefined,
+    lankunProfileId: row.lankun_profile_id ?? undefined,
+    tiktokShopId: row.tiktok_shop_id ?? undefined,
+    shopId: row.tiktok_shop_id ?? undefined,
+    shopRegion: row.shop_region ?? undefined,
+    region: row.shop_region ?? undefined,
     platformPolicyVersion: row.platform_policy_version ?? undefined,
     kernelVersion: row.kernel_version ?? undefined,
     kernelUpgradeSourceId: row.kernel_upgrade_source_id ?? undefined,
@@ -266,14 +274,16 @@ export class ProfileRepository {
     };
     this.handle.db
       .prepare(
-        `INSERT INTO profiles (id, display_order, workspace_id, org_id, name, appearance, platform_tag, platform_site_id, platform_policy_version, kernel_version, kernel_upgrade_source_id, injection_version, group_id, tags, favorite, deleted_at, kernel, fingerprint, catalog_version, proxy_id, proxy_upstream_id, proxy_upstream_ids, backup_proxy_id, backup_proxy_upstream_id, backup_proxy_upstream_ids, proxy_failover_enabled,
+        `INSERT INTO profiles (id, display_order, workspace_id, org_id, name, appearance, platform_tag, platform_site_id, lankun_profile_id, tiktok_shop_id, shop_region, platform_policy_version, kernel_version, kernel_upgrade_source_id, injection_version, group_id, tags, favorite, deleted_at, kernel, fingerprint, catalog_version, proxy_id, proxy_upstream_id, proxy_upstream_ids, backup_proxy_id, backup_proxy_upstream_id, backup_proxy_upstream_ids, proxy_failover_enabled,
            owner_id, shared_with, storage, startup_urls, notes, status, last_used_at, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(id) DO UPDATE SET
            display_order=excluded.display_order,
            workspace_id=excluded.workspace_id, org_id=excluded.org_id, name=excluded.name, appearance=excluded.appearance,
            platform_tag=excluded.platform_tag,
            platform_site_id=excluded.platform_site_id, platform_policy_version=excluded.platform_policy_version,
+           lankun_profile_id=excluded.lankun_profile_id,
+           tiktok_shop_id=excluded.tiktok_shop_id, shop_region=excluded.shop_region,
            kernel_version=excluded.kernel_version,
            kernel_upgrade_source_id=excluded.kernel_upgrade_source_id,
            injection_version=excluded.injection_version,
@@ -296,6 +306,9 @@ export class ProfileRepository {
         profile.appearance ? JSON.stringify(profile.appearance) : null,
         profile.platformTag ?? null,
         profile.platformSiteId ?? null,
+        profile.lankunProfileId ?? null,
+        profile.tiktokShopId ?? profile.shopId ?? null,
+        profile.shopRegion ?? profile.region ?? null,
         profile.platformPolicyVersion ?? null,
         profile.kernelVersion ?? null,
         profile.kernelUpgradeSourceId ?? null,

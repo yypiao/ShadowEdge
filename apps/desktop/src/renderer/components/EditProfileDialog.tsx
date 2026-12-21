@@ -18,12 +18,23 @@ interface Props {
   focusFingerprint?: boolean;
 }
 
+function regionFromTikTokSite(siteId: string | undefined): string {
+  const match = /^tiktok-([a-z]{2})$/i.exec(siteId?.trim() ?? '');
+  if (!match) return '';
+  return match[1]!.toUpperCase() === 'UK' ? 'GB' : match[1]!.toUpperCase();
+}
+
 export function EditProfileDialog({ profile, onClose, onSaved, focusFingerprint = false }: Props) {
   const { proxies, groups } = useStore();
   const { nodes: clashNodes, loading: clashLoading } = useClashVergeNodes();
   const [name, setName] = useState(profile.name);
   const [appearance, setAppearance] = useState<ProfileAppearance>(resolveProfileAppearance(profile));
   const [platformTag, setPlatformTag] = useState(profile.platformTag ?? '');
+  const [lankunProfileId, setLankunProfileId] = useState(profile.lankunProfileId ?? '');
+  const [tiktokShopId, setTiktokShopId] = useState(profile.tiktokShopId ?? profile.shopId ?? '');
+  const [shopRegion, setShopRegion] = useState(
+    profile.shopRegion ?? profile.region ?? regionFromTikTokSite(profile.platformSiteId),
+  );
   const [proxyId, setProxyId] = useState(profile.proxyId ?? DIRECT_PROXY_ID);
   const [proxyUpstreamIds, setProxyUpstreamIds] = useState<string[]>(() => getProfileUpstreamIds(profile));
   const [backupProxyId, setBackupProxyId] = useState(profile.backupProxyId ?? '');
@@ -84,6 +95,9 @@ export function EditProfileDialog({ profile, onClose, onSaved, focusFingerprint 
           name: name.trim(),
           appearance,
           platformTag: platformTag.trim() || null,
+          lankunProfileId: lankunProfileId.trim() || null,
+          tiktokShopId: tiktokShopId.trim() || null,
+          shopRegion: shopRegion.trim() || null,
           proxyId: proxyId || DIRECT_PROXY_ID,
           proxyUpstreamIds,
           proxyUpstreamId: proxyUpstreamIds.at(-1),
@@ -129,6 +143,21 @@ export function EditProfileDialog({ profile, onClose, onSaved, focusFingerprint 
         </label>
         <label style={label}>平台标识
           <input aria-label="编辑平台标识" style={input} value={platformTag} onChange={(event) => setPlatformTag(event.target.value)} placeholder="amazon / shopee / tiktok" />
+        </label>
+        <label style={label}>Lankun Profile ID（TikTok 自动提交绑定）
+          <input aria-label="编辑 Lankun Profile ID" style={input} value={lankunProfileId}
+            onChange={(event) => setLankunProfileId(event.target.value)} placeholder="云端 Profile ID（可选）" />
+        </label>
+        <label style={label}>TikTok Shop ID
+          <input aria-label="编辑 TikTok Shop ID" style={input} value={tiktokShopId}
+            onChange={(event) => setTiktokShopId(event.target.value)} placeholder="店铺 ID（与地区至少填写一项）" />
+        </label>
+        <label style={label}>TikTok 店铺地区
+          <input aria-label="编辑 TikTok 店铺地区" style={input} value={shopRegion}
+            onChange={(event) => setShopRegion(event.target.value)} placeholder="GB / US" maxLength={2} />
+          <div style={{ marginTop: 5, fontSize: 11, color: '#64748b' }}>
+            保存生成任务前需通过云端 Profile ID、店铺 ID 或地区正向确认环境；地区可来自已选 TikTok 站点，不能从名称或备注猜测。
+          </div>
         </label>
         <label style={label}>环境分组
           <select aria-label="编辑环境分组" style={input} value={groupId} onChange={(event) => setGroupId(event.target.value)}>

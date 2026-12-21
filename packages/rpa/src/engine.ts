@@ -40,13 +40,19 @@ interface ActiveRun {
 export class RpaEngine {
   private readonly runs = new Map<Uuid, ActiveRun>();
   private readonly profileOwners = new Map<Uuid, Uuid>();
+  private readonly closingProfiles = new Set<Uuid>();
   private readonly random: () => number;
 
   constructor(private readonly deps: RpaEngineDeps) {
     this.random = deps.random ?? Math.random;
   }
 
-  async run(workflow: RpaWorkflow, profileIds: Uuid[], inputs?: unknown): Promise<RpaRun[]> {
+  async run(
+    workflow: RpaWorkflow,
+    profileIds: Uuid[],
+    inputs?: unknown,
+    prepareProfile?: (profileId: Uuid) => Promise<void>,
+  ): Promise<RpaRun[]> {
     const validation = validateGraph(workflow.graph);
     if (!validation.valid) {
       throw new ShadowEdgeError('E_RPA_INVALID_GRAPH', 'RPA 工作流图无效', {
@@ -76,15 +82,17 @@ export class RpaEngine {
       this.runs.set(run.id, active);
       this.deps.onRunUpdate?.(run);
       const unavailable = this.deps.profileUnavailable?.(profileId);
-      if (unavailable || this.profileOwners.has(profileId)) {
+      if (unavailable || this.profileOwners.has(profileId) || this.closingProfiles.has(profileId)) {
         run.status = 'failed';
-        run.error = unavailable ?? `环境 ${profileId} 已有正在执行的 RPA 工作流`;
+        run.error = unavailable ?? (this.closingProfiles.has(profileId)
+          ? `环境 ${profileId} 正在关闭，不能启动 RPA 工作流`
+          : `环境 ${profileId} 已有正在执行的 RPA 工作流`);
         run.finishedAt = new Date().toISOString();
         this.deps.onRunUpdate?.(run);
         return run;
       }
       this.profileOwners.set(profileId, run.id);
-      active.completion = this.execute(workflow, active, resolvedInputs).finally(() => {
+      active.completion = this.execute(workflow, active, resolvedInputs, prepareProfile).finally(() => {
         if (this.profileOwners.get(profileId) === run.id) this.profileOwners.delete(profileId);
       });
       return run;
@@ -107,7 +115,24 @@ export class RpaEngine {
   }
 
   isProfileActive(profileId: Uuid): boolean {
-    return this.profileOwners.has(profileId);
+    return this.profileOwners.has(profileId) || this.closingProfiles.has(profileId);
+  }
+
+  /** 关闭浏览器前同步占用 Profile；返回的 release 必须在整个关闭流程结束后调用。 */
+  beginProfileClose(profileId: Uuid): () => void {
+    if (this.profileOwners.has(profileId)) {
+      throw new ShadowEdgeError('E_PROFILE_BUSY', `环境 ${profileId} 正在执行 RPA，不能关闭`);
+    }
+    if (this.closingProfiles.has(profileId)) {
+      throw new ShadowEdgeError('E_PROFILE_BUSY', `环境 ${profileId} 正在关闭，请稍候`);
+    }
+    this.closingProfiles.add(profileId);
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      this.closingProfiles.delete(profileId);
+    };
   }
 
   async wait(runId: Uuid): Promise<RpaRun> {
@@ -120,6 +145,7 @@ export class RpaEngine {
     workflow: RpaWorkflow,
     active: ActiveRun,
     inputs: Record<string, unknown>,
+    prepareProfile?: (profileId: Uuid) => Promise<void>,
   ): Promise<RpaRun> {
     const { run, controller } = active;
     run.status = 'running';
@@ -139,6 +165,8 @@ export class RpaEngine {
     try {
       this.progress(run.id, 'started', 0);
       mkdirSync(runDir, { recursive: true, mode: 0o700 });
+      // owner 已在 run() 中同步占用；启动浏览器期间 close 也会被 beginProfileClose 拒绝。
+      if (prepareProfile) await prepareProfile(run.profileId);
       const context = await this.deps.resolveContext(run.profileId);
       throwIfCancelled(controller.signal);
       let page = context.pages()[0] ?? (await context.newPage());

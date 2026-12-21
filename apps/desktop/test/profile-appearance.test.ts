@@ -59,4 +59,50 @@ describe('实例个性化配置', () => {
     const columns = allRows<{ name: string }>(handle.db, 'PRAGMA table_info(profiles)').map((column) => column.name);
     expect(columns).toContain('appearance');
   });
+
+  it('规范化并持久化 Lankun Profile、TikTok 店铺和地区绑定，支持清除', () => {
+    handle = openDatabase(':memory:');
+    const repository = new ProfileRepository(handle);
+    const now = new Date().toISOString();
+    const input = normalizeCreateInput({
+      name: 'TikTok GB',
+      lankunProfileId: ' cloud-profile-1 ',
+      shopId: ' shop-1 ',
+      region: 'uk',
+    });
+    const profile: BrowserProfile = {
+      id: 'binding-one', orgId: 'local', name: input.name,
+      lankunProfileId: input.lankunProfileId,
+      tiktokShopId: input.tiktokShopId,
+      shopId: input.shopId,
+      shopRegion: input.shopRegion,
+      region: input.region,
+      kernel: 'chromium-patched', fingerprint: generateFingerprint({ seed: 'binding-one' }),
+      ownerId: 'local', sharedWith: [],
+      storage: { userDataDir: '/tmp/binding-one' },
+      startupUrls: [], status: 'idle', createdAt: now, updatedAt: now,
+    };
+    repository.save(profile);
+    expect(repository.get(profile.id)).toMatchObject({
+      lankunProfileId: 'cloud-profile-1',
+      tiktokShopId: 'shop-1',
+      shopId: 'shop-1',
+      shopRegion: 'GB',
+      region: 'GB',
+    });
+
+    const patch = normalizeUpdateInput({
+      lankunProfileId: '',
+      tiktokShopId: null,
+      shopRegion: '',
+    });
+    repository.save({ ...repository.get(profile.id)!, ...patch });
+    expect(repository.get(profile.id)).toMatchObject({
+      lankunProfileId: undefined,
+      tiktokShopId: undefined,
+      shopId: undefined,
+      shopRegion: undefined,
+      region: undefined,
+    });
+  });
 });

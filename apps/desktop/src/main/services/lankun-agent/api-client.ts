@@ -1,12 +1,19 @@
 import { createHash } from 'node:crypto';
-import { createWriteStream, mkdirSync, renameSync, rmSync } from 'node:fs';
+import { createWriteStream, mkdirSync, renameSync, rmSync, statSync } from 'node:fs';
 import { basename, dirname } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { Readable } from 'node:stream';
 import { ShadowEdgeError } from '@shadowedge/core';
-import { asRecord, parseEnrollment, type JsonRecord } from './protocol.js';
+import {
+  AGENT_CAPABILITIES,
+  AGENT_VERSION,
+  asRecord,
+  parseEnrollment,
+  type JsonRecord,
+} from './protocol.js';
 
 const DEVICE_PREFIX = '/api/tiktok/device/v1/';
+export const MAX_GENERATION_VIDEO_BYTES = 500 * 1024 * 1024;
 
 export interface DeviceApiOptions {
   apiBase: string;
@@ -35,8 +42,8 @@ export class DeviceApiClient {
     const response = await client.request('POST', 'enroll', {
       code,
       device_name: deviceName,
-      agent_version: '0.1.0-junjie',
-      capabilities: { junjie_bridge: true, native_desktop_agent: true },
+      agent_version: AGENT_VERSION,
+      capabilities: AGENT_CAPABILITIES,
       bound_profile_ids: [],
     });
     return parseEnrollment(response);
@@ -48,7 +55,7 @@ export class DeviceApiClient {
 
   claim(): Promise<unknown | undefined> {
     return this.request('POST', 'executions/claim', {
-      agent_version: '0.1.0-junjie',
+      agent_version: AGENT_VERSION,
       wait_seconds: 0,
     }, true);
   }
@@ -112,9 +119,17 @@ export class DeviceApiClient {
     downloadPath: string,
     destination: string,
     expectedSha256: string,
+    expectedSize: number,
   ): Promise<{ sha256: string; size: number }> {
+    if (!/^[a-f0-9]{64}$/i.test(expectedSha256)) {
+      throw new ShadowEdgeError(
+        'E_LANKUN_AGENT_API_REJECTED',
+        '生成图片缺少有效的 SHA256，已在下载前停止',
+        { retryable: false },
+      );
+    }
     return this.downloadDeviceFile(downloadPath, destination, {
-      expectedSize: 0,
+      expectedSize,
       expectedSha256,
       label: '图片',
     });
@@ -203,7 +218,24 @@ export class DeviceApiClient {
     executionId: string,
     path: string,
   ): Promise<{ storageKey: string; fileName: string; size: number; sha256: string }> {
+    const stat = statSync(path);
+    assertGenerationVideoSize(stat.size);
     const bytes = await import('node:fs/promises').then((fs) => fs.readFile(path));
+    if (bytes.length !== stat.size) {
+      throw new ShadowEdgeError(
+        'E_LANKUN_AGENT_API_REJECTED',
+        '生成视频在读取期间发生变化，已停止上传',
+        { retryable: false },
+      );
+    }
+    if (!hasGenerationVideoMagic(bytes)) {
+      throw new ShadowEdgeError(
+        'E_LANKUN_AGENT_API_REJECTED',
+        '下载产物不是可识别的 MP4/MOV/WebM/MKV/AVI 视频，已停止回传',
+        { retryable: false },
+      );
+    }
+    const localSha256 = createHash('sha256').update(bytes).digest('hex');
     const fileName = basename(path);
     const form = new FormData();
     form.append('file', new Blob([bytes]), fileName);
@@ -229,16 +261,30 @@ export class DeviceApiClient {
         { retryable: true },
       );
     }
-    const size = typeof source.size === 'number' && Number.isFinite(source.size)
+    const responseSize = typeof source.size === 'number' && Number.isFinite(source.size)
       ? source.size
       : bytes.length;
-    const sha256 = typeof source.sha256 === 'string' ? source.sha256 : '';
+    if (responseSize !== bytes.length) {
+      throw new ShadowEdgeError(
+        'E_LANKUN_AGENT_API_REJECTED',
+        '服务端确认的生成视频大小与本地文件不一致',
+        { retryable: false },
+      );
+    }
+    const responseSha256 = typeof source.sha256 === 'string' ? source.sha256 : '';
+    if (responseSha256 && responseSha256.toLowerCase() !== localSha256) {
+      throw new ShadowEdgeError(
+        'E_LANKUN_AGENT_API_REJECTED',
+        '服务端确认的生成视频 SHA256 与本地文件不一致',
+        { retryable: false },
+      );
+    }
     const responseFileName = typeof source.file_name === 'string' ? source.file_name : '';
     return {
       storageKey,
       fileName: responseFileName || fileName,
-      size,
-      sha256,
+      size: bytes.length,
+      sha256: localSha256,
     };
   }
 
@@ -257,16 +303,22 @@ export class DeviceApiClient {
     if (allowEmpty && response.status === 204) return undefined;
     if (!response.ok) {
       let detail = `HTTP ${response.status}`;
+      let serverCode = '';
       try {
         const value = await response.json() as unknown;
-        if (typeof value === 'object' && value !== null && 'detail' in value) {
-          const serverDetail = value.detail;
+        const record = asRecord(value);
+        serverCode = textServerCode(record.code ?? record.error_code);
+        if (typeof record.detail === 'string') {
+          const serverDetail = record.detail;
           if (typeof serverDetail === 'string') detail = serverDetail.slice(0, 500);
+        } else if (isRecordWithDetail(record.detail)) {
+          detail = textServerCode(record.detail.message) || detail;
+          serverCode ||= textServerCode(record.detail.code);
         }
       } catch {
         // 非 JSON 错误响应只保留状态码，避免把 HTML 或敏感正文写入日志。
       }
-      throw apiError(response.status, detail);
+      throw apiError(response.status, detail, serverCode);
     }
     if (response.status === 204) return undefined;
     const textBody = await response.text();
@@ -305,18 +357,57 @@ function safeDevicePath(value: string): string {
   return value;
 }
 
-function apiError(status: number, message: string): ShadowEdgeError {
+function apiError(status: number, message: string, serverCode = ''): ShadowEdgeError {
   if (status === 401) {
-    return new ShadowEdgeError('E_LANKUN_AGENT_UNAUTHORIZED', '设备配对已失效，请重新配对');
+    return new ShadowEdgeError('E_LANKUN_AGENT_UNAUTHORIZED', '设备配对已失效，请重新配对', {
+      details: { status, server_code: serverCode },
+    });
   }
   if (status >= 500 || status === 408 || status === 429) {
     return new ShadowEdgeError('E_LANKUN_AGENT_API_UNAVAILABLE', message, {
       retryable: true,
-      details: { status },
+      details: { status, server_code: serverCode },
     });
   }
   return new ShadowEdgeError('E_LANKUN_AGENT_API_REJECTED', message, {
     retryable: status === 409,
-    details: { status },
+    details: { status, server_code: serverCode },
   });
+}
+
+function textServerCode(value: unknown): string {
+  return typeof value === 'string' ? value.slice(0, 120) : '';
+}
+
+function isRecordWithDetail(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+export function assertGenerationVideoSize(size: number): void {
+  if (!Number.isInteger(size) || size <= 0) {
+    throw new ShadowEdgeError(
+      'E_LANKUN_AGENT_API_REJECTED',
+      '生成视频为空或大小无效，已停止上传',
+      { retryable: false },
+    );
+  }
+  if (size > MAX_GENERATION_VIDEO_BYTES) {
+    throw new ShadowEdgeError(
+      'E_LANKUN_AGENT_API_REJECTED',
+      `生成视频超过 500MB 上限（${size} 字节），已停止上传`,
+      { retryable: false },
+    );
+  }
+}
+
+export function hasGenerationVideoMagic(bytes: Uint8Array): boolean {
+  if (bytes.length < 12) return false;
+  const ascii = (start: number, length: number) => String.fromCharCode(
+    ...bytes.subarray(start, start + length),
+  );
+  if (ascii(4, 4) === 'ftyp') return true;
+  if (bytes[0] === 0x1a && bytes[1] === 0x45 && bytes[2] === 0xdf && bytes[3] === 0xa3) {
+    return true;
+  }
+  return ascii(0, 4) === 'RIFF' && ascii(8, 4) === 'AVI ';
 }

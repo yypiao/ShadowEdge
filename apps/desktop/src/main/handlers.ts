@@ -421,15 +421,18 @@ export function createHandlers(deps: HandlerDeps): Handlers {
       for (const profileId of profileIds) {
         let launchedBySchedule = false;
         try {
-          if (!kernel.isActive(profileId)) {
-            await handlers['profile:launch']({ profileId });
-            launchedBySchedule = true;
-          }
-        } catch {
-          // 交给引擎生成该环境的失败运行记录，剩余环境仍按顺序执行。
-        }
-        try {
-          const run = (await rpaEngine.run(authorizedWorkflow, [profileId], inputs))[0]!;
+          const run = (await rpaEngine.run(
+            authorizedWorkflow,
+            [profileId],
+            inputs,
+            async (id) => {
+              launchedBySchedule = await ensureProfileRunning({
+                profileId: id,
+                isActive: (activeId) => kernel.isActive(activeId),
+                launch: handlers['profile:launch'],
+              });
+            },
+          ))[0]!;
           settled.push(run.status === 'queued' || run.status === 'running'
             ? await rpaEngine.wait(run.id)
             : run);
@@ -452,10 +455,17 @@ export function createHandlers(deps: HandlerDeps): Handlers {
     logger: deps.logger,
     emitStatus: (status) => deps.emit('lankunAgent:statusChanged', status),
     runtime: {
-      listProfiles: async () => (await handlers['profile:list'](undefined)).map((profile) => ({
-        id: profile.id,
-        name: profile.name,
-      })),
+      listProfiles: async () => (await handlers['profile:list'](undefined)).map((profile) => {
+        return {
+          id: profile.id,
+          name: profile.name,
+          platformTag: profile.platformTag,
+          platformSiteId: profile.platformSiteId,
+          lankunProfileId: profile.lankunProfileId,
+          shopId: profile.tiktokShopId ?? profile.shopId,
+          region: profile.shopRegion ?? profile.region,
+        };
+      }),
       startWorkflow: async ({ graph, inputsSchema, profileId, inputs }) => {
         if (!isRpaGraph(graph)) {
           throw new ShadowEdgeError('E_RPA_INVALID_GRAPH', '云端 workflow 图结构无效');
@@ -473,15 +483,12 @@ export function createHandlers(deps: HandlerDeps): Handlers {
           graph,
           inputsSchema,
         });
-        await ensureProfileRunning({
-          profileId,
-          isActive: (id) => kernel.isActive(id),
-          launch: handlers['profile:launch'],
-        });
-        const runs = await handlers['rpa:run']({
-          workflowId: workflow.id,
-          profileIds: [profileId],
-          inputs,
+        const runs = await runRpaWorkflow(workflow, [profileId], inputs, async (id) => {
+          await ensureProfileRunning({
+            profileId: id,
+            isActive: (activeId) => kernel.isActive(activeId),
+            launch: handlers['profile:launch'],
+          });
         });
         if (!runs[0]) throw new ShadowEdgeError('E_RPA_RUN_NOT_FOUND', 'JUNJIE 未创建运行记录');
         return toRunView(runs[0]);
@@ -495,6 +502,9 @@ export function createHandlers(deps: HandlerDeps): Handlers {
           }
           throw error;
         }
+      },
+      cancelRun: async (runId) => {
+        await handlers['rpa:cancel'](runId);
       },
     },
   });
@@ -680,6 +690,23 @@ export function createHandlers(deps: HandlerDeps): Handlers {
     return workflow;
   };
 
+  const runRpaWorkflow = async (
+    workflow: RpaWorkflow,
+    profileIds: Uuid[],
+    inputs?: unknown,
+    prepareProfile?: (profileId: Uuid) => Promise<void>,
+  ): Promise<RpaRun[]> => {
+    for (const profileId of profileIds) requireProfile(profileId);
+    const runs = await rpaEngine.run(workflow, profileIds, inputs, prepareProfile);
+    for (const run of runs) {
+      deps.audit.record('rpa:run', 'rpa', run.id, {
+        workflowId: workflow.id,
+        profileId: run.profileId,
+      });
+    }
+    return runs;
+  };
+
   const requireRun = (id: Uuid): RpaRun => {
     const run = deps.rpaRepo.getRun(id);
     if (!run) throw new ShadowEdgeError('E_RPA_RUN_NOT_FOUND', `RPA 运行 ${id} 不存在`);
@@ -786,7 +813,28 @@ export function createHandlers(deps: HandlerDeps): Handlers {
         '备用线路',
       )
       : [];
-    const { fingerprintOverrides, ...profilePatch } = normalized;
+    const {
+      fingerprintOverrides,
+      lankunProfileId: patchLankunProfileId,
+      tiktokShopId: patchTiktokShopId,
+      shopId: patchShopId,
+      shopRegion: patchShopRegion,
+      region: patchRegion,
+      ...profilePatch
+    } = normalized;
+    const hasLankunProfilePatch = Object.prototype.hasOwnProperty.call(normalized, 'lankunProfileId');
+    const hasShopPatch = Object.prototype.hasOwnProperty.call(normalized, 'tiktokShopId') ||
+      Object.prototype.hasOwnProperty.call(normalized, 'shopId');
+    const hasRegionPatch = Object.prototype.hasOwnProperty.call(normalized, 'shopRegion') ||
+      Object.prototype.hasOwnProperty.call(normalized, 'region');
+    const nextLankunProfileId = hasLankunProfilePatch
+      ? patchLankunProfileId ?? undefined : profile.lankunProfileId;
+    const nextShopId = hasShopPatch
+      ? patchTiktokShopId ?? patchShopId ?? undefined
+      : profile.tiktokShopId ?? profile.shopId;
+    const nextShopRegion = hasRegionPatch
+      ? patchShopRegion ?? patchRegion ?? undefined
+      : profile.shopRegion ?? profile.region;
     let fingerprint = profile.fingerprint;
     if (options.followProxyGeo !== false && !profile.lastUsedAt && normalized.proxyId) {
       try {
@@ -836,6 +884,11 @@ export function createHandlers(deps: HandlerDeps): Handlers {
       platformTag: platformChange
         ? nextPlatformTag
         : hasPlatformTagChange ? normalized.platformTag ?? undefined : profile.platformTag,
+      lankunProfileId: nextLankunProfileId,
+      tiktokShopId: nextShopId,
+      shopId: nextShopId,
+      shopRegion: nextShopRegion,
+      region: nextShopRegion,
       groupId: normalized.groupId === null ? undefined : normalized.groupId ?? profile.groupId,
       fingerprint,
       platformSiteId: platformChange ? selectedSite?.id : detachesSite ? undefined : profile.platformSiteId,
@@ -1006,6 +1059,11 @@ export function createHandlers(deps: HandlerDeps): Handlers {
         appearance: input.appearance,
         platformTag: input.platformTag,
         platformSiteId: selectedSite?.id,
+        lankunProfileId: input.lankunProfileId ?? undefined,
+        tiktokShopId: input.tiktokShopId ?? input.shopId ?? undefined,
+        shopId: input.tiktokShopId ?? input.shopId ?? undefined,
+        shopRegion: input.shopRegion ?? input.region ?? undefined,
+        region: input.shopRegion ?? input.region ?? undefined,
         platformPolicyVersion: input.platformTag ? CURRENT_PLATFORM_POLICY_CATALOG_VERSION : undefined,
         groupId: input.groupId,
         tags: input.tags ?? [],
@@ -1506,34 +1564,39 @@ export function createHandlers(deps: HandlerDeps): Handlers {
 
     'profile:close': async (id) => {
       const profile = requireProfile(id);
-      stopTabTracking(id);
+      const releaseClose = rpaEngine.beginProfileClose(id);
       try {
-        await passkeys.detachProfile(id);
-        let captured: Awaited<ReturnType<typeof captureStorageState>> | undefined;
-        await kernel.close(id, {
-          beforeClose: async (context) => {
+        stopTabTracking(id);
+        try {
+          await passkeys.detachProfile(id);
+          let captured: Awaited<ReturnType<typeof captureStorageState>> | undefined;
+          await kernel.close(id, {
+            beforeClose: async (context) => {
+              try {
+                captured = await captureStorageState(context);
+              } catch (error) {
+                throw storageStateFailure('浏览器状态捕获失败，已保留原数据目录', error);
+              }
+            },
+          });
+          if (captured) {
             try {
-              captured = await captureStorageState(context);
+              const history = await captureProfileHistory(managedProfilePath(profilesDir, id));
+              deps.storageStateRepo.checkpoint(id, history ? { ...captured, history } : captured, 'close');
+              removeProfileDirectory(profilesDir, profile);
             } catch (error) {
-              throw storageStateFailure('浏览器状态捕获失败，已保留原数据目录', error);
+              throw storageStateFailure('加密快照保存或原目录清理失败，请检查磁盘后重试', error);
             }
-          },
-        });
-        if (captured) {
-          try {
-            const history = await captureProfileHistory(managedProfilePath(profilesDir, id));
-            deps.storageStateRepo.checkpoint(id, history ? { ...captured, history } : captured, 'close');
-            removeProfileDirectory(profilesDir, profile);
-          } catch (error) {
-            throw storageStateFailure('加密快照保存或原目录清理失败，请检查磁盘后重试', error);
           }
+        } finally {
+          deps.profileRepo.save({ ...profile, status: 'idle' });
+          deps.sessions.end(id);
+          deps.audit.record('profile:close', 'profile', id);
+          deps.emit('profile:status', { profileId: id, status: 'idle' });
+          proxyRecovery.stopProfile(id);
         }
       } finally {
-        deps.profileRepo.save({ ...profile, status: 'idle' });
-        deps.sessions.end(id);
-        deps.audit.record('profile:close', 'profile', id);
-        deps.emit('profile:status', { profileId: id, status: 'idle' });
-        proxyRecovery.stopProfile(id);
+        releaseClose();
       }
     },
 
@@ -2189,15 +2252,7 @@ export function createHandlers(deps: HandlerDeps): Handlers {
     },
     'rpa:run': async ({ workflowId, profileIds, inputs }) => {
       const workflow = requireWorkflow(workflowId);
-      for (const profileId of profileIds) requireProfile(profileId);
-      const runs = await rpaEngine.run(workflow, profileIds, inputs);
-      for (const run of runs) {
-        deps.audit.record('rpa:run', 'rpa', run.id, {
-          workflowId: workflow.id,
-          profileId: run.profileId,
-        });
-      }
-      return runs;
+      return runRpaWorkflow(workflow, profileIds, inputs);
     },
     'rpa:startRecording': async ({ profileId, startUrl }) => {
       requireProfile(profileId);

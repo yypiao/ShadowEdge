@@ -11,6 +11,8 @@ import { DeviceApiClient } from './api-client.js';
 import { AgentConfigStore } from './config.js';
 import { ExecutionRunner, commandJobSummary, type LankunRuntime } from './execution.js';
 import {
+  AGENT_CAPABILITIES,
+  AGENT_VERSION,
   isRecord,
   parseCommand,
   parseHeartbeat,
@@ -19,8 +21,6 @@ import {
   type JsonRecord,
 } from './protocol.js';
 import { ExecutionWal, listExecutionDirectories } from './wal.js';
-
-const AGENT_VERSION = '0.1.0-junjie';
 
 interface StoredDeviceToken {
   token: string;
@@ -332,6 +332,7 @@ export class LankunAgentService {
       bridge_version: '1.0.0',
       bridge_reachable: reachable,
       bridge_profile_names: names,
+      capabilities: AGENT_CAPABILITIES,
     }));
     this.lastHeartbeatAt = new Date().toISOString();
     this.configStore.update({ acceptingJobs: response.acceptingJobs });

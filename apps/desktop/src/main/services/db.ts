@@ -521,6 +521,15 @@ const MIGRATIONS: Migration[] = [
       ALTER TABLE profiles ADD COLUMN backup_proxy_upstream_ids TEXT;
     `,
   },
+  {
+    id: 30,
+    name: 'profile_lankun_identity_bindings',
+    sql: `
+      ALTER TABLE profiles ADD COLUMN lankun_profile_id TEXT;
+      ALTER TABLE profiles ADD COLUMN tiktok_shop_id TEXT;
+      ALTER TABLE profiles ADD COLUMN shop_region TEXT;
+    `,
+  },
 ];
 
 function tx(db: DatabaseSync, fn: () => void): void {
