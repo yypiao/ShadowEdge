@@ -141,6 +141,10 @@ export class ExecutionWal {
     rmSync(this.sourcePath, { force: true });
   }
 
+  removeGenerationImages(): void {
+    rmSync(join(this.directory, 'images'), { recursive: true, force: true });
+  }
+
   private save(): void {
     mkdirSync(this.directory, { recursive: true, mode: 0o700 });
     writePrivateJson(this.statePath, this.data);

@@ -24,9 +24,37 @@ export interface LankunAsset {
   fileSize: number;
 }
 
+export const GENERATION_OPERATIONS = [
+  'generation_submit',
+  'generation_check',
+  'generation_download',
+] as const;
+
+export type GenerationOperation = typeof GENERATION_OPERATIONS[number];
+
+export interface LankunGenerationImage {
+  assetId: string;
+  fileName: string;
+  downloadUrl: string;
+  sha256: string;
+}
+
+export interface LankunGeneration {
+  region: string;
+  tiktokProductId: string;
+  prompt: string;
+  images: LankunGenerationImage[];
+  externalGenerationTaskId: string;
+}
+
 export interface LankunCommand {
   executionId: string;
   bridgeRunId: string;
+  operationType: string;
+  generationJobId: string;
+  generation: LankunGeneration;
+  workflowSha256: string;
+  submissionIntentAt: string;
   job: JsonRecord;
   browserProfile: JsonRecord;
   asset: LankunAsset;
@@ -39,9 +67,31 @@ export function parseCommand(value: unknown): LankunCommand {
   const executionId = text(data.execution_id);
   if (!executionId) throw new Error('云端任务缺少 execution_id');
   const asset = asRecord(data.asset);
+  const generation = asRecord(data.generation);
+  const images = Array.isArray(generation.images) ? generation.images : [];
   return {
     executionId,
     bridgeRunId: text(data.bridge_run_id),
+    operationType: text(data.operation_type, 'publish') || 'publish',
+    generationJobId: text(data.generation_job_id) || text(generation.job_id),
+    generation: {
+      region: text(generation.region),
+      tiktokProductId: text(generation.tiktok_product_id),
+      prompt: text(generation.prompt),
+      images: images.map((value) => {
+        const image = asRecord(value);
+        return {
+          assetId: text(image.asset_id),
+          fileName: text(image.file_name),
+          downloadUrl: text(image.download_url),
+          sha256: text(image.sha256),
+        };
+      }),
+      externalGenerationTaskId: text(generation.external_generation_task_id),
+    },
+    workflowSha256: text(data.workflow_sha256),
+    submissionIntentAt: text(data.submission_intent_at) ||
+      text(generation.submission_intent_at),
     job: asRecord(data.job),
     browserProfile: asRecord(data.browser_profile),
     asset: {
@@ -52,6 +102,10 @@ export function parseCommand(value: unknown): LankunCommand {
     workflow: asRecord(data.workflow),
     executionPlan: asRecord(data.execution_plan),
   };
+}
+
+export function isGenerationOperation(operation: string): operation is GenerationOperation {
+  return (GENERATION_OPERATIONS as readonly string[]).includes(operation);
 }
 
 export interface LankunRunView {

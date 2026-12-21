@@ -1,10 +1,13 @@
 import { existsSync, statSync } from 'node:fs';
-import type { Logger } from '@shadowedge/core';
+import { basename, join } from 'node:path';
+import { isShadowEdgeError, type Logger } from '@shadowedge/core';
 import type { DeviceApiClient } from './api-client.js';
-import { ExecutionFailure } from './errors.js';
+import { ExecutionFailure, type ExecutionOutcome } from './errors.js';
 import { FinalClickGuard } from './final-click-guard.js';
 import {
   asRecord,
+  isRpaGraph,
+  isGenerationOperation,
   parseCommand,
   safeErrorMessage,
   text,
@@ -15,7 +18,12 @@ import {
 import type { ExecutionWal } from './wal.js';
 import {
   applyGuardInputs,
+  explicitGenerationOutcome,
+  failureAfterGenerationGuard,
+  type GenerationOutcome,
   interpretRun,
+  parseGenerationResult,
+  prepareGenerationWorkflow,
   prepareWorkflow,
   resolveInstanceName,
   type RunInterpretation,
@@ -44,7 +52,7 @@ export class ExecutionRunner {
     private readonly client: DeviceApiClient,
     private readonly runtime: LankunRuntime,
     private readonly logger: Logger,
-    private readonly onStep: (step: string) => void,
+    private readonly onStep: (step: string, runId?: string) => void,
   ) {}
 
   async run(commandValue: unknown, wal: ExecutionWal, recovery: boolean): Promise<void> {
@@ -52,6 +60,23 @@ export class ExecutionRunner {
     wal.saveCommand(commandValue);
     if (command.bridgeRunId && !wal.bridgeRunId) {
       wal.update({ bridgeRunId: command.bridgeRunId });
+    }
+    if (isGenerationOperation(command.operationType)) {
+      await this.runGeneration(command, wal, recovery);
+      return;
+    }
+    if (command.operationType !== 'publish') {
+      await this.completeError(
+        command,
+        wal,
+        new ExecutionFailure(
+          'needs_attention',
+          `不支持的云端操作类型: ${command.operationType}`,
+          'unsupported_operation_type',
+        ),
+        recovery,
+      );
+      return;
     }
     let guard: FinalClickGuard | undefined;
     this.startHeartbeat(command.executionId);
@@ -141,6 +166,342 @@ export class ExecutionRunner {
     }
   }
 
+  private async runGeneration(
+    command: LankunCommand,
+    wal: ExecutionWal,
+    recovery: boolean,
+  ): Promise<void> {
+    this.startHeartbeat(command.executionId);
+    let guard: FinalClickGuard | undefined;
+    let run: LankunRunView | undefined;
+    let executionError: unknown;
+
+    try {
+      try {
+        if (recovery) this.assertGenerationRecoverable(command, wal);
+
+        const runId = wal.bridgeRunId;
+        let profileId = '';
+        let prepared: ReturnType<typeof prepareGenerationWorkflow> | undefined;
+        if (!runId) {
+          const imagePaths = await this.downloadGenerationImages(command, wal);
+          const instanceName = resolveInstanceName(command);
+          const profiles = await this.runtime.listProfiles();
+          const profile = profiles.find((item) => item.name === instanceName);
+          if (!profile) {
+            throw new ExecutionFailure(
+              'needs_attention',
+              `JUNJIE 实例不存在或 Bridge 不可见: ${instanceName}`,
+              'junjie_profile_not_found',
+              { submission_attempted: false },
+            );
+          }
+          profileId = profile.id;
+          prepared = prepareGenerationWorkflow(command, imagePaths);
+        }
+
+        let guardConfig: { url: string; token: string } | undefined;
+        if (command.operationType === 'generation_submit') {
+          guard = new FinalClickGuard(this.client, wal, command.executionId);
+          guardConfig = await guard.start();
+        }
+
+        let activeRunId = runId;
+        if (!activeRunId && prepared && profileId) {
+          await this.emit(wal, 'bridge_starting', {
+            step: 'bridge_starting',
+            operation_type: command.operationType,
+          });
+          wal.update({ bridgeStartAuthorized: true, phase: 'bridge_starting' });
+          try {
+            const started = await this.runtime.startWorkflow({
+              name: prepared.name,
+              graph: prepared.graph,
+              inputsSchema: prepared.inputsSchema,
+              profileId,
+              inputs: guardConfig
+                ? applyGuardInputs(prepared.inputs, guardConfig)
+                : prepared.inputs,
+            });
+            activeRunId = started.id;
+            wal.update({ bridgeRunId: started.id, phase: 'running' });
+            this.onStep('running_generation_workflow', started.id);
+            try {
+              await this.emit(wal, 'bridge_run_started', {
+                step: 'bridge_run_started',
+                status: 'running',
+                bridge_run_id: started.id,
+                operation_type: command.operationType,
+              });
+            } catch (error) {
+              this.logger.warn('Bridge run id 事件上报失败', {
+                error: safeErrorMessage(error),
+              });
+            }
+          } catch (error) {
+            if (error instanceof ExecutionFailure) throw error;
+            throw new ExecutionFailure(
+              'result_unknown',
+              `创建 JUNJIE 运行后连接中断，无法排除流程已经启动: ${safeErrorMessage(error)}`,
+              'bridge_start_uncertain',
+              { submission_attempted: null },
+            );
+          }
+        }
+
+        if (!activeRunId) {
+          throw new ExecutionFailure(
+            'retry',
+            '未能恢复 JUNJIE run id，可在确认未启动后重试',
+            'bridge_run_missing',
+            { submission_attempted: false },
+          );
+        }
+        run = await this.waitForRun(activeRunId, {
+          runningStep: 'running_generation_workflow',
+          operationLabel: '生成',
+        });
+      } catch (error) {
+        executionError = error;
+      }
+
+      let generationResult = run
+        ? parseGenerationResult(run.outputs.generation_result)
+        : {};
+      let artifacts: Array<LankunRunView['artifacts'][number] & { storage_key?: string }> = [];
+      let video: JsonRecord | undefined;
+      if (run) {
+        generationResult = parseGenerationResult(run.outputs.generation_result);
+        artifacts = await this.uploadGenerationArtifacts(command, run);
+        if (command.operationType === 'generation_download') {
+          const videoArtifact = this.findGenerationVideo(run);
+          if (videoArtifact) {
+            try {
+              const uploaded = await this.client.uploadGenerationVideo(
+                command.executionId,
+                videoArtifact.uri,
+              );
+              video = {
+                storage_key: uploaded.storageKey,
+                file_name: uploaded.fileName,
+                size: uploaded.size,
+                sha256: uploaded.sha256,
+              };
+            } catch (error) {
+              executionError ??= error;
+            }
+          }
+        }
+      }
+
+      const confirmedSubmission = command.operationType === 'generation_submit' &&
+        generationResult.submitted === true;
+      const explicit = explicitGenerationOutcome(generationResult);
+      let failure: ExecutionFailure | undefined;
+      let outcome: GenerationOutcome;
+
+      if (confirmedSubmission) {
+        outcome = 'succeeded';
+        failure = undefined;
+        executionError = undefined;
+      } else if (executionError) {
+        failure = executionError instanceof ExecutionFailure
+          ? executionError
+          : new ExecutionFailure(
+            'retry',
+            safeErrorMessage(executionError) || 'Agent 执行异常',
+            'agent_execution_error',
+            {},
+          );
+        outcome = failure.outcome === 'failed' ? 'needs_attention' : failure.outcome;
+      } else if (!run) {
+        failure = new ExecutionFailure(
+          'retry',
+          '未取得 Bridge 运行结果',
+          'bridge_run_missing',
+          {},
+        );
+        outcome = 'retry';
+      } else if (run.status !== 'succeeded') {
+        outcome = explicit && explicit !== 'succeeded' ? explicit : 'needs_attention';
+        failure = new ExecutionFailure(
+          outcome,
+          `JUNJIE RPA ${run.status}: ${run.error || run.failure?.errorCode || '未知错误'}`,
+          'generation_run_failed',
+          {
+            run_id: run.id,
+            status: run.status,
+            failure: run.failure,
+          },
+        );
+      } else if (command.operationType === 'generation_submit' &&
+        generationResult.submitted === false) {
+        outcome = explicit && explicit !== 'succeeded' ? explicit : 'needs_attention';
+        failure = this.failureFromGenerationResult(outcome, generationResult, run.id);
+      } else if (command.operationType === 'generation_download' && !video) {
+        outcome = explicit && explicit !== 'succeeded' ? explicit : 'needs_attention';
+        failure = new ExecutionFailure(
+          outcome,
+          'generation_download 未找到可上传的下载视频 artifact',
+          'generation_video_missing',
+          { run_id: run.id },
+        );
+      } else {
+        outcome = explicit ?? 'succeeded';
+        if (outcome !== 'succeeded') {
+          failure = this.failureFromGenerationResult(outcome, generationResult, run.id);
+        }
+      }
+
+      if (!confirmedSubmission && command.operationType === 'generation_submit') {
+        if (this.submissionMayHaveOccurred(command, wal, run, generationResult)) {
+          outcome = 'result_unknown';
+          failure = new ExecutionFailure(
+            'result_unknown',
+            '生成提交意图已记录或提交后流程中断，无法确认是否已创建生成任务；请先核对 TikTok，禁止盲目重提',
+            'GENERATION_SUBMISSION_UNKNOWN',
+            {
+              run_id: run?.id ?? wal.bridgeRunId,
+              submission_attempted: null,
+            },
+          );
+        } else if (recovery && wal.bridgeRunId && outcome === 'retry') {
+          outcome = 'result_unknown';
+          failure = new ExecutionFailure(
+            'result_unknown',
+            '恢复生成提交运行时连接中断，无法排除提交结果未知；请先核对 Bridge 与 TikTok',
+            'GENERATION_SUBMISSION_RECOVERY_UNKNOWN',
+            { run_id: wal.bridgeRunId, submission_attempted: null },
+          );
+        }
+      }
+
+      await this.completeGeneration(
+        command,
+        wal,
+        run,
+        generationResult,
+        artifacts,
+        video,
+        outcome,
+        failure,
+      );
+    } finally {
+      this.stopHeartbeat();
+      await guard?.stop().catch(() => undefined);
+    }
+  }
+
+  private assertGenerationRecoverable(command: LankunCommand, wal: ExecutionWal): void {
+    const state = wal.value;
+    if (state.stateReadError) {
+      throw new ExecutionFailure(
+        'result_unknown',
+        'Agent 本地执行状态损坏，无法排除生成提交或 Bridge 运行已启动；请先人工核对',
+        'GENERATION_OUTCOME_UNKNOWN',
+        { run_id: state.bridgeRunId },
+      );
+    }
+    if (!state.bridgeRunId && (state.finalClickPermitGranted || command.submissionIntentAt)) {
+      throw new ExecutionFailure(
+        'result_unknown',
+        '云端已记录生成提交意图，但本地缺少 Bridge run id；禁止重新创建提交任务',
+        'GENERATION_SUBMISSION_UNKNOWN',
+        { submission_attempted: null },
+      );
+    }
+    if (state.bridgeStartAuthorized && !state.bridgeRunId) {
+      throw new ExecutionFailure(
+        'result_unknown',
+        'Agent 在确认 Bridge run id 前重启，无法排除生成流程已经启动；请先核对 Bridge，禁止直接重发',
+        'GENERATION_OUTCOME_UNKNOWN',
+        { run_id: state.bridgeRunId, submission_attempted: null },
+      );
+    }
+    if (state.walMissing && !state.bridgeRunId) {
+      throw new ExecutionFailure(
+        'result_unknown',
+        '恢复时缺少本地执行 WAL，无法确认是否已经启动生成流程；请先人工核对',
+        'GENERATION_OUTCOME_UNKNOWN',
+        {},
+      );
+    }
+    if (!state.bridgeRunId) {
+      throw new ExecutionFailure(
+        'retry',
+        'Agent 在 Bridge run 创建前重启，可安全重新排队',
+        'agent_restart_before_run',
+        { submission_attempted: false },
+      );
+    }
+  }
+
+  private submissionMayHaveOccurred(
+    command: LankunCommand,
+    wal: ExecutionWal,
+    run: LankunRunView | undefined,
+    generationResult: JsonRecord,
+  ): boolean {
+    if (wal.value.finalClickPermitGranted || command.submissionIntentAt) return true;
+    if (generationResult.submission_intent === true) return true;
+    if (run?.outputs && Object.values(run.outputs).some((value) =>
+      typeof value === 'string' && /"granted"\s*:\s*true/.test(value))) return true;
+    const failureNodeId = run?.failure?.nodeId ?? '';
+    if (failureNodeId && isRpaGraph(command.workflow.graph) &&
+      failureAfterGenerationGuard(command.workflow.graph, failureNodeId)) return true;
+    return false;
+  }
+
+  private failureFromGenerationResult(
+    outcome: GenerationOutcome,
+    result: JsonRecord,
+    runId: string,
+  ): ExecutionFailure {
+    const failureOutcome: ExecutionOutcome = outcome === 'succeeded'
+      ? 'needs_attention'
+      : outcome;
+    const error = asRecord(result.error);
+    const details = asRecord(error.details);
+    const code = text(error.code) || `generation_result_${failureOutcome}`;
+    const message = text(error.message) || text(result.message) ||
+      `generation_result 指示 ${outcome}`;
+    return new ExecutionFailure(failureOutcome, message, code, { ...details, run_id: runId });
+  }
+
+  private async completeGeneration(
+    command: LankunCommand,
+    wal: ExecutionWal,
+    run: LankunRunView | undefined,
+    generationResult: JsonRecord,
+    artifacts: Array<LankunRunView['artifacts'][number] & { storage_key?: string }>,
+    video: JsonRecord | undefined,
+    outcome: GenerationOutcome,
+    failure?: ExecutionFailure,
+  ): Promise<void> {
+    const payload: JsonRecord = {
+      outcome,
+      step: text(run?.outputs.step) || command.operationType,
+      bridge_run_id: run?.id || wal.bridgeRunId || command.bridgeRunId,
+      generation_result: generationResult,
+      artifacts,
+    };
+    if (video) payload.video = video;
+    if (failure) {
+      const details: JsonRecord = { ...failure.details };
+      const bridgeRunId = run?.id || wal.bridgeRunId;
+      if (bridgeRunId) details.run_id = bridgeRunId;
+      if (wal.value.finalClickPermitGranted) details.submission_intent_granted = true;
+      payload.error = { ...failure.toErrorPayload(), details };
+    }
+    this.logger.warn('Lankun generation 执行结束', {
+      executionId: command.executionId,
+      operationType: command.operationType,
+      outcome,
+      code: failure?.code,
+    });
+    await this.reportComplete(command.executionId, payload, wal);
+  }
+
   private assertRecoverable(wal: ExecutionWal): void {
     const state = wal.value;
     if (state.stateReadError || state.walMissing ||
@@ -195,7 +556,132 @@ export class ExecutionRunner {
     }
   }
 
-  private async waitForRun(runId: string): Promise<LankunRunView> {
+  private async downloadGenerationImages(
+    command: LankunCommand,
+    wal: ExecutionWal,
+  ): Promise<string[]> {
+    const images = command.generation.images;
+    if (images.length === 0) return [];
+    this.onStep('download_images');
+    try {
+      await this.emit(wal, 'generation_images_download_started', {
+        step: 'download_images',
+        count: images.length,
+      });
+    } catch (error) {
+      this.logger.warn('生成图片下载开始事件上报失败', {
+        error: safeErrorMessage(error),
+      });
+    }
+
+    const paths: string[] = [];
+    const records: Array<JsonRecord> = [];
+    for (const [index, image] of images.entries()) {
+      if (!image.downloadUrl) {
+        throw new ExecutionFailure(
+          'needs_attention',
+          `第 ${index + 1} 张生成图片缺少下载地址`,
+          'generation_image_missing',
+          { asset_id: image.assetId, image_index: index, submission_attempted: false },
+        );
+      }
+      const safeName = safeGenerationImageName(image.fileName, index);
+      const destination = join(
+        wal.directory,
+        'images',
+        `${String(index).padStart(2, '0')}-${safeName}`,
+      );
+      try {
+        const downloaded = await this.client.downloadGenerationImage(
+          image.downloadUrl,
+          destination,
+          image.sha256,
+        );
+        paths.push(destination);
+        records.push({
+          asset_id: image.assetId,
+          file_name: image.fileName,
+          local_path: destination,
+          expected_sha256: image.sha256,
+          sha256: downloaded.sha256,
+          size: downloaded.size,
+        });
+        wal.update({ generationImages: records, phase: 'downloading_images' });
+      } catch (error) {
+        if (error instanceof ExecutionFailure) throw error;
+        const nonRetryable = isShadowEdgeError(error) && !error.retryable;
+        throw new ExecutionFailure(
+          nonRetryable ? 'needs_attention' : 'retry',
+          `生成图片下载或校验失败: ${safeErrorMessage(error)}`,
+          nonRetryable ? 'generation_image_invalid' : 'generation_image_download_failed',
+          {
+            asset_id: image.assetId,
+            image_index: index,
+            submission_attempted: false,
+          },
+        );
+      }
+    }
+    this.logger.info('生成图片已下载并记录 SHA256', {
+      executionId: command.executionId,
+      count: records.length,
+    });
+    try {
+      await this.emit(wal, 'generation_images_downloaded', {
+        step: 'download_images',
+        images: records.map(({ local_path: _localPath, ...record }) => record),
+      });
+    } catch (error) {
+      this.logger.warn('生成图片下载完成事件上报失败', {
+        error: safeErrorMessage(error),
+      });
+    }
+    return paths;
+  }
+
+  private async uploadGenerationArtifacts(
+    command: LankunCommand,
+    run: LankunRunView,
+  ): Promise<Array<LankunRunView['artifacts'][number] & { storage_key?: string }>> {
+    const excludeDownloads = command.operationType === 'generation_download';
+    const artifacts: Array<LankunRunView['artifacts'][number] & { storage_key?: string }> =
+      run.artifacts
+      .filter((artifact) => !excludeDownloads || artifact.kind !== 'download')
+      .map((artifact) => ({ ...artifact }));
+    for (const artifact of artifacts) {
+      try {
+        if (!existsSync(artifact.uri) || statSync(artifact.uri).size > 12 * 1024 * 1024) {
+          continue;
+        }
+        const uploaded = await this.client.uploadArtifact(command.executionId, artifact.uri);
+        if (uploaded.artifactKey) artifact.storage_key = uploaded.artifactKey;
+      } catch (error) {
+        this.logger.warn('generation 执行证据上传失败', {
+          error: safeErrorMessage(error),
+        });
+      }
+    }
+    return artifacts;
+  }
+
+  private findGenerationVideo(
+    run: LankunRunView,
+  ): LankunRunView['artifacts'][number] | undefined {
+    const candidates = run.artifacts.filter((artifact) => {
+      if (artifact.kind !== 'download') return false;
+      try {
+        return existsSync(artifact.uri) && statSync(artifact.uri).size > 0;
+      } catch {
+        return false;
+      }
+    });
+    return candidates.find((artifact) => isVideoArtifact(artifact.uri)) ?? candidates[0];
+  }
+
+  private async waitForRun(
+    runId: string,
+    context?: { runningStep: string; operationLabel: string },
+  ): Promise<LankunRunView> {
     const deadline = Date.now() + POLL_TIMEOUT_MS;
     while (Date.now() < deadline) {
       const run = await this.runtime.getRun(runId);
@@ -207,13 +693,20 @@ export class ExecutionRunner {
           { run_id: runId },
         );
       }
-      this.onStep(run.status === 'running' ? 'running_publish_workflow' : run.status);
+      this.onStep(
+        run.status === 'running'
+          ? context?.runningStep ?? 'running_publish_workflow'
+          : run.status,
+        runId,
+      );
       if (TERMINAL.has(run.status)) return run;
       await delay(POLL_INTERVAL_MS);
     }
     throw new ExecutionFailure(
       'result_unknown',
-      '等待 JUNJIE 发布结果超时，无法确认是否已经发布',
+      context
+        ? `等待 JUNJIE ${context.operationLabel}结果超时，无法确认 Bridge 运行是否已结束`
+        : '等待 JUNJIE 发布结果超时，无法确认是否已经发布',
       'bridge_run_timeout',
       { run_id: runId },
     );
@@ -319,6 +812,7 @@ export class ExecutionRunner {
       // retry/needs_attention 已明确没有发布结果悬念；需要时可从云端重新下载。
       // result_unknown 必须保留原视频，供人工核查后安全重试。
       wal.removeDownloadedVideo();
+      if (wal.value.generationImages !== undefined) wal.removeGenerationImages();
     }
   }
 
@@ -349,14 +843,28 @@ export function commandJobSummary(command: unknown): {
   region?: string;
   shopId?: string;
 } {
-  const job = asRecord(asRecord(command).job);
+  const data = asRecord(command);
+  const job = asRecord(data.job);
+  const generation = asRecord(data.generation);
   return {
-    jobId: text(job.job_id) || undefined,
-    region: text(job.region) || undefined,
-    shopId: text(job.shop_id) || undefined,
+    jobId: text(job.job_id) || text(data.generation_job_id) || undefined,
+    region: text(job.region) || text(generation.region) || undefined,
+    shopId: text(job.shop_id) || text(data.shop_id) || undefined,
   };
 }
 
 function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function safeGenerationImageName(fileName: string, index: number): string {
+  const base = basename(fileName.replace(/\\/g, '/'))
+    .replace(/[^\w.-]/g, '_')
+    .replace(/^\.+/, '')
+    .slice(-120);
+  return base && base !== '.' && base !== '..' ? base : `image-${index + 1}.jpg`;
+}
+
+function isVideoArtifact(path: string): boolean {
+  return /\.(mp4|webm|mov|m4v|avi|mkv)$/i.test(path);
 }

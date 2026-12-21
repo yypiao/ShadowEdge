@@ -4,7 +4,7 @@ import { basename, dirname } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { Readable } from 'node:stream';
 import { ShadowEdgeError } from '@shadowedge/core';
-import { parseEnrollment, type JsonRecord } from './protocol.js';
+import { asRecord, parseEnrollment, type JsonRecord } from './protocol.js';
 
 const DEVICE_PREFIX = '/api/tiktok/device/v1/';
 
@@ -92,7 +92,8 @@ export class DeviceApiClient {
     expectedSize: number,
     expectedSha256: string,
   ): Promise<void> {
-    const path = safeDevicePath(downloadPath);
+    // 保持 publish 原有的校验顺序：先确认下载地址属于设备接口，再要求视频哈希。
+    safeDevicePath(downloadPath);
     if (!expectedSha256) {
       throw new ShadowEdgeError(
         'E_LANKUN_AGENT_API_REJECTED',
@@ -100,13 +101,38 @@ export class DeviceApiClient {
         { retryable: false },
       );
     }
+    await this.downloadDeviceFile(downloadPath, destination, {
+      expectedSize,
+      expectedSha256,
+      label: '视频',
+    });
+  }
+
+  async downloadGenerationImage(
+    downloadPath: string,
+    destination: string,
+    expectedSha256: string,
+  ): Promise<{ sha256: string; size: number }> {
+    return this.downloadDeviceFile(downloadPath, destination, {
+      expectedSize: 0,
+      expectedSha256,
+      label: '图片',
+    });
+  }
+
+  private async downloadDeviceFile(
+    downloadPath: string,
+    destination: string,
+    options: { expectedSize: number; expectedSha256: string; label: string },
+  ): Promise<{ sha256: string; size: number }> {
+    const path = safeDevicePath(downloadPath);
     const response = await this.fetchImpl(`${this.apiBase}${path}`, {
       method: 'GET',
       headers: this.headers(false),
       signal: AbortSignal.timeout(30 * 60_000),
     });
     if (!response.ok || !response.body) {
-      throw apiError(response.status, `视频下载失败 (HTTP ${response.status})`);
+      throw apiError(response.status, `${options.label}下载失败 (HTTP ${response.status})`);
     }
     const temporary = `${destination}.part`;
     rmSync(temporary, { force: true });
@@ -135,19 +161,25 @@ export class DeviceApiClient {
       throw error;
     }
     const actualSha256 = hash.digest('hex');
-    if (expectedSha256 && actualSha256.toLowerCase() !== expectedSha256.toLowerCase()) {
+    if (options.expectedSha256 &&
+      actualSha256.toLowerCase() !== options.expectedSha256.toLowerCase()) {
       rmSync(temporary, { force: true });
-      throw new ShadowEdgeError('E_LANKUN_AGENT_API_REJECTED', '视频 SHA256 与任务快照不一致', {
-        retryable: false,
-      });
+      throw new ShadowEdgeError(
+        'E_LANKUN_AGENT_API_REJECTED',
+        `${options.label} SHA256 与任务快照不一致`,
+        { retryable: false },
+      );
     }
-    if (expectedSize && size !== expectedSize) {
+    if (options.expectedSize && size !== options.expectedSize) {
       rmSync(temporary, { force: true });
-      throw new ShadowEdgeError('E_LANKUN_AGENT_API_REJECTED', '视频大小与任务快照不一致', {
-        retryable: false,
-      });
+      throw new ShadowEdgeError(
+        'E_LANKUN_AGENT_API_REJECTED',
+        `${options.label}大小与任务快照不一致`,
+        { retryable: false },
+      );
     }
     renameSync(temporary, destination);
+    return { sha256: actualSha256, size };
   }
 
   async uploadArtifact(executionId: string, path: string): Promise<{ artifactKey: string }> {
@@ -165,6 +197,49 @@ export class DeviceApiClient {
       ? value.artifact_key
       : '';
     return { artifactKey: key };
+  }
+
+  async uploadGenerationVideo(
+    executionId: string,
+    path: string,
+  ): Promise<{ storageKey: string; fileName: string; size: number; sha256: string }> {
+    const bytes = await import('node:fs/promises').then((fs) => fs.readFile(path));
+    const fileName = basename(path);
+    const form = new FormData();
+    form.append('file', new Blob([bytes]), fileName);
+    const response = await this.fetchImpl(
+      `${this.apiBase}${DEVICE_PREFIX}executions/${encodeURIComponent(executionId)}/generation-video`,
+      {
+        method: 'POST',
+        headers: this.headers(false),
+        body: form,
+        signal: AbortSignal.timeout(30 * 60_000),
+      },
+    );
+    if (!response.ok) throw apiError(response.status, '生成视频上传失败');
+    const value = await response.json() as unknown;
+    const record = asRecord(value);
+    const video = asRecord(record.video);
+    const source = Object.keys(video).length > 0 ? video : record;
+    const storageKey = typeof source.storage_key === 'string' ? source.storage_key : '';
+    if (!storageKey) {
+      throw new ShadowEdgeError(
+        'E_LANKUN_AGENT_API_REJECTED',
+        '生成视频上传响应缺少 storage_key',
+        { retryable: true },
+      );
+    }
+    const size = typeof source.size === 'number' && Number.isFinite(source.size)
+      ? source.size
+      : bytes.length;
+    const sha256 = typeof source.sha256 === 'string' ? source.sha256 : '';
+    const responseFileName = typeof source.file_name === 'string' ? source.file_name : '';
+    return {
+      storageKey,
+      fileName: responseFileName || fileName,
+      size,
+      sha256,
+    };
   }
 
   private async request(

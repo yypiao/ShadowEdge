@@ -10,7 +10,8 @@ class FakeLocator implements RpaLocator {
   value = '';
   selected: string | string[] = '';
   checked = false;
-  files = '';
+  files: string | string[] = '';
+  fileCalls: Array<string | string[]> = [];
   constructor(private readonly text: string | null = 'extracted') {}
 
   async waitFor(_options: { state: 'attached' | 'visible'; timeout: number }): Promise<void> {}
@@ -37,8 +38,9 @@ class FakeLocator implements RpaLocator {
   async setChecked(checked: boolean): Promise<void> {
     this.checked = checked;
   }
-  async setInputFiles(files: string): Promise<void> {
+  async setInputFiles(files: string | string[]): Promise<void> {
     this.files = files;
+    this.fileCalls.push(files);
   }
 }
 
@@ -220,6 +222,57 @@ describe('RpaEngine 真实节点执行语义', () => {
     expect(page.input.selected).toBe('GB');
     expect(page.input.checked).toBe(true);
     expect(page.input.files).toBe('/tmp/upload.txt');
+  });
+
+  it('上传节点支持 pathsInput 与固定 paths 多文件数组', async () => {
+    const page = new FakePage();
+    const { engine } = setup(page);
+    const result = await finish(engine, await engine.run(workflow({
+      entry: 'from_inputs',
+      nodes: {
+        from_inputs: {
+          id: 'from_inputs',
+          kind: 'upload',
+          params: { selector: '#input', pathsInput: 'image_paths' },
+          next: 'fixed_paths',
+        },
+        fixed_paths: {
+          id: 'fixed_paths',
+          kind: 'upload',
+          params: {
+            selector: '#input',
+            paths: ['/tmp/first.jpg', '/tmp/second.jpg'],
+          },
+        },
+      },
+    }), ['profile-a'], {
+      image_paths: ['/tmp/local-0.jpg', '/tmp/local-1.jpg'],
+    }));
+
+    expect(result.status).toBe('succeeded');
+    expect(page.input.fileCalls).toEqual([
+      ['/tmp/local-0.jpg', '/tmp/local-1.jpg'],
+      ['/tmp/first.jpg', '/tmp/second.jpg'],
+    ]);
+  });
+
+  it('pathsInput 不是非空字符串数组时上传失败', async () => {
+    const page = new FakePage();
+    const { engine } = setup(page);
+    const result = await finish(engine, await engine.run(workflow({
+      entry: 'upload',
+      nodes: {
+        upload: {
+          id: 'upload',
+          kind: 'upload',
+          params: { selector: '#input', pathsInput: 'image_paths' },
+        },
+      },
+    }), ['profile-a'], { image_paths: '/tmp/only-one.jpg' }));
+
+    expect(result.status).toBe('failed');
+    expect(result.error).toContain('inputs.image_paths 必须是非空字符串数组');
+    expect(page.input.fileCalls).toHaveLength(0);
   });
 
   it('script 节点在页面上下文执行代码并写入 outputs', async () => {

@@ -11,7 +11,7 @@ export interface RpaLocator {
   getAttribute(name: string): Promise<string | null>;
   selectOption(value: string | string[], options: { timeout: number }): Promise<string[]>;
   setChecked(checked: boolean, options: { timeout: number }): Promise<void>;
-  setInputFiles(files: string, options: { timeout: number }): Promise<void>;
+  setInputFiles(files: string | string[], options: { timeout: number }): Promise<void>;
 }
 
 export interface RpaFrameLocator {

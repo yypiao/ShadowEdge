@@ -11,8 +11,12 @@ import { AgentConfigStore } from '../src/main/services/lankun-agent/config.js';
 import { ExecutionRunner } from '../src/main/services/lankun-agent/execution.js';
 import { FinalClickGuard } from '../src/main/services/lankun-agent/final-click-guard.js';
 import { ExecutionWal } from '../src/main/services/lankun-agent/wal.js';
-import { interpretRun, prepareWorkflow } from '../src/main/services/lankun-agent/workflow.js';
-import type { LankunCommand, LankunRunView } from '../src/main/services/lankun-agent/protocol.js';
+import {
+  interpretRun,
+  prepareGenerationWorkflow,
+  prepareWorkflow,
+} from '../src/main/services/lankun-agent/workflow.js';
+import { parseCommand, type LankunCommand, type LankunRunView } from '../src/main/services/lankun-agent/protocol.js';
 import { SecureJsonStore } from '../src/main/services/secure-store.js';
 
 const logger: Logger = {
@@ -39,6 +43,17 @@ function makeCommand(overrides: Record<string, unknown> = {}): LankunCommand {
   return {
     executionId: 'exec-1',
     bridgeRunId: '',
+    operationType: 'publish',
+    generationJobId: '',
+    generation: {
+      region: '',
+      tiktokProductId: '',
+      prompt: '',
+      images: [],
+      externalGenerationTaskId: '',
+    },
+    workflowSha256: '',
+    submissionIntentAt: '',
     job: { job_id: 'job-1', region: 'DE', shop_id: 'shop-1' },
     browserProfile: { instance_name: '欧洲2' },
     asset: { downloadUrl: '/api/tiktok/device/v1/executions/exec-1/asset', sha256: '', fileSize: 0 },
@@ -64,7 +79,7 @@ function makeCommand(overrides: Record<string, unknown> = {}): LankunCommand {
 }
 
 function rawCommand(command: LankunCommand): Record<string, unknown> {
-  return {
+  const raw: Record<string, unknown> = {
     execution_id: command.executionId,
     bridge_run_id: command.bridgeRunId,
     job: command.job,
@@ -77,6 +92,45 @@ function rawCommand(command: LankunCommand): Record<string, unknown> {
     workflow: command.workflow,
     execution_plan: command.executionPlan,
   };
+  if (command.operationType !== 'publish') {
+    raw.operation_type = command.operationType;
+    raw.generation_job_id = command.generationJobId;
+    raw.workflow_sha256 = command.workflowSha256;
+    raw.generation = {
+      region: command.generation.region,
+      tiktok_product_id: command.generation.tiktokProductId,
+      prompt: command.generation.prompt,
+      external_generation_task_id: command.generation.externalGenerationTaskId,
+      images: command.generation.images.map((image) => ({
+        asset_id: image.assetId,
+        file_name: image.fileName,
+        download_url: image.downloadUrl,
+        sha256: image.sha256,
+      })),
+    };
+  }
+  return raw;
+}
+
+function makeGenerationCommand(
+  operationType: 'generation_submit' | 'generation_check' | 'generation_download',
+): LankunCommand {
+  const command = makeCommand();
+  command.operationType = operationType;
+  command.generationJobId = 'generation-job-1';
+  command.generation = {
+    region: 'GB',
+    tiktokProductId: 'product-1',
+    prompt: 'Make a video',
+    externalGenerationTaskId: 'external-task-1',
+    images: [{
+      assetId: 'asset-1',
+      fileName: 'product.jpg',
+      downloadUrl: '/api/tiktok/device/v1/executions/exec-1/generation-images/0',
+      sha256: '',
+    }],
+  };
+  return command;
 }
 
 function succeededRun(publish: Record<string, unknown>): LankunRunView {
@@ -93,6 +147,39 @@ function succeededRun(publish: Record<string, unknown>): LankunRunView {
 }
 
 describe('Lankun workflow snapshot and result safety', () => {
+  it('宽松解析 generation 字段，并支持顶层 workflow_sha256', () => {
+    expect(parseCommand(rawCommand(makeCommand())).operationType).toBe('publish');
+
+    const command = makeGenerationCommand('generation_submit');
+    const raw = rawCommand(command);
+    raw.workflow_sha256 = workflowHash();
+    delete (raw.workflow as Record<string, unknown>).workflow_sha256;
+    const parsed = parseCommand(raw);
+
+    expect(parsed).toMatchObject({
+      operationType: 'generation_submit',
+      generationJobId: 'generation-job-1',
+      workflowSha256: workflowHash(),
+      generation: {
+        region: 'GB',
+        tiktokProductId: 'product-1',
+        prompt: 'Make a video',
+        externalGenerationTaskId: 'external-task-1',
+      },
+    });
+    expect(parsed.generation.images[0]).toMatchObject({
+      assetId: 'asset-1',
+      fileName: 'product.jpg',
+      sha256: '',
+    });
+    const prepared = prepareGenerationWorkflow(parsed, ['/tmp/image-0.jpg']);
+    expect(prepared.inputs).toMatchObject({
+      image_paths: ['/tmp/image-0.jpg'],
+      image_path_0: '/tmp/image-0.jpg',
+      prompt: 'Make a video',
+    });
+  });
+
   it('接受哈希一致的云端 workflow，并填入本机视频与许可参数', () => {
     const prepared = prepareWorkflow(makeCommand(), '/tmp/source.mp4');
     expect(prepared.inputs.video_path).toBe('/tmp/source.mp4');
@@ -337,6 +424,244 @@ describe('Lankun recovery safety', () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe('Lankun generation operations', () => {
+  const directories: string[] = [];
+
+  afterEach(() => {
+    for (const directory of directories.splice(0)) {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  async function execute(
+    operationType: 'generation_submit' | 'generation_check' | 'generation_download',
+    run: LankunRunView,
+    options: {
+      walState?: Record<string, unknown>;
+      recovery?: boolean;
+      prepare?: (command: LankunCommand) => void;
+    } = {},
+  ) {
+    const directory = mkdtempSync(join(tmpdir(), 'lankun-generation-'));
+    directories.push(directory);
+    const wal = ExecutionWal.create(directory, 'exec-1');
+    if (options.walState) wal.update(options.walState);
+    const command = makeGenerationCommand(operationType);
+    options.prepare?.(command);
+
+    const urls: string[] = [];
+    const uploadedVideoNames: string[] = [];
+    let completeBody: Record<string, unknown> = {};
+    let startInputs: Record<string, unknown> = {};
+    const client = new DeviceApiClient({
+      apiBase: 'http://127.0.0.1:5100',
+      deviceToken: 'ldev_secret',
+      fetchImpl: async (input, init) => {
+        const url = String(input);
+        urls.push(url);
+        if (url.endsWith('/complete')) {
+          completeBody = JSON.parse(String(init?.body)) as Record<string, unknown>;
+          return new Response(JSON.stringify({ ok: true }), { status: 200 });
+        }
+        if (url.endsWith('/artifacts')) {
+          return new Response(JSON.stringify({ artifact_key: 'artifact-key-1' }), {
+            status: 200,
+          });
+        }
+        if (url.endsWith('/generation-video')) {
+          const form = init?.body;
+          const file = form instanceof FormData ? form.get('file') : null;
+          if (file && typeof file === 'object' && 'name' in file) {
+            uploadedVideoNames.push(String(file.name));
+          }
+          return new Response(JSON.stringify({
+            storage_key: 'generation-video-key',
+            size: 5,
+            sha256: 'video-sha256',
+          }), { status: 200 });
+        }
+        if (url.includes('/generation-images/')) {
+          return new Response(Buffer.from('image-bytes'), { status: 200 });
+        }
+        return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      },
+    });
+    const runner = new ExecutionRunner(client, {
+      listProfiles: async () => [{ id: 'profile-1', name: '欧洲2' }],
+      startWorkflow: async (input) => {
+        startInputs = input.inputs;
+        return run;
+      },
+      getRun: async () => run,
+    }, logger, () => undefined);
+
+    await runner.run(rawCommand(command), wal, options.recovery ?? false);
+    return { directory, wal, completeBody, startInputs, urls, uploadedVideoNames };
+  }
+
+  it('提交前下载图片、记录空 SHA 的实际摘要，并注入多图 inputs 与 guard', async () => {
+    const run: LankunRunView = {
+      id: 'run-generation-1',
+      status: 'succeeded',
+      outputs: {
+        step: 'wait_result',
+        generation_result: JSON.stringify({ submitted: true, external_generation_task_id: 'ext-1' }),
+      },
+      artifacts: [],
+    };
+    const result = await execute('generation_submit', run);
+    const expectedHash = createHash('sha256').update('image-bytes').digest('hex');
+
+    expect(result.startInputs.image_paths).toHaveLength(1);
+    expect(result.startInputs.image_path_0).toBe(
+      join(result.directory, 'exec-1', 'images', '00-product.jpg'),
+    );
+    expect(result.startInputs.prompt).toBe('Make a video');
+    expect(result.startInputs.lankun_final_guard_url).toContain('/final-click');
+    expect(result.startInputs.lankun_final_guard_token).toBeTruthy();
+    expect(result.wal.value.generationImages).toEqual([
+      expect.objectContaining({ asset_id: 'asset-1', sha256: expectedHash, size: 11 }),
+    ]);
+    expect(result.completeBody).toMatchObject({
+      outcome: 'succeeded',
+      step: 'wait_result',
+      bridge_run_id: 'run-generation-1',
+      generation_result: { submitted: true, external_generation_task_id: 'ext-1' },
+      artifacts: [],
+    });
+    expect(result.urls.some((url) => url.endsWith('/asset'))).toBe(false);
+    expect(result.urls.some((url) => url.endsWith('/final-click-intent'))).toBe(false);
+  });
+
+  it('check 不请求提交 guard，generating 结果按一次成功检查上报', async () => {
+    const run: LankunRunView = {
+      id: 'run-check-1',
+      status: 'succeeded',
+      outputs: {
+        generation_result: JSON.stringify({ status: 'generating', next_check_at: 'later' }),
+      },
+      artifacts: [],
+    };
+    const result = await execute('generation_check', run);
+
+    expect(result.startInputs.lankun_final_guard_url).toBeUndefined();
+    expect(result.completeBody).toMatchObject({
+      outcome: 'succeeded',
+      step: 'generation_check',
+      bridge_run_id: 'run-check-1',
+      generation_result: { status: 'generating', next_check_at: 'later' },
+    });
+    expect(result.urls.some((url) => url.endsWith('/final-click-intent'))).toBe(false);
+  });
+
+  it('submit 在 guard 后失败且没有 submitted=true 时上报 result_unknown', async () => {
+    const run: LankunRunView = {
+      id: 'run-submit-unknown',
+      status: 'failed',
+      error: 'browser disconnected',
+      outputs: {
+        step: 'submit_generation',
+        generation_result: JSON.stringify({ submitted: false }),
+      },
+      artifacts: [],
+      failure: {
+        nodeId: 'fill_prompt',
+        nodeKind: 'type',
+        errorCode: 'E_RPA_NODE_FAILED',
+        attempt: 1,
+      },
+    };
+    const result = await execute('generation_submit', run, {
+      walState: {
+        bridgeRunId: 'run-submit-unknown',
+        finalClickPermitGranted: true,
+      },
+    });
+
+    expect(result.completeBody).toMatchObject({
+      outcome: 'result_unknown',
+      step: 'submit_generation',
+      bridge_run_id: 'run-submit-unknown',
+      generation_result: { submitted: false },
+    });
+    expect(result.completeBody.error).toMatchObject({
+      code: 'GENERATION_SUBMISSION_UNKNOWN',
+    });
+  });
+
+  it('submit 失败但 outputs 明确 submitted=true 时仍按成功上报', async () => {
+    const run: LankunRunView = {
+      id: 'run-submitted',
+      status: 'failed',
+      outputs: {
+        step: 'capture_submitted',
+        generation_result: JSON.stringify({ submitted: true }),
+      },
+      artifacts: [],
+      failure: {
+        nodeId: 'capture_submitted',
+        nodeKind: 'screenshot',
+        errorCode: 'E_RPA_NODE_FAILED',
+        attempt: 1,
+      },
+    };
+    const result = await execute('generation_submit', run, {
+      walState: {
+        bridgeRunId: 'run-submitted',
+        finalClickPermitGranted: true,
+      },
+    });
+
+    expect(result.completeBody).toMatchObject({
+      outcome: 'succeeded',
+      step: 'capture_submitted',
+      generation_result: { submitted: true },
+    });
+  });
+
+  it('download 单独上传视频，普通截图走 artifacts，并 complete video 字段', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'lankun-download-artifacts-'));
+    directories.push(directory);
+    const videoPath = join(directory, 'generated.mp4');
+    const screenshotPath = join(directory, 'download.png');
+    writeFileSync(videoPath, 'video');
+    writeFileSync(screenshotPath, 'screenshot');
+    const run: LankunRunView = {
+      id: 'run-download-1',
+      status: 'succeeded',
+      outputs: {
+        step: 'archive_video',
+        generation_result: JSON.stringify({ status: 'downloaded' }),
+      },
+      artifacts: [
+        { kind: 'download', uri: videoPath },
+        { kind: 'screenshot', uri: screenshotPath },
+      ],
+    };
+    const result = await execute('generation_download', run, {
+      prepare: (command) => { command.generation.images = []; },
+    });
+
+    expect(result.uploadedVideoNames).toEqual(['generated.mp4']);
+    expect(result.completeBody).toMatchObject({
+      outcome: 'succeeded',
+      step: 'archive_video',
+      bridge_run_id: 'run-download-1',
+      generation_result: { status: 'downloaded' },
+      video: {
+        storage_key: 'generation-video-key',
+        file_name: 'generated.mp4',
+        size: 5,
+        sha256: 'video-sha256',
+      },
+    });
+    expect(result.completeBody.artifacts).toEqual([
+      { kind: 'screenshot', uri: screenshotPath, storage_key: 'artifact-key-1' },
+    ]);
+    expect(result.urls.some((url) => url.endsWith('/final-click-intent'))).toBe(false);
   });
 });
 

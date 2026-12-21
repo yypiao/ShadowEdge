@@ -320,10 +320,52 @@ const script: RpaNodeExecutor = async (execution) => {
 
 const upload: RpaNodeExecutor = async (execution) => {
   const locator = await resolveTargetLocator(execution, { visible: false, enabled: false, stable: false });
-  await locator.setInputFiles(requiredString(execution, 'path'), {
+  await locator.setInputFiles(resolveUploadFiles(execution), {
     timeout: nodeTimeout(execution, optionalNumber(execution, 'timeout', 10000)),
   });
 };
+
+function resolveUploadFiles(execution: RpaNodeExecution): string | string[] {
+  const pathsInput = execution.node.params.pathsInput;
+  if (pathsInput !== undefined) {
+    if (typeof pathsInput !== 'string' || pathsInput.length === 0) {
+      throw nodeError(execution.node, 'pathsInput 必须是非空字符串');
+    }
+    return validateUploadPaths(
+      execution,
+      execution.inputs[pathsInput],
+      `inputs.${pathsInput}`,
+    );
+  }
+
+  const paths = execution.node.params.paths;
+  if (paths !== undefined) {
+    if (!Array.isArray(paths)) {
+      throw nodeError(execution.node, 'paths 必须是字符串数组');
+    }
+    const interpolated = paths.map((value) => {
+      if (typeof value !== 'string' || value.length === 0) {
+        throw nodeError(execution.node, 'paths 必须是非空字符串数组');
+      }
+      return interpolate(value, execution);
+    });
+    return validateUploadPaths(execution, interpolated, 'paths');
+  }
+
+  return requiredString(execution, 'path');
+}
+
+function validateUploadPaths(
+  execution: RpaNodeExecution,
+  value: unknown,
+  source: string,
+): string[] {
+  if (!Array.isArray(value) || value.length === 0 ||
+    !value.every((path) => typeof path === 'string' && path.length > 0)) {
+    throw nodeError(execution.node, `${source} 必须是非空字符串数组`);
+  }
+  return [...value];
+}
 
 function artifactKey(execution: RpaNodeExecution): string {
   const key = requiredString(execution, 'key');

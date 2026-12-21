@@ -191,7 +191,7 @@ export function LankunAssistantPanel() {
               <Icon name="activity" size={16} />
               <div>
                 <strong>
-                  {[current.region, current.shopId].filter(Boolean).join(' · ') || '正在执行发布任务'}
+                  {[current.region, current.shopId].filter(Boolean).join(' · ') || '正在执行任务'}
                 </strong>
                 <span>
                   {current.jobId ? `任务 ${current.jobId}` : `执行 ${current.executionId}`}

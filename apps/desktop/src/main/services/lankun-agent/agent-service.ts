@@ -403,9 +403,10 @@ export class LankunAgentService {
       this.requireClient(),
       this.runtime,
       this.logger,
-      (step) => {
+      (step, runId) => {
         if (this.currentExecution) {
           this.currentExecution.step = step;
+          if (runId) this.currentExecution.bridgeRunId = runId;
           this.publish();
         }
       },
@@ -436,10 +437,12 @@ export class LankunAgentService {
 
   private setCurrentFromCommand(command: unknown, executionId: string, runId: string): void {
     const summary = commandJobSummary(command);
+    const operationType = parseCommand(command).operationType;
     this.currentExecution = {
       executionId,
       ...summary,
       bridgeRunId: runId || undefined,
+      step: operationType === 'publish' ? undefined : operationType,
       startedAt: new Date().toISOString(),
     };
     this.phase = 'busy';
@@ -454,6 +457,7 @@ export class LankunAgentService {
     const outcome = text(payload.outcome);
     if (outcome !== 'result_unknown') {
       wal.removeDownloadedVideo();
+      if (wal.value.generationImages !== undefined) wal.removeGenerationImages();
     }
   }
 
