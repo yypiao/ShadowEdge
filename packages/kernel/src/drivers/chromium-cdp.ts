@@ -4,6 +4,8 @@ import { createConsoleLogger, encodeShadowEdgeNetworkPolicy, getProfileDisplayNa
 import type { BrowserProfile, ProfileProxyStatus, TabNetworkRouting, TabProxyMode } from '@shadowedge/core';
 import {
   buildLaunchConfig,
+  applyDefaultSitePermissions,
+  ensureNotificationPermissionDefault,
   findFreePort,
   PatchrightDriver,
   readBrowserProcessId,
@@ -342,6 +344,7 @@ export class ChromiumCdpDriver implements KernelDriver {
     const authorization = createKernelLaunchAuthorization(spec.profile.id);
     const environment = browserChildEnvironment(process.env);
     mkdirSync(userDataDir, { recursive: true });
+    ensureNotificationPermissionDefault(userDataDir);
 
     let context: BrowserContext;
     try {
@@ -375,6 +378,7 @@ export class ChromiumCdpDriver implements KernelDriver {
       }
       return this.launchFallback(spec, `kernel launch failed: ${reason}`);
     }
+    await applyDefaultSitePermissions(context, Boolean(spec.profile.fingerprint.geolocation));
     let downloads;
     try {
       downloads = await createBrowserDownloadController(context, {

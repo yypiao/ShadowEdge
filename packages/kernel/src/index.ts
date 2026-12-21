@@ -583,6 +583,21 @@ export class BrowserKernel {
     await instance.openDownloadsPage();
   }
 
+  async openNotificationSettings(profileId: Uuid): Promise<void> {
+    const context = this.getAutomationContext(profileId);
+    const page = await context.newPage();
+    try {
+      await page.goto('chrome://settings/content/notifications');
+      await page.bringToFront();
+    } catch (error) {
+      await page.close().catch(() => undefined);
+      throw new ShadowEdgeError('E_INTERNAL', '无法打开网站通知设置，请重试', {
+        retryable: true,
+        cause: error,
+      });
+    }
+  }
+
   async withArtifactDownloads<T>(
     profileId: Uuid,
     operation: () => Promise<T>,

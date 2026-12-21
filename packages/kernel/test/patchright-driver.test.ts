@@ -1,8 +1,35 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import type { BrowserProfile } from '@shadowedge/core';
 import { generateFingerprint } from '@shadowedge/fingerprint';
-import { buildLaunchConfig } from '../src/drivers/patchright.js';
+import { buildLaunchConfig, ensureNotificationPermissionDefault } from '../src/drivers/patchright.js';
 import type { KernelLaunchSpec } from '../src/driver.js';
+
+const temporaryDirs: string[] = [];
+
+afterEach(() => {
+  for (const dir of temporaryDirs.splice(0)) {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+function makeUserDataDir(): string {
+  const dir = mkdtempSync(join(tmpdir(), 'shadowedge-notifications-'));
+  temporaryDirs.push(dir);
+  return dir;
+}
+
+function writePreferences(userDataDir: string, value: unknown): void {
+  const defaultDir = join(userDataDir, 'Default');
+  mkdirSync(defaultDir, { recursive: true });
+  writeFileSync(join(defaultDir, 'Preferences'), JSON.stringify(value), 'utf8');
+}
+
+function readPreferences(userDataDir: string): unknown {
+  return JSON.parse(readFileSync(join(userDataDir, 'Default', 'Preferences'), 'utf8'));
+}
 
 function makeSpec(
   overrides: Partial<KernelLaunchSpec['options']> = {},
@@ -25,6 +52,61 @@ function makeSpec(
   };
   return { profile, options: { profileId: 'p1', ...overrides }, proxy };
 }
+
+describe('网站通知权限默认值', () => {
+  it('没有偏好时恢复为逐站询问', () => {
+    const userDataDir = makeUserDataDir();
+
+    ensureNotificationPermissionDefault(userDataDir);
+
+    expect(readPreferences(userDataDir)).toMatchObject({
+      profile: { default_content_setting_values: { notifications: 3 } },
+    });
+  });
+
+  it('保留其他内容设置和逐站点例外', () => {
+    const userDataDir = makeUserDataDir();
+    const siteException = { setting: 2, lastModified: '2026-12-21T00:00:00Z' };
+    writePreferences(userDataDir, {
+      otherSetting: true,
+      profile: {
+        default_content_setting_values: { javascript: 1 },
+        content_settings: { exceptions: { notifications: { 'https://example.com': siteException } } },
+      },
+    });
+
+    ensureNotificationPermissionDefault(userDataDir);
+
+    expect(readPreferences(userDataDir)).toMatchObject({
+      otherSetting: true,
+      profile: {
+        default_content_setting_values: { javascript: 1, notifications: 3 },
+        content_settings: { exceptions: { notifications: { 'https://example.com': siteException } } },
+      },
+    });
+  });
+
+  it.each([1, 2, 3])('不覆盖用户已选择的全局通知设置 %s', (notifications) => {
+    const userDataDir = makeUserDataDir();
+    writePreferences(userDataDir, {
+      profile: { default_content_setting_values: { notifications } },
+    });
+
+    ensureNotificationPermissionDefault(userDataDir);
+
+    expect(readPreferences(userDataDir)).toMatchObject({
+      profile: { default_content_setting_values: { notifications } },
+    });
+  });
+
+  it('偏好文件损坏时不阻断启动', () => {
+    const userDataDir = makeUserDataDir();
+    mkdirSync(join(userDataDir, 'Default'), { recursive: true });
+    writeFileSync(join(userDataDir, 'Default', 'Preferences'), '{broken', 'utf8');
+
+    expect(() => ensureNotificationPermissionDefault(userDataDir)).not.toThrow();
+  });
+});
 
 describe('Patchright 驱动启动配置', () => {
   it('WebRTC 非代理 UDP 强制禁用（T0 泄漏修复）', () => {
@@ -100,19 +182,15 @@ describe('Patchright 驱动启动配置', () => {
     expect(fallback.contextOptions.userAgent).toBe(spec.profile.fingerprint.userAgent);
   });
 
-  it('允许站点写入剪贴板但不允许读取，并保留画像地理位置权限', () => {
+  it('启动配置不使用会拒绝其他权限的整体授权，避免连带阻止通知询问', () => {
     const spec = makeSpec();
     spec.profile.fingerprint.geolocation = { latitude: 1, longitude: 2, accuracy: 3 };
     const { contextOptions } = buildLaunchConfig(spec);
-    expect(contextOptions.permissions).toContain('clipboard-write');
-    expect(contextOptions.permissions).not.toContain('clipboard-read');
-    expect(contextOptions.permissions).toContain('geolocation');
+    expect(contextOptions.permissions).toBeUndefined();
 
     const withoutGeolocation = makeSpec();
     withoutGeolocation.profile.fingerprint.geolocation = undefined;
-    expect(buildLaunchConfig(withoutGeolocation).contextOptions.permissions).toEqual([
-      'clipboard-write',
-    ]);
+    expect(buildLaunchConfig(withoutGeolocation).contextOptions.permissions).toBeUndefined();
   });
 
   it('代理映射含凭据', () => {

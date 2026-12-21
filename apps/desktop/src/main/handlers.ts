@@ -1620,6 +1620,11 @@ export function createHandlers(deps: HandlerDeps): Handlers {
       await kernel.openDownloadsPage(profileId);
     },
 
+    'profile:openNotificationSettings': async ({ profileId }) => {
+      requireProfile(profileId);
+      await kernel.openNotificationSettings(profileId);
+    },
+
     'profile:export': async ({ profileId, passphrase }) => {
       const profile = requireProfile(profileId);
       const backup = await exportProfileBackup(

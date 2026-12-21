@@ -374,6 +374,15 @@ export function ProfilesPage() {
     }
   };
 
+  const openNotificationSettings = async (profileId: string) => {
+    try {
+      await window.shadowedge.api['profile:openNotificationSettings']({ profileId });
+      useStore.getState().toast('info', '已打开网站通知设置，可按站点允许或禁止');
+    } catch (error) {
+      toastError(error);
+    }
+  };
+
   const close = async (profileId: string) => {
     try {
       await window.shadowedge.api['profile:close'](profileId);
@@ -1004,6 +1013,7 @@ export function ProfilesPage() {
                           <button type="button" className="icon-button" aria-label={`查看指纹 ${profile.name}`} title="查看 / 更换指纹" disabled={batchBusy !== null} onClick={() => setViewingFingerprint(profile)}><Icon name="shield" size={14} /></button>
                           <button type="button" className="icon-button" aria-label={`登录态版本 ${profile.name}`} title="登录态版本" disabled={batchBusy !== null} onClick={() => setStateVersions(profile)}><Icon name="scroll" size={14} /></button>
                           <button type="button" className="icon-button" aria-label={`下载记录 ${profile.name}`} title="下载记录与文件定位" disabled={batchBusy !== null} onClick={() => setDownloadsProfile(profile)}><Icon name="history" size={14} /></button>
+                          {profile.status === 'running' && <button type="button" className="icon-button" aria-label={`网站通知权限 ${profile.name}`} title="按网站管理通知权限" disabled={batchBusy !== null} onClick={() => void openNotificationSettings(profile.id)}><Icon name="bell" size={14} /></button>}
                           {profile.status === 'running' && <button type="button" className="icon-button" aria-label="加密备份" title="加密备份" disabled={batchBusy !== null} onClick={() => setBackup({ mode: 'export', profileId: profile.id })}><Icon name="download" size={14} /></button>}
                           {profile.status !== 'running' && profile.status !== 'launching' && <button type="button" className="icon-button danger" aria-label="移入回收站" title="移入回收站" disabled={batchBusy !== null || pendingLaunches.has(profile.id)} onClick={() => void remove(profile)}><Icon name="trash" size={14} /></button>}
                         </div>

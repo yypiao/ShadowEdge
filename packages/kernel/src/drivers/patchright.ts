@@ -1,7 +1,8 @@
-import { mkdirSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
+import { join } from 'node:path';
 import { chromium, type BrowserContext, type CDPSession } from 'patchright';
-import { getProfileDisplayName, ShadowEdgeError } from '@shadowedge/core';
+import { createConsoleLogger, getProfileDisplayName, ShadowEdgeError } from '@shadowedge/core';
 import {
   buildClientHintHeaders,
   buildInjectionScript,
@@ -47,6 +48,83 @@ const AUTOMATION_CONTROLLED_ARG = '--disable-blink-features=AutomationControlled
 const SHADOWEDGE_DISABLE_FEATURES_ARG = `--disable-features=${PATCHRIGHT_DISABLED_FEATURES.filter(
   (feature) => feature !== 'HttpsUpgrades',
 ).join(',')}`;
+
+const permissionLog = createConsoleLogger({ driver: 'site-permissions' });
+const CONTENT_SETTING_ALLOW = 1;
+const CONTENT_SETTING_BLOCK = 2;
+const CONTENT_SETTING_ASK = 3;
+
+type JsonRecord = Record<string, unknown>;
+
+function isJsonRecord(value: unknown): value is JsonRecord {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/**
+ * 内核默认把通知设为阻止，导致网站连询问机会都没有。
+ * 仅在用户尚未选择全局默认值时恢复“询问”；逐站点的允许/禁止例外始终保留。
+ */
+export function ensureNotificationPermissionDefault(userDataDir: string): void {
+  const preferencesPath = join(userDataDir, 'Default', 'Preferences');
+  try {
+    const parsed: unknown = existsSync(preferencesPath)
+      ? JSON.parse(readFileSync(preferencesPath, 'utf8'))
+      : {};
+    if (!isJsonRecord(parsed)) return;
+
+    const profile = isJsonRecord(parsed.profile) ? parsed.profile : {};
+    const defaults = isJsonRecord(profile.default_content_setting_values)
+      ? profile.default_content_setting_values
+      : {};
+    const notificationDefault = defaults.notifications;
+    if (
+      notificationDefault === CONTENT_SETTING_ALLOW
+      || notificationDefault === CONTENT_SETTING_BLOCK
+      || notificationDefault === CONTENT_SETTING_ASK
+    ) {
+      return;
+    }
+
+    defaults.notifications = CONTENT_SETTING_ASK;
+    profile.default_content_setting_values = defaults;
+    parsed.profile = profile;
+    mkdirSync(join(userDataDir, 'Default'), { recursive: true });
+    writeFileSync(preferencesPath, JSON.stringify(parsed, null, 2), { mode: 0o600 });
+  } catch (error) {
+    // 偏好文件损坏或不可写时不阻断启动；用户仍可在浏览器网站设置中调整。
+    permissionLog.warn('通知权限默认值初始化失败', { error: String(error) });
+  }
+}
+
+/**
+ * Browser.grantPermissions 的语义是“授予列出的权限并拒绝其他全部权限”，
+ * 不能用于常规启动，否则通知会被剪贴板授权连带拒绝。这里改为逐项设置。
+ */
+export async function applyDefaultSitePermissions(
+  context: BrowserContext,
+  geolocationEnabled: boolean,
+): Promise<void> {
+  const permissionNames = ['clipboard-write', ...(geolocationEnabled ? ['geolocation'] : [])];
+  let session: CDPSession | undefined;
+  try {
+    const page = context.pages()[0] ?? await context.newPage();
+    session = await context.newCDPSession(page);
+    for (const name of permissionNames) {
+      try {
+        await session.send('Browser.setPermission', {
+          permission: { name },
+          setting: 'granted',
+        });
+      } catch (error) {
+        permissionLog.warn('站点权限初始化失败', { permission: name, error: String(error) });
+      }
+    }
+  } catch (error) {
+    permissionLog.warn('无法建立站点权限控制会话', { error: String(error) });
+  } finally {
+    await session?.detach().catch(() => undefined);
+  }
+}
 
 /** 探测一个空闲本地端口供 CDP 使用。 */
 export async function findFreePort(): Promise<number> {
@@ -120,8 +198,6 @@ export function buildLaunchConfig(
           accuracy: fp.geolocation.accuracy,
         }
       : undefined,
-    // 只授予写入，不授予 clipboard-read；业务站点的复制按钮依赖异步 Clipboard API。
-    permissions: ['clipboard-write', ...(fp.geolocation ? ['geolocation'] : [])],
     proxy: spec.proxy
       ? { server: spec.proxy.server, username: spec.proxy.username, password: spec.proxy.password }
       : undefined,
@@ -170,6 +246,7 @@ export class PatchrightDriver implements KernelDriver {
     const userDataDir = spec.profile.storage.userDataDir;
     const artifactsDir = downloadArtifactsDir(userDataDir);
     mkdirSync(userDataDir, { recursive: true });
+    ensureNotificationPermissionDefault(userDataDir);
 
     let context: BrowserContext;
     try {
@@ -188,6 +265,7 @@ export class PatchrightDriver implements KernelDriver {
         },
       );
     }
+    await applyDefaultSitePermissions(context, Boolean(spec.profile.fingerprint.geolocation));
     let downloads;
     try {
       downloads = await createBrowserDownloadController(context, {

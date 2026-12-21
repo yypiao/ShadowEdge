@@ -77,6 +77,7 @@ export const IPC_ACCESS_RULES: Readonly<Record<IpcChannel, IpcAccessRule>> = {
   'profile:showDownloadInFolder': resource('profile:read'),
   'profile:openDownloadsFolder': resource('profile:read'),
   'profile:openDownloadsPage': resource('profile:launch'),
+  'profile:openNotificationSettings': resource('profile:launch'),
   'profile:closeMany': resource('profile:stop'),
   'profile:export': resource('profile:export'),
   'profile:exportInventory': resource('profile:export'),

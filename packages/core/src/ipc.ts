@@ -183,6 +183,7 @@ export interface IpcApi {
   'profile:showDownloadInFolder': (input: { profileId: Uuid; downloadId: string }) => void;
   'profile:openDownloadsFolder': (input: { profileId: Uuid }) => void;
   'profile:openDownloadsPage': (input: { profileId: Uuid }) => void;
+  'profile:openNotificationSettings': (input: { profileId: Uuid }) => void;
   'profile:closeMany': (input: {
     profileIds: Uuid[];
   }) => Array<Result<{ profileId: Uuid }, ErrorPayload>>;
@@ -402,6 +403,7 @@ export const IPC_CHANNELS: IpcChannel[] = [
   'profile:showDownloadInFolder',
   'profile:openDownloadsFolder',
   'profile:openDownloadsPage',
+  'profile:openNotificationSettings',
   'profile:closeMany',
   'profile:export',
   'profile:exportInventory',
