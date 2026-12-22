@@ -6,6 +6,7 @@ import {
   createConsoleLogger,
   ShadowEdgeError,
   type ProxyCredentialInput,
+  type ProxyCheckMode,
   type ProxyHealth,
 } from '@shadowedge/core';
 import { EnvelopeCrypto } from '@shadowedge/crypto';
@@ -52,7 +53,10 @@ describe('代理全量检测编排', () => {
   let proxies: ProxyRepository;
   let handlers: Handlers;
   let emitted: ProxyHealth[];
-  let checks: Array<{ proxyId: string; forceRefresh: boolean; upstreamId?: string }>;
+  let latencyEmitted: ProxyHealth[];
+  let checks: Array<{
+    proxyId: string; forceRefresh: boolean; upstreamId?: string; mode?: ProxyCheckMode;
+  }>;
 
   beforeEach(async () => {
     vi.stubEnv('SHADOWEDGE_LOCAL_UPSTREAM', 'http://127.0.0.1:7897');
@@ -62,12 +66,14 @@ describe('代理全量检测编排', () => {
     proxies = new ProxyRepository(handle, crypto);
     kernel = new BrowserKernel({ drivers: [] });
     emitted = [];
+    latencyEmitted = [];
     checks = [];
     handlers = createHandlers({
       ipCheckUrl: 'about:blank',
       logger: createConsoleLogger({ test: 'proxy-health-check' }),
       emit: (event, payload) => {
         if (event === 'proxy:health') emitted.push(payload);
+        if (event === 'proxy:latency') latencyEmitted.push(payload);
       },
       profileRepo: new ProfileRepository(handle),
       groupRepo: new GroupRepository(handle),
@@ -80,8 +86,13 @@ describe('代理全量检测编排', () => {
       kernelRuntime: new KernelRuntimeService(join(dir, 'runtime'), {}),
       kernel,
       profilesDir: join(dir, 'profiles'),
-      probeProxyHealth: async (proxyId, forceRefresh, upstreamId) => {
-        checks.push({ proxyId, forceRefresh, ...(upstreamId ? { upstreamId } : {}) });
+      probeProxyHealth: async (proxyId, forceRefresh, upstreamId, mode) => {
+        checks.push({
+          proxyId,
+          forceRefresh,
+          ...(upstreamId ? { upstreamId } : {}),
+          ...(mode ? { mode } : {}),
+        });
         if (proxyId === 'unreachable') {
           throw new ShadowEdgeError('E_PROXY_UNREACHABLE', '全部探测端点失败', { retryable: true });
         }
@@ -148,6 +159,35 @@ describe('代理全量检测编排', () => {
     expect(emitted).toHaveLength(1);
     await expect(handlers['proxy:checkRoute']({ proxyId: 'ok', upstreamId: 'ok' }))
       .rejects.toMatchObject({ code: 'E_PROXY_INVALID' });
+  });
+
+  it('延迟检测传递独立模式，不发送不含风险画像的全局健康事件', async () => {
+    await handlers['proxy:checkRoute']({ proxyId: 'ok', mode: 'latency' });
+    expect(checks).toContainEqual({
+      proxyId: 'ok', forceRefresh: true, mode: 'latency',
+    });
+    expect(emitted).toHaveLength(0);
+    expect(latencyEmitted).toHaveLength(1);
+
+    await expect(handlers['proxy:checkRoute']({ proxyId: 'unreachable', mode: 'latency' }))
+      .resolves.toMatchObject({ proxyId: 'unreachable', reachable: false });
+    expect(emitted).toHaveLength(0);
+    expect(latencyEmitted).toHaveLength(2);
+  });
+
+  it('批量延迟检测使用 latency 模式并逐条发送独立事件', async () => {
+    const results = await handlers['proxy:checkMany']({
+      proxyIds: ['ok', 'unreachable'],
+      mode: 'latency',
+    });
+
+    expect(results.every((result) => result.ok)).toBe(true);
+    expect(checks).toEqual([
+      { proxyId: 'ok', forceRefresh: true, mode: 'latency' },
+      { proxyId: 'unreachable', forceRefresh: true, mode: 'latency' },
+    ]);
+    expect(emitted).toHaveLength(0);
+    expect(latencyEmitted.map((item) => item.proxyId)).toEqual(['ok', 'unreachable']);
   });
 
   it('草稿检测不保存代理，未修改密码的已存代理沿用信封中的凭据', async () => {

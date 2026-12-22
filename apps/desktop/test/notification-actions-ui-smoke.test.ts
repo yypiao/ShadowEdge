@@ -101,7 +101,7 @@ describe.skipIf(!UI_SMOKE)('Electron 消息来源与页面跳转', () => {
     await createProxy('验收-不可用线路');
     const unavailableCard = page.locator('.proxy-card').filter({ hasText: '验收-不可用线路' });
     await installUnreachableProxy();
-    await page.getByRole('button', { name: '全量检测 验收-不可用线路', exact: true }).click();
+    await page.getByRole('button', { name: '线路检测 验收-不可用线路', exact: true }).click();
     await unavailableCard.locator('.status-pill.danger').waitFor();
 
     await page.getByRole('button', { name: '设置', exact: true }).click();

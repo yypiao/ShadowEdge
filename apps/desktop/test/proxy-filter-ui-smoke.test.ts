@@ -12,7 +12,7 @@ const appRoot = fileURLToPath(new URL('..', import.meta.url));
 const artifactDir = process.env.SHADOWEDGE_UI_ARTIFACTS ??
   join(process.cwd(), '.context', 'ui-proxy-filters');
 
-describe.skipIf(!UI_SMOKE)('Electron 代理线路 IP 搜索、快捷键与状态筛选', () => {
+describe.skipIf(!UI_SMOKE)('Electron 代理线路 IP 搜索、快捷键、状态筛选与延迟检测', () => {
   let electronApp: ElectronApplication | undefined;
   let dir: string | undefined;
 
@@ -137,9 +137,9 @@ describe.skipIf(!UI_SMOKE)('Electron 代理线路 IP 搜索、快捷键与状态
     }, ids);
 
     const jpCard = page.locator('.proxy-card').filter({ hasText: 'filter-jp' });
-    await usCard.getByRole('button', { name: '全量检测 filter-us', exact: true }).click();
+    await usCard.getByRole('button', { name: '线路检测 filter-us', exact: true }).click();
     await usCard.locator('.status-pill.success').waitFor();
-    await jpCard.getByRole('button', { name: '全量检测 filter-jp', exact: true }).click();
+    await jpCard.getByRole('button', { name: '线路检测 filter-jp', exact: true }).click();
     await jpCard.locator('.status-pill.danger').waitFor();
 
     await search.fill('203.0.113.55');
@@ -185,6 +185,174 @@ describe.skipIf(!UI_SMOKE)('Electron 代理线路 IP 搜索、快捷键与状态
         Boolean(content && content.scrollWidth > content.clientWidth + 1);
     });
     expect(hasHorizontalOverflow).toBe(false);
+
+    await electronApp.evaluate(({ BrowserWindow }) => {
+      BrowserWindow.getAllWindows()[0]?.setSize(1440, 900);
+    });
+    await electronApp.evaluate(({ ipcMain }, entries: Array<{ id: string; label: string }>) => {
+      const usId = entries.find((entry) => entry.label === 'filter-us')?.id;
+      const jpId = entries.find((entry) => entry.label === 'filter-jp')?.id;
+      const euId = entries.find((entry) => entry.label === 'filter-eu')?.id;
+      ipcMain.removeHandler('proxy:checkMany');
+      ipcMain.handle('proxy:checkMany', async (
+        event,
+        input: { proxyIds: string[]; mode?: 'full' | 'latency' },
+      ) => {
+        if (input.proxyIds.length !== entries.length) {
+          throw new Error(`全部检测应覆盖 ${entries.length} 条线路，实际为 ${input.proxyIds.length}`);
+        }
+        if (input.mode === 'latency') {
+          return Promise.all(input.proxyIds.map(async (proxyId, index) => {
+            await new Promise<void>((resolve) => setTimeout(resolve, 500 + index * 1500));
+            const latencyMs = proxyId === usId ? 111 : proxyId === jpId ? 222 : 333;
+            const health = {
+              proxyId,
+              checkedAt: new Date().toISOString(),
+              reachable: true,
+              latencyMs,
+            };
+            event.sender.send('proxy:latency', health);
+            return { ok: true, value: health };
+          }));
+        }
+        await new Promise<void>((resolve) => setTimeout(resolve, 600));
+        return input.proxyIds.map((proxyId) => {
+          if (proxyId === euId) {
+            return {
+              ok: false,
+              error: { code: 'E_PROXY_INVALID', message: '验收模拟：批量检测异常', retryable: false },
+            };
+          }
+          return {
+            ok: true,
+            value: {
+              proxyId,
+              checkedAt: new Date().toISOString(),
+              reachable: true,
+              latencyMs: proxyId === usId ? 132 : 156,
+              error: undefined,
+            },
+          };
+        });
+      });
+    }, ids);
+
+    await search.fill('filter-us');
+    await expect.poll(() => page.locator('.proxy-card').count()).toBe(1);
+    const checkAll = page.getByRole('button', { name: '全部检测所有线路', exact: true });
+    await checkAll.click();
+    await expect.poll(() => checkAll.isDisabled()).toBe(true);
+    await expect.poll(() => checkAll.textContent()).toContain('全部检测中…');
+    await capture('04-check-all-progress');
+    await page.getByText('全部检测完成：可用 2，不可用 0，检测失败 1', { exact: true }).waitFor();
+    await search.fill('');
+    await expect.poll(() => page.locator('.proxy-card').count()).toBe(3);
+    await jpCard.locator('.status-pill.success').waitFor();
+    const euCard = page.locator('.proxy-card').filter({ hasText: 'filter-eu' });
+    await euCard.getByText('验收模拟：批量检测异常', { exact: true }).waitFor();
+    await capture('05-check-all-complete');
+
+    await page.getByRole('button', { name: '环境管理', exact: true }).click();
+    await profileCard.getByRole('button', { name: '编辑', exact: true }).click();
+    const primarySelect = editor.getByLabel('编辑环境代理', { exact: true });
+    const jpOption = await primarySelect.locator('option').filter({ hasText: 'filter-jp' })
+      .first().getAttribute('value');
+    if (!jpOption) throw new Error('找不到 filter-jp 的代理选项');
+
+    const removedLatencyAction = '__shadowedge_proxy_latency_check__';
+    expect(await primarySelect.locator(`option[value="${removedLatencyAction}"]`).count()).toBe(0);
+    const batchLatencyButton = editor.getByRole('button', {
+      name: '全部延迟检测编辑备用代理', exact: true,
+    });
+    const backupSelect = editor.getByLabel('编辑备用代理', { exact: true });
+    const singleLatencyButton = editor.getByRole('button', {
+      name: '延迟检测编辑环境代理', exact: true,
+    });
+    const singleFullButton = editor.getByRole('button', {
+      name: '全量检测编辑环境代理', exact: true,
+    });
+    await batchLatencyButton.click();
+    await expect.poll(() => batchLatencyButton.isDisabled()).toBe(true);
+    await expect.poll(() => primarySelect.isEnabled()).toBe(true);
+    await expect.poll(() => backupSelect.isEnabled()).toBe(true);
+    await expect.poll(() => singleLatencyButton.isEnabled()).toBe(true);
+    await expect.poll(() => singleFullButton.isEnabled()).toBe(true);
+    await expect.poll(async () =>
+      (await page.locator('.proxy-batch-progress').textContent())?.includes('已完成 1/3'),
+    { timeout: 5000 }).toBe(true);
+    await primarySelect.selectOption(jpOption);
+    expect(await primarySelect.inputValue()).toBe(jpOption);
+    await capture('05b-batch-latency-nonblocking');
+    await page.getByText('延迟检测完成：3 条线路，超时 0 条，检测失败 0 条', { exact: true }).waitFor();
+    await expect.poll(async () =>
+      (await primarySelect.locator(`option[value="${jpOption}"]`).textContent())?.includes('延迟 222 ms'))
+      .toBe(true);
+
+    await electronApp.evaluate(({ ipcMain }, jpId: string | undefined) => {
+      const attempts = new Map<string, number>();
+      ipcMain.removeHandler('proxy:checkRoute');
+      ipcMain.handle('proxy:checkRoute', async (
+        event,
+        input: { proxyId: string; mode?: 'full' | 'latency' },
+      ) => {
+        if (input.mode !== 'latency') throw new Error('本用例只应触发延迟检测');
+        await new Promise<void>((resolve) => setTimeout(resolve, 400));
+        const attempt = (attempts.get(input.proxyId) ?? 0) + 1;
+        attempts.set(input.proxyId, attempt);
+        if (input.proxyId === jpId && attempt === 1) {
+          const health = {
+            proxyId: input.proxyId,
+            checkedAt: new Date().toISOString(),
+            reachable: false,
+            error: '验收模拟：延迟探测超时',
+          };
+          event.sender.send('proxy:latency', health);
+          return health;
+        }
+        const health = {
+          proxyId: input.proxyId,
+          checkedAt: new Date().toISOString(),
+          reachable: true,
+          latencyMs: input.proxyId === jpId ? 96 : 132,
+        };
+        event.sender.send('proxy:latency', health);
+        return health;
+      });
+    }, jpOption);
+
+    await primarySelect.selectOption(jpOption);
+    const latencyButton = singleLatencyButton;
+    const fullButton = singleFullButton;
+    await latencyButton.click();
+    await expect.poll(() => latencyButton.isDisabled()).toBe(true);
+    await expect.poll(() => fullButton.isDisabled()).toBe(true);
+    await editor.getByText('连接不可用 · 超时：验收模拟：延迟探测超时', { exact: true }).waitFor();
+    await capture('06-latency-unavailable');
+
+    await latencyButton.focus();
+    await page.keyboard.press('Enter');
+    await editor.getByText('延迟 96 ms', { exact: true }).waitFor();
+    await expect.poll(async () =>
+      (await primarySelect.locator(`option[value="${jpOption}"]`).textContent())?.includes('延迟 96 ms'))
+      .toBe(true);
+    await capture('07-latency-success');
+
+    const usOption = await primarySelect.locator('option').filter({ hasText: 'filter-us' })
+      .first().getAttribute('value');
+    if (!usOption) throw new Error('找不到 filter-us 的代理选项');
+    await primarySelect.selectOption(usOption);
+    await expect.poll(() => editor.getByText('延迟 96 ms', { exact: true }).count()).toBe(0);
+    await latencyButton.click();
+    await editor.getByText('延迟 132 ms', { exact: true }).waitFor();
+    await editor.getByRole('button', { name: '取消', exact: true }).click();
+    await editor.waitFor({ state: 'hidden' });
+
+    await page.getByRole('button', { name: '代理', exact: true }).click();
+    await expect.poll(() => usCard.locator('.proxy-latency').textContent()).toBe('延迟 132 ms');
+    await expect.poll(() => jpCard.locator('.proxy-latency').textContent()).toBe('延迟 96 ms');
+    await expect.poll(() => euCard.locator('.proxy-latency').textContent()).toBe('延迟 333 ms');
+    await capture('08-shared-latency-ms');
+
     expect(await pageErrors).toEqual([]);
-  }, 90000);
+  }, 150000);
 });

@@ -10,6 +10,8 @@ import { inspectIpBlacklist } from './risk.js';
 
 export interface HealthCheckOptions {
   timeoutMs?: number;
+  /** 只验证代理隧道与一次 HTTP 响应，不查询出口 IP、地理和黑名单。 */
+  latencyOnly?: boolean;
   /** 显式固定第一跳上游，用于历史双跳链路。 */
   upstream?: UpstreamHop;
   /** 完整前置链，按入口 → 出口前一跳排序。 */
@@ -133,6 +135,14 @@ const ENDPOINTS: Endpoint[] = [
   },
 ];
 
+const LATENCY_ENDPOINT: Endpoint = {
+  host: 'www.gstatic.com',
+  port: 443,
+  tls: true,
+  path: '/generate_204',
+  parse: () => ({}),
+};
+
 async function defaultFetchJson(
   endpoint: Endpoint,
   timeoutMs: number,
@@ -160,16 +170,26 @@ export async function checkProxyHealth(
     upstreams: options.upstreams,
     fallbackUpstream: options.fallbackUpstream,
   });
+  const latencyOnly = options.latencyOnly ?? false;
+  const endpoints = latencyOnly ? [LATENCY_ENDPOINT] : ENDPOINTS;
 
-  for (const endpoint of ENDPOINTS) {
-    // 住宅代理晚高峰抖动明显（T3 实测 t2 曾整组超时、数秒后恢复），每端点重试一次再回退
-    for (let attempt = 0; attempt < 2; attempt++) {
+  for (const endpoint of endpoints) {
+    // 完整检测在住宅代理晚高峰允许一次重试；延迟检测只测一次，避免等待过久。
+    for (let attempt = 0; attempt < (latencyOnly ? 1 : 2); attempt++) {
       try {
         const fetcher = options.fetchJson
           ? (ep: Endpoint) => options.fetchJson!(credential, password, ep)
         : (ep: Endpoint) => defaultFetchJson(ep, timeoutMs, connector);
         const { status, body } = await fetcher(endpoint);
         if (status < 200 || status >= 300) throw new Error(`HTTP ${status}`);
+        if (latencyOnly) {
+          return {
+            proxyId: credential.id,
+            checkedAt: new Date().toISOString(),
+            reachable: true,
+            latencyMs: Date.now() - started,
+          };
+        }
         const parsed = endpoint.parse(body);
         if (!parsed.exitIp) throw new Error('响应中无出口 IP');
         const exitIp = parsed.exitIp;

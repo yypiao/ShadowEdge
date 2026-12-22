@@ -5,7 +5,7 @@ import { PageHeader } from '../components/PageHeader.js';
 import { ProxyEditorDialog } from '../components/ProxyEditorDialog.js';
 import { TeamConfirmDialog } from '../components/TeamConfirmDialog.js';
 import { errorMessage, toastError, useStore } from '../store.js';
-import { proxyTypeLabel } from '../components/proxy-display.js';
+import { proxyLatencyLabel, proxyTypeLabel } from '../components/proxy-display.js';
 import { filterProxies, parseProxyStatusFilter, type ProxyStatusFilter } from './proxy-filters.js';
 import { summarizeProxyUsage } from './proxy-usage.js';
 
@@ -33,7 +33,8 @@ function formatCheckedAt(value: string): string {
 }
 
 export function ProxiesPage() {
-  const { proxies, profiles, proxyHealth, setProxies, setProfiles, setProxyHealth } = useStore();
+  const { proxies, proxyHealth, proxyLatency, setProxies, setProfiles, setProxyHealth } = useStore();
+  const profiles = useStore((state) => state.profiles);
   const [importText, setImportText] = useState('');
   const [importing, setImporting] = useState(false);
   const [checking, setChecking] = useState<Record<string, boolean>>({});
@@ -87,7 +88,7 @@ export function ProxiesPage() {
     setImporting(true);
     try {
       const saved = await window.shadowedge.api['proxy:importBulk']({ text: importText, format: 'line' });
-      useStore.getState().toast('info', `已导入 ${saved.length} 个代理，可点击“全量检测”验证可用性`, { source: 'proxies' });
+      useStore.getState().toast('info', `已导入 ${saved.length} 个代理，可点击“全部检测”验证可用性`, { source: 'proxies' });
       setImportText('');
       await refresh();
     } catch (error) { toastError(error, { source: 'proxies' }); }
@@ -142,7 +143,7 @@ export function ProxiesPage() {
       setCheckErrors(nextErrors);
       const level = unavailable > 0 || failed > 0 ? 'warn' : 'info';
       useStore.getState().toast(level,
-        `全量检测完成：可用 ${available}，不可用 ${unavailable}，检测失败 ${failed}`, { source: 'proxies' });
+        `全部检测完成：可用 ${available}，不可用 ${unavailable}，检测失败 ${failed}`, { source: 'proxies' });
     } catch (error) {
       toastError(error, { source: 'proxies' });
     } finally {
@@ -193,9 +194,14 @@ export function ProxiesPage() {
     finally { setCopying((prev) => ({ ...prev, [proxy.id]: false })); }
   };
 
-  const currentHealth = proxies.flatMap((proxy) => proxyHealth[proxy.id] ? [proxyHealth[proxy.id]!] : []);
+  const statusById = useMemo<Record<string, ProxyHealth>>(() => Object.fromEntries(proxies.map((proxy) => [
+    proxy.id,
+    proxyLatency[proxy.id] ?? proxyHealth[proxy.id],
+  ]).filter((entry): entry is [string, ProxyHealth] => entry[1] !== undefined)), [proxies, proxyHealth, proxyLatency]);
+  const currentHealth = proxies.flatMap((proxy) => statusById[proxy.id] ? [statusById[proxy.id]!] : []);
   const healthyCount = currentHealth.filter((health) => health.reachable).length;
-  const riskyCount = currentHealth.filter((health) => health.risk?.status === 'high' || health.risk?.status === 'caution').length;
+  const riskyCount = Object.values(proxyHealth)
+    .filter((health) => health.risk?.status === 'high' || health.risk?.status === 'caution').length;
   const anyChecking = batchChecking || Object.values(checking).some(Boolean);
   const hasFilters = keyword.trim().length > 0 || statusFilter !== 'all';
   const usageByProxy = useMemo(() => summarizeProxyUsage(profiles, proxies), [profiles, proxies]);
@@ -208,7 +214,7 @@ export function ProxiesPage() {
     return names.length > 5 ? `${visible} 等 ${names.length} 个${unit}` : visible;
   };
   const visibleProxies = filterProxies(
-    proxies, proxyHealth, { keyword, status: statusFilter }, usageByProxy,
+    proxies, statusById, { keyword, status: statusFilter }, usageByProxy,
   );
   const resetFilters = () => {
     if (keyword !== '') setKeyword('');
@@ -247,15 +253,7 @@ export function ProxiesPage() {
     <div className="content-container">
       <PageHeader eyebrow="NETWORK RESOURCES" title="代理管理"
         description="统一管理网络出口、固定链路与备用线路，持续掌握连接质量和风险状态。"
-        actions={<>
-          <button type="button" className="button" aria-label="全量检测全部代理" onClick={() => void checkAll()}
-            disabled={proxies.length === 0 || anyChecking}>
-            <Icon name="activity" size={15} />{batchChecking && batchProgress
-              ? `全量检测中… ${batchProgress.done}/${batchProgress.total}`
-              : '全量检测'}
-          </button>
-          <button type="button" className="button primary" onClick={() => setEditor('new')}><Icon name="plus" size={15} />新建代理</button>
-        </>} />
+        actions={<button type="button" className="button primary" onClick={() => setEditor('new')}><Icon name="plus" size={15} />新建代理</button>} />
 
       <section className="stats-grid three" aria-label="代理概览">
         <div className="stat-card"><div className="stat-icon"><Icon name="globe" size={19} /></div><div><div className="stat-value">{proxies.length}</div><div className="stat-label">代理线路</div></div></div>
@@ -264,7 +262,7 @@ export function ProxiesPage() {
       </section>
 
       <section className="surface-card import-card">
-        <div className="section-heading"><div><h3 className="section-title">批量导入</h3><p className="section-description">每行一个代理，导入后可点击“全量检测”验证全部线路。</p></div><Icon name="upload" size={18} /></div>
+        <div className="section-heading"><div><h3 className="section-title">批量导入</h3><p className="section-description">每行一个代理，导入后可点击“全部检测”验证全部线路。</p></div><Icon name="upload" size={18} /></div>
         <div className="import-body">
           <textarea className="textarea code-input" value={importText} onChange={(event) => setImportText(event.target.value)} rows={3}
             aria-label="批量导入代理" placeholder={'socks5://user:pass@1.2.3.4:1080\nhttp://5.6.7.8:8080'} />
@@ -274,6 +272,13 @@ export function ProxiesPage() {
 
       <section className="resource-section">
         <div className="section-heading external"><div><h3 className="section-title">代理线路</h3><p className="section-description">前置代理由每个环境独立配置</p></div><div className="proxy-section-summary">
+          <button type="button" className="button small" aria-label="全部检测所有线路" onClick={() => void checkAll()}
+            disabled={proxies.length === 0 || anyChecking}
+            title="逐个检测代理库中的全部线路，不受当前搜索和状态筛选影响">
+            <Icon name="activity" size={12} />{batchChecking && batchProgress
+              ? `全部检测中… ${batchProgress.done}/${batchProgress.total}`
+              : '全部检测'}
+          </button>
           {batchChecking && batchProgress && <span className="form-hint" role="status">已完成 {batchProgress.done}/{batchProgress.total} 条，结束后统一汇总…</span>}
           <span className="count-badge">{proxies.length}</span>
         </div></div>
@@ -301,12 +306,15 @@ export function ProxiesPage() {
           {hasFilters && <span className="proxy-filter-result" role="status" aria-live="polite">匹配 {visibleProxies.length} / {proxies.length} 条</span>}
         </div>}
         {proxies.length === 0 ? (
-          <div className="surface-card empty-state compact"><div className="empty-icon"><Icon name="globe" size={23} /></div><h3>暂无代理线路</h3><p>新建或批量导入代理后，可在此处做全量检测。</p></div>
+          <div className="surface-card empty-state compact"><div className="empty-icon"><Icon name="globe" size={23} /></div><h3>暂无代理线路</h3><p>新建或批量导入代理后，可在此处做全部检测。</p></div>
         ) : visibleProxies.length === 0 ? (
           <div className="surface-card empty-state compact"><div className="empty-icon"><Icon name="search" size={23} /></div><h3>没有匹配的代理线路</h3><p>试试其他名称、IP、IP:端口、出口 IP 或检测状态。</p><button type="button" className="button small" onClick={resetFilters}>清除筛选</button></div>
         ) : (
           <div className="proxy-list">{visibleProxies.map((proxy) => {
             const health = proxyHealth[proxy.id];
+            const statusHealth = statusById[proxy.id];
+            const latestIsFull = health === statusHealth;
+            const latencyLabel = proxyLatencyLabel(statusHealth);
             const riskTone = health?.risk?.status === 'high' ? 'danger' : health?.risk?.status === 'caution' || health?.risk?.status === 'unknown' ? 'warning' : '';
             const usage = usageByProxy.get(proxy.id);
             const environmentNames = usage?.environmentNames ?? [];
@@ -332,9 +340,11 @@ export function ProxiesPage() {
                       <Icon name="layers" size={10} /><span>{usageText}</span>
                     </div>
                   </div>
-                  <span className={`status-pill ${health ? health.reachable ? 'success' : 'danger' : ''}`}><span className="status-dot" />{health ? health.reachable ? '连接可用' : '连接异常' : '尚未检测'}</span>
+                  <span className={`status-pill ${statusHealth ? statusHealth.reachable ? 'success' : 'danger' : ''}`}><span className="status-dot" />{statusHealth ? statusHealth.reachable ? '连接可用' : '连接异常' : '尚未检测'}</span>
+                  {latencyLabel && <span className={`proxy-latency ${statusHealth?.reachable ? 'success' : 'danger'}`}
+                    title={statusHealth ? `最近检测 · ${formatCheckedAt(statusHealth.checkedAt)}` : undefined}>{latencyLabel}</span>}
                   <div className="proxy-actions">
-                    <button type="button" className="button small" aria-label={`全量检测 ${proxy.label}`} onClick={() => void check(proxy.id)} disabled={checking[proxy.id] || batchChecking}><Icon name="activity" size={12} />{checking[proxy.id] ? '检测中…' : health && !health.reachable ? '重新检测' : '全量检测'}</button>
+                    <button type="button" className="button small" aria-label={`线路检测 ${proxy.label}`} onClick={() => void check(proxy.id)} disabled={checking[proxy.id] || batchChecking}><Icon name="activity" size={12} />{checking[proxy.id] ? '检测中…' : statusHealth && !statusHealth.reachable ? '重新检测' : '线路检测'}</button>
                     {proxy.provider !== 'clash-verge' && <>
                       <button type="button" className="button small" disabled={copying[proxy.id]} onClick={() => void duplicate(proxy)}>{copying[proxy.id] ? '复制中…' : '复制'}</button>
                       <button type="button" className="button small" onClick={() => setEditor(proxy)}>编辑</button>
@@ -346,17 +356,20 @@ export function ProxiesPage() {
                 {checkErrors[proxy.id] && <div className="health-details danger" role="alert">
                   <div className="health-primary"><Icon name="alert" size={14} /><strong>检测失败</strong><span>{checkErrors[proxy.id]}</span></div>
                 </div>}
-                {health && <div className={`health-details ${health.reachable ? '' : 'danger'}`}>
-                  {health.reachable ? <>
+                {statusHealth?.reachable && latestIsFull && health && <div className="health-details">
+                  <>
                     <div className="health-primary"><Icon name="check" size={14} /><strong>出口 {health.exitIp}</strong>{health.geo && <span>{health.geo.country} {health.geo.city ?? ''} · {health.geo.timezone ?? ''}</span>}</div>
                     <div className={`risk-line ${riskTone}`}>{riskText(health)}</div>
                     {health.risk && <div className="health-meta">{health.risk.sources.map((source) => `${SOURCE_LABELS[source.id]}：${source.status === 'clear' ? '未命中' : source.status === 'listed' ? '命中' : '未确认'}`).join(' · ')}</div>}
                     <div className="health-meta">最近检测 · {formatCheckedAt(health.checkedAt)}</div>
                     {health.cache && <div className="health-meta">{health.cache.hit ? '缓存结果' : '实时结果'} · 缓存到期 {new Date(health.cache.expiresAt).toLocaleTimeString()}</div>}
-                  </> : <>
-                    <div className="health-primary"><Icon name="alert" size={14} /><strong>不可达</strong>{health.error && <span>{health.error}</span>}</div>
-                    <div className="health-meta">最近检测 · {formatCheckedAt(health.checkedAt)}</div>
-                  </>}
+                  </>
+                </div>}
+                {statusHealth && !statusHealth.reachable && <div className="health-details danger">
+                  <>
+                    <div className="health-primary"><Icon name="alert" size={14} /><strong>不可达</strong>{statusHealth.error && <span>{statusHealth.error}</span>}</div>
+                    <div className="health-meta">最近检测 · {formatCheckedAt(statusHealth.checkedAt)}</div>
+                  </>
                 </div>}
               </article>
             );

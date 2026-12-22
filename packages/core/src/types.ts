@@ -159,6 +159,9 @@ export interface ProxyHealth {
   error?: string;
 }
 
+/** 完整检测用于出口画像；延迟检测只验证隧道和一次 HTTP 响应。 */
+export type ProxyCheckMode = 'full' | 'latency';
+
 /** 按环境中的实际主备/前置关系检测一条已保存线路。 */
 export interface ProxyRouteCheckInput {
   proxyId: Uuid;
@@ -166,10 +169,12 @@ export interface ProxyRouteCheckInput {
   upstreamId?: Uuid;
   /** 按流量入口 → 出口前一跳排序，不含 proxyId。 */
   upstreamIds?: Uuid[];
+  mode?: ProxyCheckMode;
 }
 
 export interface ProxyCheckManyInput {
   proxyIds: Uuid[];
+  mode?: ProxyCheckMode;
 }
 
 // ---------------------------------------------------------------------------

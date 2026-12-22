@@ -22,6 +22,7 @@ import type {
   Result,
   ProxyCredential,
   ProxyCredentialInput,
+  ProxyCheckMode,
   ProxyHealth,
   ProxyResourceRoute,
   ProfileBatchPlatformUpdate,
@@ -141,7 +142,7 @@ export interface HandlerDeps {
   ipCheckUrl?: string;
   /** 测试注入确定性的链路探测；生产始终使用真实代理健康检查。 */
   probeProxyHealth?: (
-    proxyId: Uuid, forceRefresh: boolean, upstreamSelection?: Uuid | Uuid[],
+    proxyId: Uuid, forceRefresh: boolean, upstreamSelection?: Uuid | Uuid[], mode?: ProxyCheckMode,
   ) => Promise<ProxyHealth>;
   /** 生产环境传 userData/rpa；测试缺省使用仓库已忽略的 data/rpa。 */
   rpaArtifactsDir?: string;
@@ -517,15 +518,16 @@ export function createHandlers(deps: HandlerDeps): Handlers {
     proxyId: Uuid,
     forceRefresh = false,
     upstreamSelection?: Uuid | Uuid[],
+    mode?: ProxyCheckMode,
   ) => {
     const upstreamIds = typeof upstreamSelection === 'string'
       ? normalizeUpstreamIds([upstreamSelection])
       : normalizeUpstreamIds(upstreamSelection);
     if (proxyId !== LOCAL_BACKUP_PROXY_ID) requireProfileProxy(proxyId);
     if (deps.probeProxyHealth) {
-      return deps.probeProxyHealth(proxyId, forceRefresh, compatUpstreamSelection(upstreamIds));
+      return deps.probeProxyHealth(proxyId, forceRefresh, compatUpstreamSelection(upstreamIds), mode);
     }
-    return healthCache.get(proxyId, async () => {
+    const load = async () => {
       const resolved = await resolveDesktopProxy(deps, proxyId, upstreamIds);
       const { upstreams, fallbackUpstream, release, ...endpoint } = resolved;
       try {
@@ -547,26 +549,35 @@ export function createHandlers(deps: HandlerDeps): Handlers {
         const options = upstreams && upstreams.length > 1
           ? { upstreams, fallbackUpstream }
           : { upstream: upstreams?.[0], fallbackUpstream };
-        return await proxyManager.check(credential, endpoint.password, options);
+        return await proxyManager.check(credential, endpoint.password, {
+          ...options,
+          ...(mode === 'latency' ? { latencyOnly: true, timeoutMs: 5000 } : {}),
+        });
       } finally {
         await release?.();
       }
-    }, forceRefresh, upstreamIds);
+    };
+    // 延迟结果不含出口画像，不能写入完整健康缓存，也不能覆盖列表中的完整检测状态。
+    if (mode === 'latency') return load();
+    return healthCache.get(proxyId, load, forceRefresh, upstreamIds);
   };
 
   /** 用户主动检测需要看到“不可用”结果；启动闸门等内部调用仍接收异常。 */
   const checkSavedProxy = async (
     proxyId: Uuid,
     upstreamSelection?: Uuid | Uuid[],
+    mode?: ProxyCheckMode,
   ): Promise<ProxyHealth> => {
+    const started = Date.now();
     try {
-      return await getProxyHealth(proxyId, true, upstreamSelection);
+      return await getProxyHealth(proxyId, true, upstreamSelection, mode);
     } catch (error) {
       if (isShadowEdgeError(error) && error.code === 'E_PROXY_UNREACHABLE') {
         return {
           proxyId,
           checkedAt: new Date().toISOString(),
           reachable: false,
+          latencyMs: Date.now() - started,
           error: error.message,
         };
       }
@@ -2085,23 +2096,33 @@ export function createHandlers(deps: HandlerDeps): Handlers {
       deps.emit('proxy:health', health);
       return health;
     },
-    'proxy:checkMany': async ({ proxyIds }) => {
+    'proxy:checkMany': async ({ proxyIds, mode }) => {
       if (!Array.isArray(proxyIds) || proxyIds.some((id) => typeof id !== 'string' || !id)) {
         throw new ShadowEdgeError('E_PROXY_INVALID', '批量检测的代理列表无效');
       }
+      if (mode !== undefined && mode !== 'full' && mode !== 'latency') {
+        throw new ShadowEdgeError('E_PROXY_INVALID', '检测模式无效');
+      }
       const ids = [...new Set(proxyIds)];
       return settleConcurrent(ids, async (id) => {
-        const health = await checkSavedProxy(id);
-        deps.emit('proxy:health', health);
+        const health = await checkSavedProxy(id, undefined, mode);
+        if (mode === 'latency') deps.emit('proxy:latency', health);
+        else deps.emit('proxy:health', health);
         return health;
       }, 3);
     },
-    'proxy:checkRoute': async ({ proxyId, upstreamId, upstreamIds }) => {
+    'proxy:checkRoute': async ({ proxyId, upstreamId, upstreamIds, mode }) => {
       const chain = selectedUpstreamIds({ proxyUpstreamIds: upstreamIds, proxyUpstreamId: upstreamId });
       requireProfileRoute(proxyId, chain, '线路');
-      const health = await checkSavedProxy(proxyId, chain);
+      if (mode !== undefined && mode !== 'full' && mode !== 'latency') {
+        throw new ShadowEdgeError('E_PROXY_INVALID', '检测模式无效');
+      }
+      const health = await checkSavedProxy(proxyId, chain, mode);
       // 带前置的结果属于特定环境链路，不能覆盖代理库中该出口的独立检测状态。
-      if (chain.length === 0) deps.emit('proxy:health', health);
+      if (chain.length === 0) {
+        if (mode === 'latency') deps.emit('proxy:latency', health);
+        else deps.emit('proxy:health', health);
+      }
       return health;
     },
     'proxy:checkDraft': async (input) => {

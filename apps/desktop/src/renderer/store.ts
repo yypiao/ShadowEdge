@@ -34,6 +34,7 @@ interface AppState {
   groups: ProfileGroup[];
   proxies: ProxyCredential[];
   proxyHealth: Record<string, ProxyHealth>;
+  proxyLatency: Record<string, ProxyHealth>;
   proxyRoutes: Record<string, ProfileProxyStatus>;
   rpaRuns: RpaRun[];
   sidebar: SidebarTab;
@@ -47,6 +48,7 @@ interface AppState {
   setGroups: (groups: ProfileGroup[]) => void;
   setProxies: (proxies: ProxyCredential[]) => void;
   setProxyHealth: (health: ProxyHealth) => void;
+  setProxyLatency: (health: ProxyHealth) => void;
   clearProxyHealth: (proxyId: string) => void;
   setProxyRoute: (status: ProfileProxyStatus) => void;
   setRpaRuns: (runs: RpaRun[]) => void;
@@ -68,6 +70,7 @@ export const useStore = create<AppState>((set, get) => ({
   groups: [],
   proxies: [],
   proxyHealth: {},
+  proxyLatency: {},
   proxyRoutes: {},
   rpaRuns: [],
   sidebar: 'profiles',
@@ -83,12 +86,18 @@ export const useStore = create<AppState>((set, get) => ({
   setProfiles: (profiles) => set({ profiles }),
   setGroups: (groups) => set({ groups }),
   setProxies: (proxies) => set({ proxies }),
-  setProxyHealth: (health) =>
-    set((state) => ({ proxyHealth: { ...state.proxyHealth, [health.proxyId]: health } })),
+  setProxyHealth: (health) => set((state) => ({
+    proxyHealth: { ...state.proxyHealth, [health.proxyId]: health },
+    proxyLatency: { ...state.proxyLatency, [health.proxyId]: health },
+  })),
+  setProxyLatency: (health) =>
+    set((state) => ({ proxyLatency: { ...state.proxyLatency, [health.proxyId]: health } })),
   clearProxyHealth: (proxyId) => set((state) => {
     const next = { ...state.proxyHealth };
+    const nextLatency = { ...state.proxyLatency };
     delete next[proxyId];
-    return { proxyHealth: next };
+    delete nextLatency[proxyId];
+    return { proxyHealth: next, proxyLatency: nextLatency };
   }),
   setProxyRoute: (status) =>
     set((state) => ({ proxyRoutes: { ...state.proxyRoutes, [status.profileId]: status } })),

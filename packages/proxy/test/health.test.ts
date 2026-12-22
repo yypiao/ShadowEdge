@@ -138,4 +138,30 @@ describe('代理健康检查', () => {
       }),
     ).rejects.toMatchObject({ code: 'E_PROXY_UNREACHABLE', retryable: true });
   });
+
+  it('延迟检测只请求一次测速地址，不查询出口 IP 与黑名单', async () => {
+    let requests = 0;
+    let riskChecks = 0;
+    const health = await checkProxyHealth(cred, undefined, {
+      latencyOnly: true,
+      riskInspector: async () => {
+        riskChecks += 1;
+        return clearSources;
+      },
+      fetchJson: async (_c, _p, endpoint) => {
+        requests += 1;
+        expect(endpoint.host).toBe('www.gstatic.com');
+        expect(endpoint.path).toBe('/generate_204');
+        return { status: 204, body: '' };
+      },
+    });
+
+    expect(requests).toBe(1);
+    expect(riskChecks).toBe(0);
+    expect(health).toMatchObject({ proxyId: 'px1', reachable: true });
+    expect(health.latencyMs).toEqual(expect.any(Number));
+    expect(health.exitIp).toBeUndefined();
+    expect(health.geo).toBeUndefined();
+    expect(health.risk).toBeUndefined();
+  });
 });

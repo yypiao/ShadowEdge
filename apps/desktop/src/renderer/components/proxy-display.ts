@@ -1,4 +1,4 @@
-import type { ProxyCredential } from '@shadowedge/core';
+import type { ProxyCredential, ProxyHealth } from '@shadowedge/core';
 import { LOCAL_BACKUP_PROXY_ID } from '@shadowedge/core/proxy';
 
 export function proxyTypeLabel(proxy: ProxyCredential): string | undefined {
@@ -16,6 +16,17 @@ export function proxyOptionLabel(
   }
   const exit = `${showProtocol ? `${proxy.protocol}://` : ''}${proxy.host}:${proxy.port}`;
   return `${proxy.label} · ${exit}`;
+}
+
+/** 代理管理、环境下拉和行内检测共用同一延迟文案。 */
+export function proxyLatencyLabel(health: ProxyHealth | undefined): string | undefined {
+  if (!health) return undefined;
+  if (!health.reachable) {
+    return health.latencyMs === undefined
+      ? '超时'
+      : `超时 ${Math.round(health.latencyMs)} ms`;
+  }
+  return health.latencyMs === undefined ? '延迟未知' : `延迟 ${Math.round(health.latencyMs)} ms`;
 }
 
 function maskedHost(host: string): string {

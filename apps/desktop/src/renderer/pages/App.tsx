@@ -38,7 +38,7 @@ const NAV_SECTIONS: ReadonlyArray<{
 
 export function App() {
   const { sidebar, setSidebar, profiles, proxies, rpaRuns, setProfiles, setGroups, setProxies,
-    setProxyHealth, setProxyRoute, setRpaRuns, toast } = useStore();
+    setProxyHealth, setProxyLatency, setProxyRoute, setRpaRuns, toast } = useStore();
   const [initialLoad, setInitialLoad] = useState<InitialLoad>({ status: 'loading' });
   const [notificationCenterOpen, setNotificationCenterOpen] = useState(false);
   const unreadNotificationCount = useStore((state) => state.notifications.filter((item) => !item.read).length);
@@ -74,12 +74,13 @@ export function App() {
         }));
       }),
       window.shadowedge.on['proxy:health'](setProxyHealth),
+      window.shadowedge.on['proxy:latency'](setProxyLatency),
       window.shadowedge.on['proxy:routeChanged'](setProxyRoute),
       window.shadowedge.on['app:toast']((payload) => toast(payload.level, payload.message, { source: 'profiles' })),
       window.shadowedge.on['configurationBinding:changed'](() => { void loadInitialData(true); }),
     ];
     return () => unsubscribers.forEach((unsubscribe) => unsubscribe());
-  }, [loadInitialData, setProxyHealth, setProxyRoute, toast]);
+  }, [loadInitialData, setProxyHealth, setProxyLatency, setProxyRoute, toast]);
 
   const hasActiveRpaRuns = rpaRuns.some((run) => run.status === 'queued' || run.status === 'running');
   useEffect(() => {

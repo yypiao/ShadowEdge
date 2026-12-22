@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { LOCAL_BACKUP_PROXY_ID, type ProxyCredential } from '@shadowedge/core';
-import { localProxyRouteLabel, proxyOptionLabel, proxyRouteLabel } from '../src/renderer/components/proxy-display.js';
+import { LOCAL_BACKUP_PROXY_ID, type ProxyCredential, type ProxyHealth } from '@shadowedge/core';
+import {
+  localProxyRouteLabel, proxyLatencyLabel, proxyOptionLabel, proxyRouteLabel,
+} from '../src/renderer/components/proxy-display.js';
 
 function proxy(id: string, label: string): ProxyCredential {
   return {
@@ -39,5 +41,19 @@ describe('固定代理链路展示', () => {
     expect(localProxyRouteLabel(proxies)).toBe('本地代理 · 系统自动发现');
     expect(localProxyRouteLabel(proxies, primary.id)).toBe('本地代理 · 德国静态 → 系统自动发现');
     expect(localProxyRouteLabel([], primary.id)).toBe('本地代理 · 前置代理不可用 → 系统自动发现');
+  });
+});
+
+describe('代理延迟文案', () => {
+  const base: ProxyHealth = {
+    proxyId: 'px1', checkedAt: '2026-12-22T00:00:00.000Z', reachable: true,
+  };
+
+  it('成功、超时和缺少延迟时使用统一格式', () => {
+    expect(proxyLatencyLabel({ ...base, latencyMs: 95.6 })).toBe('延迟 96 ms');
+    expect(proxyLatencyLabel({ ...base, reachable: false, latencyMs: 12004 })).toBe('超时 12004 ms');
+    expect(proxyLatencyLabel({ ...base, reachable: false })).toBe('超时');
+    expect(proxyLatencyLabel(base)).toBe('延迟未知');
+    expect(proxyLatencyLabel(undefined)).toBeUndefined();
   });
 });

@@ -333,6 +333,7 @@ export interface IpcEvents {
   'configurationBinding:changed': LocalConfigurationBindingView;
   'profile:status': { profileId: Uuid; status: BrowserProfile['status']; detail?: string };
   'proxy:health': ProxyHealth;
+  'proxy:latency': ProxyHealth;
   'proxy:routeChanged': ProfileProxyStatus;
   'rpa:progress': { runId: Uuid; step: string; percent: number };
   'sync:progress': { profileId: Uuid; percent: number };
@@ -481,6 +482,7 @@ export const IPC_EVENTS: IpcEventName[] = [
   'configurationBinding:changed',
   'profile:status',
   'proxy:health',
+  'proxy:latency',
   'proxy:routeChanged',
   'rpa:progress',
   'sync:progress',

@@ -156,6 +156,7 @@ export const IPC_EVENT_ACCESS_RULES: Readonly<Record<IpcEventName, IpcAccessRule
   'configurationBinding:changed': LOCAL,
   'profile:status': resource('profile:read'),
   'proxy:health': resource('proxy:read'),
+  'proxy:latency': resource('proxy:read'),
   'proxy:routeChanged': resource('profile:read'),
   'rpa:progress': resource('rpa:read'),
   'sync:progress': AUTHENTICATED,

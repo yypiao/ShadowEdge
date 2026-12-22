@@ -407,7 +407,10 @@ body:has(.dialog-backdrop) .toast-stack .toast:not(:last-child) { display: none;
 .proxy-usage span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .proxy-usage.unused { color: #a0a8b5; }
 .proxy-actions { display: flex; align-items: center; gap: 6px; margin-left: 5px; }
-.proxy-section-summary { display: flex; align-items: center; gap: 10px; }
+.proxy-latency { flex: 0 0 auto; min-width: 76px; color: #7b8496; font-size: 10px; font-variant-numeric: tabular-nums; text-align: right; white-space: nowrap; }
+.proxy-latency.success { color: #287d61; }
+.proxy-latency.danger { color: #bf4e5b; }
+.proxy-section-summary { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px 10px; }
 .proxy-filter-bar { display: flex; align-items: center; gap: 9px; margin: -3px 0 14px; padding: 11px 12px; border-radius: 9px; background: #f7f8fb; }
 .proxy-filter-bar .search-field { flex: 1 1 280px; max-width: 460px; }
 .proxy-search-field .input { padding-right: 58px; }
@@ -440,8 +443,14 @@ body:has(.dialog-backdrop) .toast-stack .toast:not(:last-child) { display: none;
 .proxy-check-message.danger { color: #bf4e5b; }
 .proxy-check-message.pending { color: #717d93; }
 .proxy-select-field { min-width: 0; }
+.proxy-select-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; margin-top: 5px; }
 .proxy-quick-toggle { margin-top: 5px; padding: 0 !important; border: 0 !important; color: #6170cc !important; background: transparent !important; font-size: 10px !important; line-height: 1.5; }
+.proxy-select-tools .proxy-quick-toggle { margin-top: 0; }
 .proxy-quick-toggle:hover:not(:disabled) { color: #4858bd !important; background: transparent !important; text-decoration: underline; }
+.proxy-batch-latency-toggle { display: inline-flex; align-items: center; gap: 4px; padding: 0 !important; border: 0 !important; color: #6170cc !important; background: transparent !important; font-size: 10px !important; line-height: 1.5; cursor: pointer; }
+.proxy-batch-latency-toggle:hover:not(:disabled) { color: #4858bd !important; text-decoration: underline; }
+.proxy-batch-latency-toggle:disabled { cursor: wait; opacity: .7; }
+.proxy-batch-progress { margin-top: 4px; line-height: 1.55; }
 .proxy-quick-form { display: grid; gap: 8px; margin-top: 7px; padding: 10px; border: 1px solid #e2e6f2; border-radius: 8px; background: #f7f8fc; }
 .proxy-quick-grid {
   display: grid; grid-template-columns: 82px minmax(150px, 1fr) 96px; gap: 8px;
@@ -742,7 +751,8 @@ body:has(.dialog-backdrop) .toast-stack .toast:not(:last-child) { display: none;
   .settings-layout { grid-template-columns: 1fr; }
   .settings-nav { position: static; display: flex; padding: 0; }
 }
-.dialog-panel button { min-height: 34px; padding: 7px 13px !important; border: 1px solid #dce0e8 !important; color: #596276 !important; background: #fff !important; font-size: 11px; }
+/* 图标和色板使用固定尺寸，不能套用普通按钮的水平内边距与白色背景。 */
+.dialog-panel button:where(:not(.profile-appearance-choice)) { min-height: 34px; padding: 7px 13px !important; border: 1px solid #dce0e8 !important; color: #596276 !important; background: #fff !important; font-size: 11px; }
 .dialog-panel button.primary, .dialog-panel button[type="submit"] { border-color: var(--accent) !important; color: #fff !important; background: var(--accent) !important; }
 .dialog-panel button.primary:hover:not(:disabled), .dialog-panel button[type="submit"]:hover:not(:disabled) { background: var(--accent-dark) !important; }
 .dialog-panel input:not([type="checkbox"]), .dialog-panel select { height: 35px; padding: 7px 10px !important; }
@@ -811,21 +821,29 @@ body:has(.dialog-backdrop) .toast-stack .toast:not(:last-child) { display: none;
 .profile-appearance-controls > label { color: #596175; font-size: 11px; }
 .profile-appearance-controls input { width: 100%; margin-top: 5px; padding: 8px 9px; border: 1px solid #d8dce6; border-radius: 6px; background: #fff; box-sizing: border-box; }
 .profile-appearance-option { display: flex; align-items: center; gap: 12px; color: #596175; font-size: 11px; }
-.profile-appearance-option > span { flex: 0 0 30px; }
+.profile-appearance-option > span { flex: 0 0 36px; white-space: nowrap; }
+.profile-appearance-icon-option { align-items: flex-start; }
+.profile-appearance-icon-option > span { line-height: 29px; }
 .profile-icon-options, .profile-color-options { display: flex; flex-wrap: wrap; gap: 5px; }
 .profile-icon-options button {
-  display: grid; place-items: center; width: 29px; height: 29px; padding: 0; border: 1px solid #dfe2ea;
-  border-radius: 7px; background: #fff; font-size: 15px; cursor: pointer;
+  display: inline-grid; place-items: center; flex: 0 0 29px; width: 29px; height: 29px; min-height: 0;
+  padding: 0; border: 1px solid #dfe2ea; border-radius: 7px; background: #fff;
+  font-size: 15px; line-height: 1; cursor: pointer;
 }
 .profile-icon-options button[aria-pressed="true"] { border-color: #7180e5; background: #eef0ff; box-shadow: 0 0 0 2px rgba(101, 116, 232, .12); }
 .profile-icon-options .profile-chrome-mark { width: 19px; height: 19px; }
 .profile-icon-options .profile-chrome-mark > span { width: 7px; height: 7px; border-width: 2px; }
-.profile-color-options button { width: 22px; height: 22px; padding: 0; border: 2px solid #fff; border-radius: 50%; color: #fff; font-size: 11px; box-shadow: 0 0 0 1px #dce0e8; cursor: pointer; }
+.profile-color-options button {
+  display: inline-grid; place-items: center; flex: 0 0 22px; width: 22px; height: 22px; min-height: 0;
+  padding: 0; border: 2px solid #fff; border-radius: 50%; color: #fff; font-size: 11px;
+  line-height: 1; box-shadow: 0 0 0 1px #dce0e8; cursor: pointer;
+}
 .profile-color-options button[aria-pressed="true"] { box-shadow: 0 0 0 2px #313a50; }
 .profile-appearance-note { margin: 12px 0 0; color: #9299a9; font-size: 10px; line-height: 1.5; }
 @media (max-width: 560px) {
   .profile-appearance-body { align-items: flex-start; gap: 12px; }
   .profile-appearance-option { align-items: flex-start; flex-direction: column; gap: 6px; }
+  .profile-appearance-icon-option > span { line-height: normal; }
 }
 
 .profile-view-tabs { display: inline-flex; gap: 4px; margin-bottom: 14px; padding: 4px; border-radius: 9px; background: #f1f3f8; }

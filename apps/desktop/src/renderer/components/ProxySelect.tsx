@@ -2,8 +2,9 @@ import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent } f
 import type { ClashVergeNode, ProxyCredential, ProxyProtocol } from '@shadowedge/core';
 import { DIRECT_PROXY_ID, LOCAL_BACKUP_PROXY_ID } from '@shadowedge/core/proxy';
 import { errorMessage, toastError, useStore } from '../store.js';
-import { proxyOptionLabel } from './proxy-display.js';
+import { proxyLatencyLabel, proxyOptionLabel } from './proxy-display.js';
 import { ProxyCheckControl } from './ProxyCheckControl.js';
+import { Icon } from './Icon.js';
 
 const CLASH_PREFIX = 'clash-verge-node:';
 
@@ -47,17 +48,31 @@ export function ProxySelect({
   const [password, setPassword] = useState('');
   const [label, setLabel] = useState('');
   const [quickError, setQuickError] = useState('');
+  const [latencyBatch, setLatencyBatch] = useState<{ done: number; total: number }>();
   const quickSavingRef = useRef(false);
+  const latencyBatchRunningRef = useRef(false);
+  const latencyBatchPending = useRef<Set<string>>(new Set());
   const quickToggleRef = useRef<HTMLButtonElement>(null);
   const quickWasOpenRef = useRef(false);
   const setProxies = useStore((state) => state.setProxies);
+  const proxyLatency = useStore((state) => state.proxyLatency);
+  const setProxyLatency = useStore((state) => state.setProxyLatency);
   const excluded = new Set([...excludeIds, ...(excludeId ? [excludeId] : [])]);
+  const selectableProxies = proxies.filter((proxy) => !excluded.has(proxy.id));
   const upstreamIds = checkUpstreamIds ?? (checkUpstreamId ? [checkUpstreamId] : []);
 
   useEffect(() => {
     if (quickWasOpenRef.current && !quickOpen) quickToggleRef.current?.focus();
     quickWasOpenRef.current = quickOpen;
   }, [quickOpen]);
+
+  useEffect(() => window.shadowedge.on['proxy:latency']((health) => {
+    if (!latencyBatchPending.current.delete(health.proxyId)) return;
+    setLatencyBatch((current) => current ? {
+      ...current,
+      done: Math.min(current.total, current.done + 1),
+    } : current);
+  }), []);
 
   const resetQuick = (): void => {
     setQuickOpen(false);
@@ -136,6 +151,45 @@ export function ProxySelect({
     }
   };
 
+  const checkAllLatency = async (): Promise<void> => {
+    if (latencyBatchRunningRef.current) return;
+    // “全部”始终指代理库，不因当前主备/链路排除项或下拉筛选而漏检。
+    const ids = proxies.map((proxy) => proxy.id);
+    if (ids.length === 0) {
+      useStore.getState().toast('info', '暂无可检测的已添加代理', { source: 'profiles' });
+      return;
+    }
+    latencyBatchRunningRef.current = true;
+    latencyBatchPending.current = new Set(ids);
+    setLatencyBatch({ done: 0, total: ids.length });
+    let unavailable = 0;
+    let failed = 0;
+    try {
+      const results = await window.shadowedge.api['proxy:checkMany']({
+        proxyIds: ids,
+        mode: 'latency',
+      });
+      for (const result of results) {
+        if (result.ok) {
+          setProxyLatency(result.value);
+          if (!result.value.reachable) unavailable += 1;
+        } else {
+          failed += 1;
+        }
+      }
+      const level = unavailable > 0 || failed > 0 ? 'warn' : 'info';
+      useStore.getState().toast(level,
+        `延迟检测完成：${ids.length} 条线路，超时 ${unavailable} 条，检测失败 ${failed} 条`,
+        { source: 'profiles' });
+    } catch (error) {
+      toastError(error);
+    } finally {
+      latencyBatchRunningRef.current = false;
+      latencyBatchPending.current.clear();
+      setLatencyBatch(undefined);
+    }
+  };
+
   const onQuickKeyDown = (event: KeyboardEvent<HTMLDivElement>): void => {
     if (event.key === 'Enter') {
       // 按钮自身的 Enter/Space 应由浏览器处理，尤其不能让“取消”变成保存。
@@ -157,7 +211,7 @@ export function ProxySelect({
         style={style}
         value={value}
         disabled={busy}
-        onChange={(event) => { void change(event.target.value); }}
+        onChange={(event) => void change(event.target.value)}
       >
         {keepValue !== undefined && <option value={keepValue}>{keepLabel ?? '保持不变'}</option>}
         <option value={directValue}>{directLabel}</option>
@@ -165,8 +219,11 @@ export function ProxySelect({
           <option value={LOCAL_BACKUP_PROXY_ID}>本地代理（系统自动发现）</option>
         )}
         <optgroup label="已添加代理">
-          {proxies.filter((proxy) => !excluded.has(proxy.id)).map((proxy) => (
-            <option key={proxy.id} value={proxy.id}>{proxyOptionLabel(proxy, showProtocol)}</option>
+          {selectableProxies.map((proxy) => (
+            <option key={proxy.id} value={proxy.id}>
+              {proxyOptionLabel(proxy, showProtocol)}
+              {proxyLatency[proxy.id] ? ` · ${proxyLatencyLabel(proxyLatency[proxy.id])}` : ''}
+            </option>
           ))}
         </optgroup>
         <optgroup label={clashLoading ? 'Clash Verge 节点读取中…' : '从 Clash Verge 添加（每个环境独立线路）'}>
@@ -177,17 +234,40 @@ export function ProxySelect({
           ))}
         </optgroup>
       </select>
-      {allowQuickCreate && !quickOpen && (
-        <button
-          ref={quickToggleRef}
-          type="button"
-          className="proxy-quick-toggle"
-          disabled={busy}
-          onClick={openQuick}
-        >
-          ＋ 直接填写代理 IP / 端口
-        </button>
-      )}
+      <div className="proxy-select-tools">
+        {allowQuickCreate && !quickOpen && (
+          <button
+            ref={quickToggleRef}
+            type="button"
+            className="proxy-quick-toggle"
+            disabled={busy}
+            onClick={openQuick}
+          >
+            ＋ 直接填写代理 IP / 端口
+          </button>
+        )}
+        {showCheck && (
+          <button
+            type="button"
+            className="proxy-batch-latency-toggle"
+            aria-label={`全部延迟检测${ariaLabel}`}
+            aria-busy={latencyBatch !== undefined}
+            disabled={busy || latencyBatch !== undefined}
+            title="并发检测代理库中全部已添加线路，不影响当前编辑"
+            onClick={() => void checkAllLatency()}
+          >
+            {latencyBatch
+              ? <span className="loading-spinner proxy-check-spinner" aria-hidden="true" />
+              : <Icon name="activity" size={12} />}
+            {latencyBatch
+              ? `全部检测中… ${latencyBatch.done}/${latencyBatch.total}`
+              : '全部延迟检测'}
+          </button>
+        )}
+      </div>
+      {latencyBatch && <div className="form-hint proxy-batch-progress" role="status">
+        正在检测全部已添加线路，已完成 {latencyBatch.done}/{latencyBatch.total}；检测期间仍可切换代理或编辑环境。新 Clash 节点需先添加。
+      </div>}
       {busy && !quickOpen && (
         <div className="form-hint" role="status">正在保存节点引用，不会复制订阅凭据…</div>
       )}
@@ -247,11 +327,17 @@ export function ProxySelect({
       {showCheck && value && value !== DIRECT_PROXY_ID && value !== directValue && value !== keepValue && (
         <ProxyCheckControl
           ariaLabel={`全量检测${ariaLabel}`}
+          latencyAriaLabel={`延迟检测${ariaLabel}`}
           resetKey={`${value}\0${upstreamIds.join('\0')}`}
           disabled={busy}
           check={() => window.shadowedge.api['proxy:checkRoute']({
             proxyId: value,
             upstreamIds,
+          })}
+          latencyCheck={() => window.shadowedge.api['proxy:checkRoute']({
+            proxyId: value,
+            upstreamIds,
+            mode: 'latency',
           })}
         />
       )}

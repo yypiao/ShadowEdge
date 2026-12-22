@@ -69,13 +69,14 @@ export function ProfileAppearanceEditor({ value, fallbackName, onChange }: Props
               onChange={(event) => onChange({ ...appearance, label: event.target.value })}
             />
           </label>
-          <div className="profile-appearance-option">
+          <div className="profile-appearance-option profile-appearance-icon-option">
             <span>图标</span>
             <div className="profile-icon-options" role="group" aria-label="实例图标">
               {PROFILE_APPEARANCE_ICONS.map((icon) => (
                 <button
                   type="button"
                   key={icon}
+                  className="profile-appearance-choice"
                   aria-label={PROFILE_APPEARANCE_ICON_LABELS[icon]}
                   aria-pressed={appearance.icon === icon}
                   title={PROFILE_APPEARANCE_ICON_LABELS[icon]}
@@ -97,6 +98,7 @@ export function ProfileAppearanceEditor({ value, fallbackName, onChange }: Props
                 <button
                   type="button"
                   key={color}
+                  className="profile-appearance-choice"
                   aria-label={`主题色 ${color}`}
                   aria-pressed={appearance.color === color}
                   title={color}
