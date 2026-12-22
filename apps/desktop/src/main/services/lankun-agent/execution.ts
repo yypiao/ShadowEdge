@@ -384,8 +384,11 @@ export class ExecutionRunner {
       }
 
       if (!confirmedSubmission && command.operationType === 'generation_submit') {
-        if (submissionAssessment?.possibleUnknown ||
-          this.submissionMayHaveOccurred(command, wal, run, generationResult)) {
+        const definitiveRejection = generationResult.submitted === false &&
+          generationResult.definitive_rejection === true &&
+          submissionAssessment?.possibleUnknown === false;
+        if (!definitiveRejection && (submissionAssessment?.possibleUnknown ||
+          this.submissionMayHaveOccurred(command, wal, run, generationResult))) {
           outcome = 'result_unknown';
           failure = new ExecutionFailure(
             'result_unknown',
@@ -398,7 +401,7 @@ export class ExecutionRunner {
               external_generation_task_id: submissionAssessment?.taskId,
             },
           );
-        } else if (recovery && wal.bridgeRunId && outcome === 'retry') {
+        } else if (!definitiveRejection && recovery && wal.bridgeRunId && outcome === 'retry') {
           outcome = 'result_unknown';
           failure = new ExecutionFailure(
             'result_unknown',

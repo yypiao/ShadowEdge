@@ -893,6 +893,41 @@ describe('Lankun generation operations', () => {
     });
   });
 
+  it('平台明确拒绝且无任务证据时不因 submission intent 改判 result_unknown', async () => {
+    const rejection = {
+      submitted: false,
+      definitive_rejection: true,
+      status: 'failed',
+      rejection_code: 'TIKTOK_AI_DAILY_CREDIT_LIMIT',
+      error: {
+        code: 'TIKTOK_AI_DAILY_CREDIT_LIMIT',
+        message: 'daily AI credit limit reached',
+      },
+    };
+    const run: LankunRunView = {
+      id: 'run-submit-rejected',
+      status: 'succeeded',
+      outputs: {
+        step: 'submit_generation',
+        generation_result: JSON.stringify(rejection),
+      },
+      artifacts: [],
+    };
+    const result = await execute('generation_submit', run, {
+      walState: {
+        bridgeRunId: 'run-submit-rejected',
+        finalClickPermitGranted: true,
+      },
+    });
+
+    expect(result.completeBody).toMatchObject({
+      outcome: 'needs_attention',
+      step: 'submit_generation',
+      generation_result: rejection,
+      error: { code: 'TIKTOK_AI_DAILY_CREDIT_LIMIT' },
+    });
+  });
+
   it('submit 失败但 outputs 明确 submitted=true 时仍按成功上报', async () => {
     const run: LankunRunView = {
       id: 'run-submitted',
