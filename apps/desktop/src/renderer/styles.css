@@ -410,6 +410,8 @@ body:has(.dialog-backdrop) .toast-stack .toast:not(:last-child) { display: none;
 .proxy-section-summary { display: flex; align-items: center; gap: 10px; }
 .proxy-filter-bar { display: flex; align-items: center; gap: 9px; margin: -3px 0 14px; padding: 11px 12px; border-radius: 9px; background: #f7f8fb; }
 .proxy-filter-bar .search-field { flex: 1 1 280px; max-width: 460px; }
+.proxy-search-field .input { padding-right: 58px; }
+.search-shortcut { position: absolute; top: 50%; right: 10px; padding: 2px 5px; border: 1px solid #e1e4ec; border-radius: 4px; color: #939baa; background: #fff; font-family: inherit; font-size: 9px; line-height: 1.35; transform: translateY(-50%); pointer-events: none; }
 .proxy-filter-bar .toolbar-select { width: 140px; }
 .proxy-filter-result { margin-left: auto; color: #98a0af; font-size: 10px; white-space: nowrap; }
 .route-banner { display: flex; align-items: center; gap: 7px; margin: 0 17px 13px; padding: 8px 10px; border-radius: 7px; color: #6272bd; background: #f2f4fd; font-size: 9px; }

@@ -36,12 +36,19 @@ export function filterProxies(
       return false;
     }
     if (!keyword) return true;
+    const health = healthById[proxy.id];
+    const endpoint = `${proxy.host}:${proxy.port}`;
+    const urlEndpoint = proxy.host.includes(':') ? `[${proxy.host}]:${proxy.port}` : endpoint;
     const searchable = [
       proxy.label,
       proxy.host,
       String(proxy.port),
+      endpoint,
+      urlEndpoint,
+      `${proxy.protocol}://${urlEndpoint}`,
       proxy.protocol,
       proxy.externalRef ?? '',
+      health?.exitIp ?? '',
       ...(usageByProxy?.get(proxy.id)?.environmentNames ?? []),
     ].join('\n').toLocaleLowerCase();
     return searchable.includes(keyword);

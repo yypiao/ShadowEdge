@@ -205,6 +205,15 @@ export class ProfileRepository {
     return row ? rowToProfile(row) : undefined;
   }
 
+  /** 删除被引用代理时也要清理回收站环境，避免恢复后重新出现悬空线路。 */
+  listAllIncludingDeleted(): BrowserProfile[] {
+    return allRows<ProfileRow>(
+      this.handle.db,
+      'SELECT * FROM profiles WHERE workspace_id = ? ORDER BY created_at ASC, id ASC',
+      this.workspaceId,
+    ).map(rowToProfile);
+  }
+
   listProxyResourceRoutes(profileId: Uuid): ProxyResourceRoute[] {
     return allRows<ProxyResourceRouteRow>(
       this.handle.db,
@@ -240,6 +249,15 @@ export class ProfileRepository {
        WHERE profile_id = ? AND scheme = ? AND host = ? AND port = ?
          AND EXISTS (SELECT 1 FROM profiles p WHERE p.id = profile_id AND p.workspace_id = ?)`,
     ).run(input.profileId, scheme, input.host, input.port ?? (scheme === 'https' ? 443 : 80), this.workspaceId);
+  }
+
+  deleteAllProxyResourceRoutes(profileId: Uuid): number {
+    const result = this.handle.db.prepare(
+      `DELETE FROM profile_proxy_resource_routes
+       WHERE profile_id = ?
+         AND EXISTS (SELECT 1 FROM profiles p WHERE p.id = profile_id AND p.workspace_id = ?)`,
+    ).run(profileId, this.workspaceId);
+    return Number(result.changes);
   }
 
   save(profile: BrowserProfile): void {

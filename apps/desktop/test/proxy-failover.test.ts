@@ -75,7 +75,7 @@ describe('主备代理配置与持久化', () => {
     rmSync(dir, { recursive: true, force: true });
   });
 
-  it('主备配置落库，密码仅按单条 IPC 解密，删除仍被引用的代理会失败', async () => {
+  it('主备配置落库，密码仅按单条 IPC 解密，删除被引用代理时自动解绑并清理固定分流', async () => {
     await handlers['proxy:upsert'](proxy('primary'));
     await handlers['proxy:upsert'](proxy('backup'));
     expect(await handlers['proxy:revealSecret']('primary')).toBe('secret-primary');
@@ -107,18 +107,28 @@ describe('主备代理配置与持久化', () => {
     expect(chain.primary?.proxyId).toBe('primary');
     expect(chain.backup?.proxyId).toBe('backup');
 
-    await expect(handlers['proxy:delete']('primary')).rejects.toMatchObject({ code: 'E_PROXY_IN_USE' });
-    await expect(handlers['proxy:delete']('backup')).rejects.toMatchObject({ code: 'E_PROXY_IN_USE' });
-
-    const cleared = await handlers['profile:update']({
-      id: created.id, patch: { backupProxyId: undefined },
+    await handlers['profile:upsertProxyResourceRoute']({
+      profileId: created.id, host: 'cdn.example.com',
     });
-    expect(cleared.backupProxyId).toBeUndefined();
-    expect(cleared.proxyFailover).toBeUndefined();
     await handlers['proxy:delete']('backup');
     expect(proxies.get('backup')).toBeUndefined();
+    expect(profiles.get(created.id)).toMatchObject({
+      proxyId: 'primary',
+      backupProxyId: undefined,
+      backupProxyUpstreamIds: [],
+      proxyFailover: undefined,
+    });
+    expect(await handlers['profile:listProxyResourceRoutes'](created.id)).toEqual([]);
     await handlers['proxy:upsert']({ ...proxy('primary'), password: '', secretRef: 'vault:proxy-secret' });
     expect(await handlers['proxy:revealSecret']('primary')).toBeUndefined();
+
+    await handlers['proxy:delete']('primary');
+    expect(proxies.get('primary')).toBeUndefined();
+    expect(profiles.get(created.id)).toMatchObject({
+      proxyId: undefined,
+      proxyUpstreamIds: [],
+      backupProxyId: undefined,
+    });
   });
 
   it('允许直连主线路保留备用，并拒绝主备相同、节点级前置以及非法代理', async () => {
@@ -139,7 +149,7 @@ describe('主备代理配置与持久化', () => {
       .rejects.toMatchObject({ code: 'E_PROXY_INVALID' });
   });
 
-  it('主备前置独立落库、参与链路检查并受删除保护', async () => {
+  it('主备前置独立落库、参与链路检查，删除前置时只移除目标节点', async () => {
     for (const id of ['primary', 'backup', 'primary-upstream', 'backup-upstream']) {
       await handlers['proxy:upsert'](proxy(id));
     }
@@ -167,8 +177,16 @@ describe('主备代理配置与持久化', () => {
       { proxyId: 'backup', forceRefresh: true, upstreamId: 'backup-upstream' },
       { proxyId: 'backup-upstream', forceRefresh: true },
     ]);
-    await expect(handlers['proxy:delete']('primary-upstream')).rejects.toMatchObject({ code: 'E_PROXY_IN_USE' });
-    await expect(handlers['proxy:delete']('backup-upstream')).rejects.toMatchObject({ code: 'E_PROXY_IN_USE' });
+    await handlers['proxy:delete']('primary-upstream');
+    await handlers['proxy:delete']('backup-upstream');
+    expect(profiles.get(created.id)).toMatchObject({
+      proxyId: 'primary',
+      proxyUpstreamIds: [],
+      proxyUpstreamId: undefined,
+      backupProxyId: 'backup',
+      backupProxyUpstreamIds: [],
+      backupProxyUpstreamId: undefined,
+    });
     await expect(handlers['profile:create']({
       name: 'self-upstream', proxyId: 'primary', proxyUpstreamId: 'primary',
     })).rejects.toMatchObject({ code: 'E_PROXY_INVALID' });
@@ -176,14 +194,6 @@ describe('主备代理配置与持久化', () => {
       name: 'missing-upstream', proxyId: 'primary', proxyUpstreamId: 'missing',
     })).rejects.toMatchObject({ code: 'E_PROXY_NOT_FOUND' });
 
-    const cleared = await handlers['profile:update']({
-      id: created.id,
-      patch: { proxyUpstreamId: undefined, backupProxyUpstreamId: undefined },
-    });
-    expect(cleared.proxyUpstreamId).toBeUndefined();
-    expect(cleared.backupProxyUpstreamId).toBeUndefined();
-    await handlers['proxy:delete']('primary-upstream');
-    await handlers['proxy:delete']('backup-upstream');
   });
 
   it('手动切回必须绕过健康缓存确认主链路，失败时保持原路由', async () => {
@@ -269,7 +279,12 @@ describe('主备代理配置与持久化', () => {
     await expect(handlers['proxy:upsert'](proxy(DIRECT_PROXY_ID))).rejects.toMatchObject({
       code: 'E_PROXY_INVALID',
     });
-    await expect(handlers['proxy:delete']('primary')).rejects.toMatchObject({ code: 'E_PROXY_IN_USE' });
+    await handlers['proxy:delete']('primary');
+    expect(profiles.get(created.id)).toMatchObject({
+      proxyId: undefined,
+      proxyUpstreamIds: [],
+      backupProxyId: LOCAL_BACKUP_PROXY_ID,
+    });
   });
 
   it('内置本地代理可作为主代理保存，主备前置分别参与链路诊断', async () => {

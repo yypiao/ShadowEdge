@@ -168,4 +168,10 @@ export class ProxyRepository {
   delete(id: Uuid): void {
     this.handle.db.prepare('DELETE FROM proxies WHERE id = ? AND workspace_id = ?').run(id, this.workspaceId);
   }
+
+  clearUpstreamReferences(id: Uuid): void {
+    this.handle.db.prepare(
+      'UPDATE proxies SET upstream_id = NULL WHERE upstream_id = ? AND workspace_id = ?',
+    ).run(id, this.workspaceId);
+  }
 }

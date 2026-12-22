@@ -19,12 +19,23 @@ const proxies = [
 ];
 
 describe('代理线路筛选', () => {
-  it('按名称、主机、端口、协议和节点引用搜索，忽略首尾空格与大小写', () => {
+  it('按名称、主机、IP:端口、出口 IP、协议和节点引用搜索，忽略首尾空格与大小写', () => {
     const byLabel = filterProxies(proxies, {}, { keyword: ' 日本 ', status: 'all' });
     expect(byLabel.map((item) => item.id)).toEqual(['jp-1']);
 
     const byHost = filterProxies(proxies, {}, { keyword: '10.0.0.3', status: 'all' });
     expect(byHost.map((item) => item.id)).toEqual(['eu-1']);
+
+    const byEndpoint = filterProxies(proxies, {}, { keyword: '10.0.0.3:8080', status: 'all' });
+    expect(byEndpoint.map((item) => item.id)).toEqual(['eu-1']);
+
+    const byUrl = filterProxies(proxies, {}, { keyword: 'http://10.0.0.2:8080', status: 'all' });
+    expect(byUrl.map((item) => item.id)).toEqual(['jp-1']);
+
+    const byExitIp = filterProxies(proxies, {
+      'us-1': { ...health('us-1', true), exitIp: '203.0.113.8' },
+    }, { keyword: '203.0.113', status: 'all' });
+    expect(byExitIp.map((item) => item.id)).toEqual(['us-1']);
 
     const byProtocol = filterProxies(proxies, {}, { keyword: 'HTTP', status: 'all' });
     expect(byProtocol).toHaveLength(3);
@@ -35,6 +46,14 @@ describe('代理线路筛选', () => {
     const clash = { ...proxy('clash-1', 'Clash', '127.0.0.1'), externalRef: 'Tokyo-01' };
     const byNodeRef = filterProxies([clash], {}, { keyword: 'tokyo', status: 'all' });
     expect(byNodeRef.map((item) => item.id)).toEqual(['clash-1']);
+  });
+
+  it('IPv6 主机同时支持带括号和不带括号的 IP:端口检索', () => {
+    const ipv6 = { ...proxy('ipv6-1', 'IPv6', '2001:db8::1'), port: 1080 };
+    expect(filterProxies([ipv6], {}, { keyword: '2001:db8::1:1080', status: 'all' }).map((item) => item.id))
+      .toEqual(['ipv6-1']);
+    expect(filterProxies([ipv6], {}, { keyword: '[2001:db8::1]:1080', status: 'all' }).map((item) => item.id))
+      .toEqual(['ipv6-1']);
   });
 
   it('按最近一次检测结果筛选，没有健康记录的线路归为尚未检测', () => {

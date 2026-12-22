@@ -1,16 +1,18 @@
 import { useState, type ReactNode } from 'react';
 import { TeamDialog } from './TeamDialog.js';
+import { errorMessage } from '../store.js';
 
 interface Props {
   title: string;
-  description: ReactNode;
+  description?: ReactNode;
+  children?: ReactNode;
   confirmLabel: string;
   offline?: boolean;
   onClose: () => void;
   onConfirm: () => Promise<void>;
 }
 
-export function TeamConfirmDialog({ title, description, confirmLabel, offline = false, onClose, onConfirm }: Props) {
+export function TeamConfirmDialog({ title, description, children, confirmLabel, offline = false, onClose, onConfirm }: Props) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   const confirm = async () => {
@@ -21,7 +23,7 @@ export function TeamConfirmDialog({ title, description, confirmLabel, offline = 
       await onConfirm();
       onClose();
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
+      setError(errorMessage(cause));
     } finally {
       setBusy(false);
     }
@@ -34,7 +36,7 @@ export function TeamConfirmDialog({ title, description, confirmLabel, offline = 
           {busy ? '处理中…' : confirmLabel}
         </button>
       </div>}>
-      <div className="team-confirm-content">{description}</div>
+      <div className="team-confirm-content">{description}{children}</div>
       {offline && <p role="status" className="form-message warning team-form-error">当前离线，恢复网络后才能执行此操作。</p>}
       {error && <p role="alert" className="form-message danger team-form-error">{error}</p>}
     </TeamDialog>

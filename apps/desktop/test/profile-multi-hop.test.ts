@@ -204,12 +204,8 @@ describe('环境多级代理链编排', () => {
     });
   });
 
-  it('删除代理时检查完整主备链，检测结果按节点顺序返回', async () => {
+  it('删除代理时从完整主备链移除目标节点，检测结果按节点顺序返回', async () => {
     const created = await createProfile();
-    await expect(handlers['proxy:delete']('middle'))
-      .rejects.toMatchObject({ code: 'E_PROXY_IN_USE' });
-    await expect(handlers['proxy:delete']('backup-entry'))
-      .rejects.toMatchObject({ code: 'E_PROXY_IN_USE' });
 
     await handlers['proxy:checkRoute']({
       proxyId: 'exit',
@@ -227,12 +223,20 @@ describe('环境多级代理链编排', () => {
     expect(chain.primaryUpstream?.proxyId).toBe('middle');
     expect(chain.backupUpstream?.proxyId).toBe('backup-entry');
 
-    await handlers['profile:update']({
-      id: created.id,
-      patch: { proxyUpstreamIds: [], backupProxyUpstreamIds: [] },
-    });
-    await handlers['proxy:delete']('entry');
+    await handlers['proxy:delete']('middle');
     await handlers['proxy:delete']('backup-entry');
+    await expect(handlers['profile:get'](created.id)).resolves.toMatchObject({
+      proxyUpstreamIds: ['entry'],
+      proxyUpstreamId: 'entry',
+      backupProxyUpstreamIds: [],
+      backupProxyUpstreamId: undefined,
+    });
+
+    await handlers['proxy:delete']('entry');
+    await expect(handlers['profile:get'](created.id)).resolves.toMatchObject({
+      proxyUpstreamIds: [],
+      proxyUpstreamId: undefined,
+    });
     await expect(handlers['proxy:list']()).resolves.not.toEqual(
       expect.arrayContaining([expect.objectContaining({ id: 'entry' })]),
     );

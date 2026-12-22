@@ -71,6 +71,7 @@ import {
 import { RpaEngine, validateGraph } from '@shadowedge/rpa';
 import type { ProfileRepository } from './services/profile-repository.js';
 import type { ProxyRepository } from './services/proxy-repository.js';
+import { detachProxyFromProfile } from './services/proxy-deletion.js';
 import type { AuditLog, SessionRepository } from './services/local-records.js';
 import type { KernelRuntimeService } from './services/kernel-runtime.js';
 import type { KernelDistributionService } from './services/kernel-distribution.js';
@@ -2038,16 +2039,45 @@ export function createHandlers(deps: HandlerDeps): Handlers {
     },
     'proxy:delete': async (id) => {
       requireProfileProxy(id);
-      const inUse = deps.profileRepo.list().find((profile) =>
-        profile.proxyId === id || profile.backupProxyId === id ||
-        getProfileUpstreamIds(profile).includes(id) || getBackupUpstreamIds(profile).includes(id));
-      const upstreamInUse = deps.proxyRepo.list().some((proxy) => proxy.upstreamId === id);
-      if (inUse || upstreamInUse) {
-        throw new ShadowEdgeError('E_PROXY_IN_USE', '代理仍被环境或链路使用，不能删除');
+      const detachedProfileIds: Uuid[] = [];
+      const detachedUpstreamProxyIds: Uuid[] = [];
+      const removedRoutes: Array<{ profileId: Uuid; route: ProxyResourceRoute }> = [];
+      let removedRouteCount = 0;
+      deps.profileRepo.transaction(() => {
+        const updatedAt = new Date().toISOString();
+        for (const profile of deps.profileRepo.listAllIncludingDeleted()) {
+          const detachment = detachProxyFromProfile(profile, id, updatedAt);
+          if (!detachment.changed) continue;
+          deps.profileRepo.save(detachment.profile);
+          detachedProfileIds.push(profile.id);
+          if (!detachment.backupExitRemoved) continue;
+          const routes = deps.profileRepo.listProxyResourceRoutes(profile.id);
+          removedRouteCount += deps.profileRepo.deleteAllProxyResourceRoutes(profile.id);
+          for (const route of routes) removedRoutes.push({ profileId: profile.id, route });
+        }
+        for (const proxy of deps.proxyRepo.list()) {
+          if (proxy.upstreamId === id) detachedUpstreamProxyIds.push(proxy.id);
+        }
+        deps.proxyRepo.clearUpstreamReferences(id);
+        deps.proxyRepo.delete(id);
+      });
+
+      // 数据库已提交；运行中实例的路由清理失败不能把删除接口变成“看似未删除”。
+      for (const { profileId, route } of removedRoutes) {
+        try {
+          kernel.removeProxyResourceRoute(profileId, route);
+        } catch (error) {
+          deps.logger.warn('删除代理后清理运行中固定分流失败', {
+            profileId, host: route.host, error: String(error),
+          });
+        }
       }
       healthCache.invalidate(id);
-      deps.proxyRepo.delete(id);
-      deps.audit.record('proxy:delete', 'proxy', id);
+      deps.audit.record('proxy:delete', 'proxy', id, {
+        detachedProfileIds,
+        detachedUpstreamProxyIds,
+        removedResourceRouteCount: removedRouteCount,
+      });
     },
     'proxy:check': async (id) => {
       // 手动点检查强制重探；同代理的并发调用仍共享一个在途请求。

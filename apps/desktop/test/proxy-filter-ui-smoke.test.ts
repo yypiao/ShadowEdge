@@ -12,7 +12,7 @@ const appRoot = fileURLToPath(new URL('..', import.meta.url));
 const artifactDir = process.env.SHADOWEDGE_UI_ARTIFACTS ??
   join(process.cwd(), '.context', 'ui-proxy-filters');
 
-describe.skipIf(!UI_SMOKE)('Electron 代理线路搜索与状态筛选', () => {
+describe.skipIf(!UI_SMOKE)('Electron 代理线路 IP 搜索、快捷键与状态筛选', () => {
   let electronApp: ElectronApplication | undefined;
   let dir: string | undefined;
 
@@ -21,7 +21,7 @@ describe.skipIf(!UI_SMOKE)('Electron 代理线路搜索与状态筛选', () => {
     if (dir) rmSync(dir, { recursive: true, force: true });
   });
 
-  it('搜索主机、组合状态、空结果清除和 1080px 布局均可用', async () => {
+  it('快捷键聚焦、IP:端口与出口 IP 搜索、组合状态、空结果清除和 1080px 布局均可用', async () => {
     dir = mkdtempSync(join(tmpdir(), 'shadowedge-proxy-filters-'));
     mkdirSync(artifactDir, { recursive: true });
     electronApp = await _electron.launch({
@@ -68,6 +68,19 @@ describe.skipIf(!UI_SMOKE)('Electron 代理线路搜索与状态筛选', () => {
     await createProxy('filter-eu', '10.20.0.3', 3128);
     expect(await page.locator('.proxy-card').count()).toBe(3);
 
+    const findShortcut = process.platform === 'darwin' ? 'Meta+F' : 'Control+F';
+    await page.keyboard.press(findShortcut);
+    const search = page.getByLabel('搜索代理', { exact: true });
+    expect(await search.evaluate((input) => input === document.activeElement)).toBe(true);
+    await search.fill('10.20.0.3:3128');
+    await expect.poll(() => page.locator('.proxy-card').count()).toBe(1);
+    await page.locator('.proxy-card').filter({ hasText: 'filter-eu' }).waitFor();
+    await capture('00-search-ip-endpoint');
+    await page.keyboard.press('Escape');
+    expect(await search.inputValue()).toBe('');
+    expect(await search.evaluate((input) => input === document.activeElement)).toBe(true);
+    expect(await page.locator('.proxy-card').count()).toBe(3);
+
     await page.getByRole('button', { name: '环境管理', exact: true }).click();
     await page.getByRole('button', { name: '+ 新建 / 批量创建' }).click();
     const createDialog = page.getByRole('dialog').filter({ hasText: '新建环境' });
@@ -91,7 +104,6 @@ describe.skipIf(!UI_SMOKE)('Electron 代理线路搜索与状态筛选', () => {
     await expect.poll(() => usCard.locator('.proxy-usage span').textContent())
       .toBe('用于 1 个环境：binding-env');
 
-    const search = page.getByLabel('搜索代理', { exact: true });
     await search.fill('binding-env');
     await expect.poll(() => page.locator('.proxy-card').count()).toBe(1);
     await page.locator('.proxy-card').filter({ hasText: 'filter-us' }).waitFor();
@@ -119,6 +131,7 @@ describe.skipIf(!UI_SMOKE)('Electron 代理线路搜索与状态筛选', () => {
         proxyId,
         checkedAt: new Date().toISOString(),
         reachable: proxyId === healthyId,
+        exitIp: proxyId === healthyId ? '203.0.113.55' : undefined,
         error: proxyId === unavailableId ? '验收模拟：连接不可达' : undefined,
       }));
     }, ids);
@@ -128,6 +141,14 @@ describe.skipIf(!UI_SMOKE)('Electron 代理线路搜索与状态筛选', () => {
     await usCard.locator('.status-pill.success').waitFor();
     await jpCard.getByRole('button', { name: '全量检测 filter-jp', exact: true }).click();
     await jpCard.locator('.status-pill.danger').waitFor();
+
+    await search.fill('203.0.113.55');
+    await expect.poll(() => page.locator('.proxy-card').count()).toBe(1);
+    await page.locator('.proxy-card').filter({ hasText: 'filter-us' }).waitFor();
+    await capture('01-search-exit-ip');
+    await search.press('Escape');
+    expect(await search.inputValue()).toBe('');
+    expect(await page.locator('.proxy-card').count()).toBe(3);
 
     const statusFilter = page.getByRole('combobox', { name: '按检测状态筛选' });
     await statusFilter.selectOption('healthy');
@@ -145,19 +166,19 @@ describe.skipIf(!UI_SMOKE)('Electron 代理线路搜索与状态筛选', () => {
     await statusFilter.selectOption('healthy');
     await search.fill('jp');
     await page.getByRole('heading', { name: '没有匹配的代理线路', exact: true }).waitFor();
-    await capture('01-no-matches');
+    await capture('02-no-matches');
     await page.locator('.empty-state').getByRole('button', { name: '清除筛选', exact: true }).click();
     expect(await search.inputValue()).toBe('');
     expect(await statusFilter.inputValue()).toBe('all');
     expect(await search.evaluate((input) => input === document.activeElement)).toBe(true);
     await expect.poll(() => page.locator('.proxy-card').count()).toBe(3);
 
-    await capture('02-proxy-filters-1440');
+    await capture('03-proxy-filters-1440');
     await electronApp.evaluate(({ BrowserWindow }) => {
       BrowserWindow.getAllWindows()[0]?.setSize(1080, 760);
     });
     await page.waitForTimeout(300);
-    await capture('03-proxy-filters-1080');
+    await capture('04-proxy-filters-1080');
     const hasHorizontalOverflow = await page.evaluate(() => {
       const content = document.querySelector('.app-content');
       return document.documentElement.scrollWidth > document.documentElement.clientWidth + 1 ||

@@ -3,6 +3,7 @@ import type { ProxyCredential, ProxyHealth } from '@shadowedge/core';
 import { Icon } from '../components/Icon.js';
 import { PageHeader } from '../components/PageHeader.js';
 import { ProxyEditorDialog } from '../components/ProxyEditorDialog.js';
+import { TeamConfirmDialog } from '../components/TeamConfirmDialog.js';
 import { errorMessage, toastError, useStore } from '../store.js';
 import { proxyTypeLabel } from '../components/proxy-display.js';
 import { filterProxies, parseProxyStatusFilter, type ProxyStatusFilter } from './proxy-filters.js';
@@ -32,8 +33,7 @@ function formatCheckedAt(value: string): string {
 }
 
 export function ProxiesPage() {
-  const { proxies, proxyHealth, setProxies, setProxyHealth } = useStore();
-  const profiles = useStore((state) => state.profiles);
+  const { proxies, profiles, proxyHealth, setProxies, setProfiles, setProxyHealth } = useStore();
   const [importText, setImportText] = useState('');
   const [importing, setImporting] = useState(false);
   const [checking, setChecking] = useState<Record<string, boolean>>({});
@@ -43,6 +43,7 @@ export function ProxiesPage() {
   const batchPending = useRef<Set<string>>(new Set());
   const [copying, setCopying] = useState<Record<string, boolean>>({});
   const [editor, setEditor] = useState<ProxyCredential | 'new' | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<ProxyCredential | null>(null);
   const [keyword, setKeyword] = useState('');
   const [statusFilter, setStatusFilter] = useState<ProxyStatusFilter>('all');
   const searchRef = useRef<HTMLInputElement>(null);
@@ -54,6 +55,20 @@ export function ProxiesPage() {
   useEffect(() => () => {
     if (locateTimer.current) clearTimeout(locateTimer.current);
   }, []);
+
+  useEffect(() => {
+    const focusSearch = (event: KeyboardEvent) => {
+      if (!searchRef.current || editor || document.querySelector('[role="dialog"]')) return;
+      if ((!event.metaKey && !event.ctrlKey) || event.altKey) return;
+      const key = event.key.toLowerCase();
+      if (key !== 'f' && key !== 'k') return;
+      event.preventDefault();
+      searchRef.current.focus();
+      searchRef.current.select();
+    };
+    window.addEventListener('keydown', focusSearch);
+    return () => window.removeEventListener('keydown', focusSearch);
+  }, [editor]);
 
   useEffect(() => window.shadowedge.on['proxy:health']((health) => {
     if (!batchPending.current.delete(health.proxyId)) return;
@@ -141,10 +156,32 @@ export function ProxiesPage() {
       setBatchProgress(undefined);
     }
   };
-  const remove = async (proxy: ProxyCredential) => {
-    if (!window.confirm(`确定删除代理「${proxy.label}」吗？`)) return;
-    try { await window.shadowedge.api['proxy:delete'](proxy.id); await refresh(); }
-    catch (error) { toastError(error, { source: 'proxies' }); }
+  const confirmRemove = async () => {
+    if (!deleteTarget) return;
+    const target = deleteTarget;
+    const usage = usageByProxy.get(target.id);
+    const environmentCount = usage?.environmentNames.length ?? 0;
+    const upstreamCount = usage?.upstreamProxyLabels.length ?? 0;
+    const detachedReferences = [
+      environmentCount > 0 ? `${environmentCount} 个环境的关联` : '',
+      upstreamCount > 0 ? `${upstreamCount} 条旧前置关联` : '',
+    ].filter(Boolean).join('、');
+    await window.shadowedge.api['proxy:delete'](target.id);
+    setProxies(useStore.getState().proxies.filter((proxy) => proxy.id !== target.id));
+    useStore.getState().clearProxyHealth(target.id);
+    if (environmentCount > 0 || upstreamCount > 0) {
+      useStore.getState().toast('warn',
+        `已删除代理「${target.label}」并解除 ${detachedReferences}；请在下次启动前检查线路`,
+        { source: 'proxies' });
+    } else {
+      useStore.getState().toast('info', `已删除代理「${target.label}」`, { source: 'proxies' });
+    }
+    if (environmentCount === 0) return;
+    try {
+      setProfiles(await window.shadowedge.api['profile:list'](undefined));
+    } catch (error) {
+      toastError(error, { source: 'proxies' });
+    }
   };
   const duplicate = async (proxy: ProxyCredential) => {
     setCopying((prev) => ({ ...prev, [proxy.id]: true }));
@@ -162,6 +199,14 @@ export function ProxiesPage() {
   const anyChecking = batchChecking || Object.values(checking).some(Boolean);
   const hasFilters = keyword.trim().length > 0 || statusFilter !== 'all';
   const usageByProxy = useMemo(() => summarizeProxyUsage(profiles, proxies), [profiles, proxies]);
+  const deleteUsage = deleteTarget ? usageByProxy.get(deleteTarget.id) : undefined;
+  const deleteEnvironmentNames = deleteUsage?.environmentNames ?? [];
+  const deleteUpstreamLabels = deleteUsage?.upstreamProxyLabels ?? [];
+  const deleteInUse = deleteEnvironmentNames.length > 0 || deleteUpstreamLabels.length > 0;
+  const formatResourceNames = (names: string[], unit: string): string => {
+    const visible = names.slice(0, 5).join('、');
+    return names.length > 5 ? `${visible} 等 ${names.length} 个${unit}` : visible;
+  };
   const visibleProxies = filterProxies(
     proxies, proxyHealth, { keyword, status: statusFilter }, usageByProxy,
   );
@@ -233,9 +278,18 @@ export function ProxiesPage() {
           <span className="count-badge">{proxies.length}</span>
         </div></div>
         {proxies.length > 0 && <div className="proxy-filter-bar" role="search" aria-label="筛选代理线路">
-          <div className="search-field"><Icon name="search" size={14} /><input ref={searchRef} className="input" aria-label="搜索代理"
-            maxLength={200} placeholder="搜索线路、协议或绑定环境…" value={keyword}
-            onChange={(event) => setKeyword(event.target.value)} /></div>
+          <div className="search-field proxy-search-field"><Icon name="search" size={14} /><input ref={searchRef} className="input" aria-label="搜索代理"
+            aria-keyshortcuts="Meta+F Control+F Meta+K Control+K"
+            maxLength={200} placeholder="搜索名称、IP、端口或绑定环境…" value={keyword}
+            title="支持代理 IP、IP:端口、检测出口 IP、名称、协议和绑定环境"
+            onChange={(event) => setKeyword(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key !== 'Escape') return;
+              event.preventDefault();
+              event.stopPropagation();
+              if (keyword) setKeyword('');
+              else event.currentTarget.blur();
+            }} /><kbd className="search-shortcut" aria-hidden="true">{navigator.platform.includes('Mac') ? '⌘F' : 'Ctrl F'}</kbd></div>
           <select className="select toolbar-select" aria-label="按检测状态筛选" value={statusFilter}
             onChange={(event) => setStatusFilter(parseProxyStatusFilter(event.target.value))}>
             <option value="all">全部状态</option>
@@ -249,7 +303,7 @@ export function ProxiesPage() {
         {proxies.length === 0 ? (
           <div className="surface-card empty-state compact"><div className="empty-icon"><Icon name="globe" size={23} /></div><h3>暂无代理线路</h3><p>新建或批量导入代理后，可在此处做全量检测。</p></div>
         ) : visibleProxies.length === 0 ? (
-          <div className="surface-card empty-state compact"><div className="empty-icon"><Icon name="search" size={23} /></div><h3>没有匹配的代理线路</h3><p>试试其他名称、主机或检测状态。</p><button type="button" className="button small" onClick={resetFilters}>清除筛选</button></div>
+          <div className="surface-card empty-state compact"><div className="empty-icon"><Icon name="search" size={23} /></div><h3>没有匹配的代理线路</h3><p>试试其他名称、IP、IP:端口、出口 IP 或检测状态。</p><button type="button" className="button small" onClick={resetFilters}>清除筛选</button></div>
         ) : (
           <div className="proxy-list">{visibleProxies.map((proxy) => {
             const health = proxyHealth[proxy.id];
@@ -285,7 +339,8 @@ export function ProxiesPage() {
                       <button type="button" className="button small" disabled={copying[proxy.id]} onClick={() => void duplicate(proxy)}>{copying[proxy.id] ? '复制中…' : '复制'}</button>
                       <button type="button" className="button small" onClick={() => setEditor(proxy)}>编辑</button>
                     </>}
-                    <button type="button" className="icon-button danger" aria-label="删除" title="删除代理" onClick={() => void remove(proxy)}><Icon name="trash" size={14} /></button>
+                    <button type="button" className="icon-button danger" aria-label="删除" title={environmentNames.length > 0 || upstreamCount > 0 ? '删除并解除使用引用' : '删除代理'}
+                      aria-haspopup="dialog" onClick={() => setDeleteTarget(proxy)}><Icon name="trash" size={14} /></button>
                   </div>
                 </div>
                 {checkErrors[proxy.id] && <div className="health-details danger" role="alert">
@@ -309,6 +364,24 @@ export function ProxiesPage() {
         )}
       </section>
       {editor && <ProxyEditorDialog proxy={editor === 'new' ? undefined : editor} onClose={() => setEditor(null)} onSaved={refresh} />}
+      {deleteTarget && <TeamConfirmDialog
+        title={deleteInUse ? '删除正在使用的代理？' : '删除代理？'}
+        confirmLabel={deleteInUse ? '删除并解除引用' : '删除代理'}
+        onClose={() => setDeleteTarget(null)}
+        onConfirm={confirmRemove}>
+        <p>确定删除代理 <strong>「{deleteTarget.label}」</strong>吗？代理连接信息和加密密码将被清除，此操作无法撤销。</p>
+        {deleteInUse && <div className="form-message warning">
+          <strong>该代理仍在被引用，删除后会自动解除关联。</strong>
+          {deleteEnvironmentNames.length > 0 && <>
+            <br />环境：{formatResourceNames(deleteEnvironmentNames, '环境')}。
+          </>}
+          {deleteUpstreamLabels.length > 0 && <>
+            <br />旧代理前置：{formatResourceNames(deleteUpstreamLabels, '代理')}。
+          </>}
+          <br />若它是环境的主代理，该环境下次启动时将未配置主代理并可能直连真实网络；备用代理或前置链中的对应节点也会被移除。依赖被删备用出口的固定资源分流规则会一并删除。
+          <br />环境、浏览器数据和登录态不会删除；正在运行的环境在下次启动后才使用新配置。请在下次启动前重新检查并配置线路。
+        </div>}
+      </TeamConfirmDialog>}
     </div>
   );
 }

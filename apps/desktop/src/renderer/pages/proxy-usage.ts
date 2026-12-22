@@ -15,7 +15,7 @@ type UsageProfile = Pick<BrowserProfile,
   | 'backupProxyUpstreamIds' | 'backupProxyUpstreamId'>;
 type UsageProxy = Pick<ProxyCredential, 'id' | 'label' | 'upstreamId'>;
 
-/** 与删除保护保持相同的主链路、备用链路和前置链口径；回收站环境不计入占用。 */
+/** 与删除时解除引用保持相同的主链路、备用链路和前置链口径；回收站环境不计入提示。 */
 export function summarizeProxyUsage(
   profiles: readonly UsageProfile[],
   proxies: readonly UsageProxy[],
