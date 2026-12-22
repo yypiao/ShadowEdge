@@ -12,6 +12,7 @@ import type { BrowserProfile } from '@shadowedge/core';
 
 const log = createConsoleLogger({ component: 'kernel-brand' });
 const LSREGISTER = '/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister';
+const CODESIGN = '/usr/bin/codesign';
 
 function replacePlistString(plist: string, key: string, value: string): string {
   const pattern = new RegExp(`(<key>${key}</key>\\s*<string>)[^<]*(</string>)`);
@@ -60,7 +61,9 @@ function ensureJueJieBrowserProfileName(userDataDir: string): void {
 
 /**
  * macOS Dock 悬停名来自 Launch Services 登记的 .app 元数据，CDP DockTile 只能改图标/角标。
- * 为每个环境生成硬链接克隆：文件共享 inode，不占内核体积；不能用符号链接，否则 Helper 会被沙箱拦截。
+ * 为每个环境生成 APFS 写时复制克隆：共享数据块且不占额外内核体积。
+ * 不能用硬链接：重新签名会改写主程序的签名信息，多环境必须使用独立 inode。
+ * 也不能用符号链接，否则 Helper 会被沙箱拦截。
  */
 export function ensureProfileBrandedKernelApp(
   executablePath: string,
@@ -87,9 +90,13 @@ export function ensureProfileBrandedKernelApp(
 
     const sourceExecutable = join(contentsDir, 'MacOS', 'Chromium');
     const targetExecutable = join(appMacOs, 'Chromium');
-    const clone = spawnSync('/bin/cp', ['-al', sourceApp, appPath], { stdio: 'ignore' });
+    let clone = spawnSync('/bin/cp', ['-cR', sourceApp, appPath], { stdio: 'ignore' });
+    if (clone.error || clone.status !== 0) {
+      rmSync(appPath, { recursive: true, force: true });
+      clone = spawnSync('/bin/cp', ['-R', sourceApp, appPath], { stdio: 'ignore' });
+    }
     if (clone.error) throw clone.error;
-    if (clone.status !== 0) throw new Error('cp -al failed');
+    if (clone.status !== 0) throw new Error('cp kernel app failed');
 
     const plist = readFileSync(join(contentsDir, 'Info.plist'), 'utf8');
     const brandedPlist = [
@@ -100,6 +107,16 @@ export function ensureProfileBrandedKernelApp(
     const targetPlist = join(appContents, 'Info.plist');
     rmSync(targetPlist, { force: true });
     writeFileSync(targetPlist, brandedPlist, 'utf8');
+    // 改写 Info.plist 会使原内核的代码签名失效。失效签名会让 LaunchServices
+    // 拒绝浏览器发起的 Finder 定位/打开请求，必须在登记前重新密封应用束。
+    const sign = spawnSync(CODESIGN, [
+      '--force',
+      '--sign', '-',
+      '--timestamp=none',
+      appPath,
+    ], { stdio: 'ignore' });
+    if (sign.error) throw sign.error;
+    if (sign.status !== 0) throw new Error('codesign failed');
     mkdirSync(profile.storage.userDataDir, { recursive: true });
     ensureJueJieBrowserProfileName(profile.storage.userDataDir);
 

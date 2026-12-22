@@ -1,4 +1,5 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -28,9 +29,8 @@ describe.skipIf(process.platform !== 'darwin')('macOS 环境品牌外壳', () =>
 <key>CFBundleName</key><string>Chromium</string>
 <key>CFBundleDisplayName</key><string>Chromium</string>
 <key>CFBundleIdentifier</key><string>org.chromium.Chromium</string>
+<key>CFBundleExecutable</key><string>Chromium</string>
 </dict></plist>`);
-      symlinkSync(join(root, 'outside'), join(frameworks, 'unused'));
-
       const now = new Date().toISOString();
       const profile: BrowserProfile = {
         id: 'profile/1',
@@ -50,10 +50,12 @@ describe.skipIf(process.platform !== 'darwin')('macOS 环境品牌外壳', () =>
       const target = ensureProfileBrandedKernelApp(sourceExecutable, profile);
       const appPath = join(userDataDir, '.juejie-app', 'JueJie-profile-1.app');
       expect(target).toBe(join(appPath, 'Contents', 'MacOS', 'Chromium'));
-      expect(statSync(sourceExecutable).ino).toBe(statSync(target).ino);
+      expect(statSync(sourceExecutable).ino).not.toBe(statSync(target).ino);
       const plist = readFileSync(join(appPath, 'Contents', 'Info.plist'), 'utf8');
       expect(plist).toContain('<string>JueJie · 英国 EN3</string>');
       expect(plist).toContain('<string>com.juejie.environment.profile-1</string>');
+      const signature = spawnSync('/usr/bin/codesign', ['--verify', '--strict', appPath]);
+      expect(signature.status, signature.stderr.toString()).toBe(0);
       const localState = JSON.parse(readFileSync(join(userDataDir, 'Local State'), 'utf8'));
       expect(localState.profile.info_cache.Default.name).toBe('JueJie');
     } finally {
