@@ -412,6 +412,32 @@ describe('Lankun workflow snapshot and result safety', () => {
     expect(generationTaskIdentityError(missingTaskId, {})).toBe('external_task_id_missing');
   });
 
+  it('明确已受理但无 ID 的提交可确认，并允许授权后的商品时间安全回查', () => {
+    const command = makeGenerationCommand('generation_submit');
+    const profiles = [
+      { id: 'profile-1', name: '欧洲2' },
+    ];
+    expect(assessGenerationSubmission(command, {
+      submitted: true,
+      uncertain: false,
+      platform_accepted: true,
+      task_id_missing: true,
+      history_match_allowed: true,
+      external_generation_task_id: '',
+    })).toMatchObject({ confirmed: true, reason: 'accepted_without_task_id' });
+
+    const missingTaskId = makeGenerationCommand('generation_check');
+    missingTaskId.generation.externalGenerationTaskId = '';
+    missingTaskId.executionPlan.external_generation_task_id = '';
+    missingTaskId.executionPlan.history_match_allowed = true;
+    missingTaskId.executionPlan.tiktok_product_id = 'product-1';
+    missingTaskId.executionPlan.submitted_at = '2026-12-23T10:02:48Z';
+    expect(() => resolveProfileForCommand(missingTaskId, profiles)).not.toThrow();
+    expect(generationTaskIdentityError(missingTaskId, {
+      external_generation_task_id: 'observed-task-1',
+    })).toBe('');
+  });
+
   it('Profile 同名歧义会失败；显式本地 ID 可用，并强制店铺/地区一致', () => {
     const command = makeGenerationCommand('generation_submit');
     const profiles = [

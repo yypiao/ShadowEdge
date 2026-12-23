@@ -136,6 +136,12 @@ function expectedGenerationTaskId(command: LankunCommand): string {
     text(command.executionPlan.external_generation_task_id).trim();
 }
 
+function allowsGenerationHistoryMatch(command: LankunCommand): boolean {
+  return command.executionPlan.history_match_allowed === true &&
+    text(command.executionPlan.tiktok_product_id).length > 0 &&
+    text(command.executionPlan.submitted_at).length > 0;
+}
+
 export interface LankunProfile {
   id: string;
   name: string;
@@ -290,7 +296,8 @@ function assertCloudIdentityConsistency(command: LankunCommand): void {
   const job = command.job;
   const expectedTaskId = expectedGenerationTaskId(command);
   if ((command.operationType === 'generation_check' ||
-    command.operationType === 'generation_download') && !expectedTaskId) {
+    command.operationType === 'generation_download') && !expectedTaskId &&
+    !allowsGenerationHistoryMatch(command)) {
     throw profileIdentityFailure('generation_task_id_missing',
       '生成回查/下载缺少外部任务 ID，无法确认结果属于目标任务');
   }
@@ -538,6 +545,10 @@ export function assessGenerationSubmission(
     return { confirmed: false, possibleUnknown: true, reason: 'submission_result_conflict' };
   }
   if (taskIds.size === 0) {
+    if (result.platform_accepted === true && result.task_id_missing === true &&
+      result.history_match_allowed === true) {
+      return { confirmed: true, possibleUnknown: false, reason: 'accepted_without_task_id' };
+    }
     return { confirmed: false, possibleUnknown: true, reason: 'missing_new_task_id' };
   }
   if (taskIds.size > 1 || newTaskIds.size > 1) {
@@ -578,7 +589,8 @@ export function generationTaskIdentityError(
   result: JsonRecord,
 ): 'conflicting_task_ids' | 'external_task_id_mismatch' | 'external_task_id_missing' | '' {
   const expected = expectedGenerationTaskId(command);
-  if (!expected) return 'external_task_id_missing';
+  const historyMatchAllowed = allowsGenerationHistoryMatch(command);
+  if (!expected && !historyMatchAllowed) return 'external_task_id_missing';
   const evidence = asRecord(result.submission_evidence);
   const ids = new Set<string>();
   for (const value of [
@@ -593,7 +605,7 @@ export function generationTaskIdentityError(
   }
   if (ids.size > 1) return 'conflicting_task_ids';
   const actual = [...ids][0];
-  return actual && actual !== expected ? 'external_task_id_mismatch' : '';
+  return expected && actual && actual !== expected ? 'external_task_id_mismatch' : '';
 }
 
 export function generationSubmissionGraphErrors(graph: RpaGraph): string[] {
