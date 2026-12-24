@@ -1312,3 +1312,16 @@ export interface DeviceMarketOrder {
   expiresAt: IsoDateTime;
   createdAt: IsoDateTime;
 }
+
+export interface DiagnosticsBundleResult {
+  generatedAt: IsoDateTime;
+  platform: string;
+  arch: string;
+  appVersion: string;
+  kernelAvailable: boolean;
+  profileCount: number;
+  proxyCount: number;
+  recentAuditCount: number;
+  /** 已递归脱敏的 JSON 诊断文本，不包含密码、Cookie、Token 或代理凭据。 */
+  jsonContent: string;
+}

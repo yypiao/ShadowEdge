@@ -18,6 +18,26 @@ export function SettingsPage({ onAuthenticated }: SettingsPageProps = {}) {
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState(false);
   const [packageBusy, setPackageBusy] = useState(false);
+  const [diagBusy, setDiagBusy] = useState(false);
+
+  const exportDiagnostics = async () => {
+    setDiagBusy(true);
+    try {
+      const res = await window.shadowedge.api['app:exportDiagnostics'](undefined);
+      const blob = new Blob([res.jsonContent], { type: 'application/json;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `shadowedge-diagnostics-${res.generatedAt.slice(0, 19).replace(/[:T]/g, '-')}.json`;
+      a.click();
+      URL.revokeObjectURL(url);
+      toast('info', `已导出脱敏诊断包（含 ${res.recentAuditCount} 条脱敏审计日志，无任何密码/Cookie）`);
+    } catch (error) {
+      toastError(error);
+    } finally {
+      setDiagBusy(false);
+    }
+  };
 
   const loadStatus = useCallback(async () => {
     setLoading(true);
@@ -84,6 +104,7 @@ export function SettingsPage({ onAuthenticated }: SettingsPageProps = {}) {
           <a href="#account-sync"><Icon name="shield" size={16} /><span>账号与云同步</span></a>
           <a href="#lankun-assistant"><Icon name="upload" size={16} /><span>Lankun 发布</span></a>
           <a href="#browser-kernel"><Icon name="cpu" size={16} /><span>浏览器内核</span></a>
+          <a href="#diagnostics"><Icon name="activity" size={16} /><span>脱敏诊断包</span></a>
         </nav>
         <div className="settings-content">
           <section id="account-sync"><AccountSyncPanel onAuthenticated={onAuthenticated} /></section>
@@ -119,6 +140,17 @@ export function SettingsPage({ onAuthenticated }: SettingsPageProps = {}) {
                 </details>
               </>
             )}
+          </section>
+          <section id="diagnostics" className="surface-card settings-card">
+            <div className="section-heading">
+              <div>
+                <h3 className="section-title">技术支持与脱敏诊断包</h3>
+                <p className="section-description">一键导出系统版本、内核状态、脱敏代理概要与最近 50 条审计日志，自动剔除所有密码、Cookie 与 Token。</p>
+              </div>
+              <button type="button" className="button" disabled={diagBusy} onClick={() => void exportDiagnostics()}>
+                <Icon name="activity" size={14} />{diagBusy ? '导出中…' : '导出脱敏诊断包 (.json)'}
+              </button>
+            </div>
           </section>
         </div>
       </div>

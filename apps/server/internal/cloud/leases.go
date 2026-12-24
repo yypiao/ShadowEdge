@@ -30,6 +30,9 @@ func (s *Service) IssueLaunchTicket(ctx context.Context, actor ActorScope, profi
 	if err := s.entitlement.CheckProfileLaunch(ctx, actor.Owner, profile); err != nil {
 		return LaunchTicketResult{}, err
 	}
+	if err := s.CheckLaunchSecurityGate(ctx, actor, profile.ID); err != nil {
+		return LaunchTicketResult{}, err
+	}
 	if profile.Lease != nil && profile.Lease.Status == "active" {
 		if profile.Lease.HolderDeviceID != actor.DeviceID || profile.Lease.HolderUserID != actor.UserID {
 			return LaunchTicketResult{}, &api.Error{

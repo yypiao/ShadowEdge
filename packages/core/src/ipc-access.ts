@@ -181,6 +181,7 @@ export const IPC_ACCESS_RULES: Readonly<Record<IpcChannel, IpcAccessRule>> = {
   'deviceMarket:listOrders': AUTHENTICATED,
   'deviceMarket:purchase': AUTHENTICATED,
   'deviceMarket:renewProxy': resource('proxy:write'),
+  'app:exportDiagnostics': LOCAL,
   'app:info': PUBLIC,
 };
 

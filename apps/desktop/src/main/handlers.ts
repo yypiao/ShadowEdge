@@ -1443,6 +1443,18 @@ export function createHandlers(deps: HandlerDeps): Handlers {
         if (kernel.isActive(profile.id)) {
           throw new ShadowEdgeError('E_PROFILE_BUSY', `环境 ${profile.id} 已在运行或启动中`);
         }
+        // 在线状态下校验云端安全启动闸门（店铺锁 / 登录时段 / 新终端审批）；离线时不阻断本地容灾。
+        if (deps.authClient?.getSession()) {
+          try {
+            await deps.authClient.authorized(`/v1/profiles/${encodeURIComponent(profile.id)}/launch-check`, {
+              method: 'POST',
+            });
+          } catch (gateErr) {
+            if (gateErr instanceof ShadowEdgeError && gateErr.code === 'E_PERMISSION_DENIED') {
+              throw gateErr;
+            }
+          }
+        }
         let primaryExitIp: string | undefined;
         await runLaunchGate(
           { profile, ignoreProxyCheck: options.ignoreProxyCheck },
@@ -2572,6 +2584,50 @@ export function createHandlers(deps: HandlerDeps): Handlers {
         method: 'POST',
         body: { months: input.months },
       }),
+
+    'app:exportDiagnostics': async () => {
+      const generatedAt = new Date().toISOString();
+      const kernelStatus = deps.kernelRuntime.getStatus();
+      const profiles = deps.profileRepo.list();
+      const proxies = deps.proxyRepo.list();
+      const recentAudit = deps.audit.list({ limit: 50 });
+      const payload = {
+        generatedAt,
+        appVersion: '0.1.0',
+        platform: process.platform,
+        arch: process.arch,
+        nodeVersion: process.version,
+        kernel: {
+          available: kernelStatus.available,
+          source: kernelStatus.source,
+          executablePath: undefined,
+        },
+        counts: {
+          profiles: profiles.length,
+          proxies: proxies.length,
+          recentAuditEvents: recentAudit.length,
+        },
+        proxies: proxies.map((px) => ({
+          id: px.id,
+          label: px.label,
+          protocol: px.protocol,
+          port: px.port,
+          hasUsername: Boolean(px.username),
+        })),
+        recentAudit,
+      };
+      return {
+        generatedAt,
+        platform: process.platform,
+        arch: process.arch,
+        appVersion: '0.1.0',
+        kernelAvailable: kernelStatus.available,
+        profileCount: profiles.length,
+        proxyCount: proxies.length,
+        recentAuditCount: recentAudit.length,
+        jsonContent: JSON.stringify(payload, null, 2),
+      };
+    },
 
     'app:info': async () => ({ version: '0.1.0', platform: process.platform }),
   };

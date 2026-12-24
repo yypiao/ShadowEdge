@@ -26,6 +26,7 @@ func (s *Server) registerEnterpriseRoutes(router chi.Router) {
 	router.Delete("/v1/team/extensions/{extensionID}", s.cloudDeleteTeamExtension)
 	router.Get("/v1/profiles/{profileID}/lock", s.cloudGetProfileLock)
 	router.Put("/v1/profiles/{profileID}/lock", s.cloudSetProfileLock)
+	router.Post("/v1/profiles/{profileID}/launch-check", s.cloudCheckLaunchGate)
 	router.Get("/v1/profiles/{profileID}/temp-grants", s.cloudListTempGrants)
 	router.Post("/v1/profiles/{profileID}/temp-grants", s.cloudCreateTempGrant)
 	router.Get("/v1/profiles/{profileID}/proxy-history", s.cloudListProfileProxyHistory)
@@ -253,6 +254,25 @@ func (s *Server) cloudSetProfileLock(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, lock)
+}
+
+func (s *Server) cloudCheckLaunchGate(w http.ResponseWriter, r *http.Request) {
+	actor, ok := s.requireCloudActor(w, r)
+	if !ok {
+		return
+	}
+	profileID := chi.URLParam(r, "profileID")
+	if err := s.cloud.CheckLaunchSecurityGate(r.Context(), actor, profileID); err != nil {
+		api.WriteError(w, err)
+		return
+	}
+	pol, _ := s.cloud.GetSecurityPolicy(r.Context(), actor)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"allowed":         true,
+		"disableDevTools": pol.DisableDevTools && actor.Role != "owner" && actor.Role != "admin",
+		"urlBlocklist":    pol.URLBlocklist,
+		"urlAllowlist":    pol.URLAllowlist,
+	})
 }
 
 func (s *Server) cloudListTempGrants(w http.ResponseWriter, r *http.Request) {

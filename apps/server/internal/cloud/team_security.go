@@ -372,3 +372,43 @@ func (s *Service) HandoverMemberResources(ctx context.Context, actor ActorScope,
 		map[string]any{"toUserId": toUserID, "transferredGrants": transferred, "revokedLeases": revokedLeases})
 	return res, nil
 }
+
+// CheckLaunchSecurityGate enforces Store Lock, Allowed Login Hours, and New Device Approval
+// before any store environment is allowed to launch.
+func (s *Service) CheckLaunchSecurityGate(ctx context.Context, actor ActorScope, profileID string) error {
+	// 1. Store lock blocks everyone (including admins) until explicitly unlocked.
+	if lock, err := s.GetProfileLock(ctx, actor, profileID); err == nil && lock.Locked {
+		msg := "该店铺已被锁定，禁止启动"
+		if lock.Reason != "" {
+			msg += "：" + lock.Reason
+		}
+		return api.NewError("E_PERMISSION_DENIED", msg)
+	}
+
+	// Owner bypasses team login-hours and device-approval restrictions to prevent self-lockout.
+	if actor.Role == "owner" {
+		return nil
+	}
+
+	pol, err := s.GetSecurityPolicy(ctx, actor)
+	if err != nil {
+		return nil
+	}
+
+	// 2. Login hours window
+	if !CheckLoginHoursAllowed(pol.AllowedLoginHours, time.Now().UTC()) {
+		return api.NewError("E_PERMISSION_DENIED", "当前不在团队允许的登录时间段内，禁止启动店铺")
+	}
+
+	// 3. New device approval gate
+	if pol.RequireDeviceApproval && strings.TrimSpace(actor.DeviceID) != "" {
+		app, err := s.RequestOrCheckDeviceApproval(ctx, actor, actor.DeviceID, actor.DeviceName, "")
+		if err != nil {
+			return err
+		}
+		if app.Status != "approved" {
+			return api.NewError("E_PERMISSION_DENIED", "当前终端设备尚未通过管理员审批（状态："+app.Status+"），已自动提交审批申请")
+		}
+	}
+	return nil
+}
