@@ -1,6 +1,6 @@
 import { randomBytes, randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync } from 'node:fs';
-import { join, resolve, sep } from 'node:path';
+import { existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { dirname, join, resolve, sep } from 'node:path';
 import type {
   BrowserProfile,
   BrowserStorageState,
@@ -100,6 +100,7 @@ import {
   mergeStorageCookies,
   normalizeImportedCookies,
   prepareSecurityGuardExtension,
+  redactDiagnosticText,
   type RuntimeSecurityPolicy,
 } from './services/runtime-policy-injector.js';
 import { readDownloadHistory } from './services/download-history.js';
@@ -2692,6 +2693,40 @@ export function createHandlers(deps: HandlerDeps): Handlers {
         proxyCount: proxies.length,
         recentAuditCount: recentAudit.length,
         jsonContent: JSON.stringify(payload, null, 2),
+      };
+    },
+    'app:uploadDiagnostics': async (input) => {
+      const diag = await handlers['app:exportDiagnostics'](undefined);
+      const parsedPayload = JSON.parse(diag.jsonContent) as Record<string, unknown>;
+      const logCandidate = join(dirname(profilesDir), 'logs', 'electron.log');
+      let redactedLogTail = '';
+      if (existsSync(logCandidate)) {
+        try {
+          redactedLogTail = redactDiagnosticText(readFileSync(logCandidate, 'utf8'), 200);
+        } catch {
+          redactedLogTail = '';
+        }
+      }
+      const uploadPayload = {
+        ...parsedPayload,
+        redactedLogTail,
+      };
+      const res = await authClient().authorized<{ ticketCode: string; expiresAt: string; sizeBytes: number }>(
+        '/v1/diagnostics/reports',
+        {
+          method: 'POST',
+          body: {
+            appVersion: diag.appVersion,
+            platform: diag.platform,
+            userNote: (input?.userNote ?? '').trim(),
+            payload: uploadPayload,
+          },
+        },
+      );
+      return {
+        ticketCode: res.ticketCode,
+        expiresAt: res.expiresAt,
+        sizeBytes: res.sizeBytes,
       };
     },
 

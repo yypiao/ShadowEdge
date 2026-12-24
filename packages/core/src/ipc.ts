@@ -17,6 +17,8 @@ import type {
   DeviceMarketOrder,
   DeviceMarketSKU,
   DiagnosticsBundleResult,
+  DiagnosticsUploadInput,
+  DiagnosticsUploadResult,
   GrantMembersToProfileInput,
   GrantProfilesToMemberInput,
   IsoDateTime,
@@ -387,6 +389,7 @@ export interface IpcApi {
   'deviceMarket:renewProxy': (input: { proxyId: Uuid; months: number }) => { expiresAt: IsoDateTime };
 
   'app:exportDiagnostics': () => DiagnosticsBundleResult;
+  'app:uploadDiagnostics': (input?: DiagnosticsUploadInput) => DiagnosticsUploadResult;
   'app:info': () => { version: string; kernelVersion?: string; platform: string };
 }
 
@@ -577,6 +580,7 @@ export const IPC_CHANNELS: IpcChannel[] = [
   'deviceMarket:purchase',
   'deviceMarket:renewProxy',
   'app:exportDiagnostics',
+  'app:uploadDiagnostics',
   'app:info',
 ];
 

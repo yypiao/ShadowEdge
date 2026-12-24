@@ -7,6 +7,7 @@ import {
   mergeStorageCookies,
   normalizeImportedCookies,
   prepareSecurityGuardExtension,
+  redactDiagnosticText,
 } from '../src/main/services/runtime-policy-injector.js';
 
 describe('runtime-policy-injector', () => {
@@ -85,5 +86,19 @@ describe('runtime-policy-injector', () => {
       cookies,
     );
     expect(merged.cookies).toHaveLength(2);
+  });
+
+  it('redacts tokens, proxy credentials, and secrets from diagnostic log tails', () => {
+    const raw = [
+      'Authorization: Bearer eyJhbGciOiJFUzI1NiJ9.secret.sig',
+      'Connecting socks5://alice:MyPass123@1.2.3.4:1080',
+      'cookie=session_xyz password=supersecret',
+    ].join('\n');
+    const cleaned = redactDiagnosticText(raw);
+    expect(cleaned).not.toContain('eyJhbGciOiJFUzI1NiJ9');
+    expect(cleaned).not.toContain('MyPass123');
+    expect(cleaned).not.toContain('session_xyz');
+    expect(cleaned).not.toContain('supersecret');
+    expect(cleaned).toContain('[REDACTED]');
   });
 });

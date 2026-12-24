@@ -36,6 +36,11 @@ func (s *Server) registerEnterpriseRoutes(router chi.Router) {
 	router.Get("/v1/device-market/orders", s.cloudListDeviceOrders)
 	router.Post("/v1/device-market/orders", s.cloudPurchaseDeviceOrder)
 	router.Post("/v1/device-market/proxies/{proxyID}/renew", s.cloudRenewManagedProxy)
+
+	// User-initiated redacted diagnostic log upload
+	router.Post("/v1/diagnostics/reports", s.cloudCreateDiagnosticReport)
+	router.Get("/v1/diagnostics/reports", s.cloudListDiagnosticReports)
+	router.Get("/v1/diagnostics/reports/{ticketCode}", s.cloudGetDiagnosticReport)
 }
 
 func (s *Server) cloudGetSecurityPolicy(w http.ResponseWriter, r *http.Request) {
@@ -380,4 +385,47 @@ func (s *Server) cloudRenewManagedProxy(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"expiresAt": nextExp})
+}
+
+func (s *Server) cloudCreateDiagnosticReport(w http.ResponseWriter, r *http.Request) {
+	actor, ok := s.requireCloudActor(w, r)
+	if !ok {
+		return
+	}
+	var in cloud.DiagnosticReportInput
+	if !decodeJSON(w, r, &in) {
+		return
+	}
+	summary, err := s.cloud.CreateDiagnosticReport(r.Context(), actor, in)
+	if err != nil {
+		api.WriteError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, summary)
+}
+
+func (s *Server) cloudListDiagnosticReports(w http.ResponseWriter, r *http.Request) {
+	actor, ok := s.requireCloudActor(w, r)
+	if !ok {
+		return
+	}
+	list, err := s.cloud.ListDiagnosticReports(r.Context(), actor)
+	if err != nil {
+		api.WriteError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"reports": list})
+}
+
+func (s *Server) cloudGetDiagnosticReport(w http.ResponseWriter, r *http.Request) {
+	actor, ok := s.requireCloudActor(w, r)
+	if !ok {
+		return
+	}
+	detail, err := s.cloud.GetDiagnosticReportByCode(r.Context(), actor, chi.URLParam(r, "ticketCode"))
+	if err != nil {
+		api.WriteError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, detail)
 }

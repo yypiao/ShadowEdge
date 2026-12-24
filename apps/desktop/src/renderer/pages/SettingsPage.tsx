@@ -19,6 +19,22 @@ export function SettingsPage({ onAuthenticated }: SettingsPageProps = {}) {
   const [loadError, setLoadError] = useState(false);
   const [packageBusy, setPackageBusy] = useState(false);
   const [diagBusy, setDiagBusy] = useState(false);
+  const [diagNote, setDiagNote] = useState('');
+  const [diagTicket, setDiagTicket] = useState<string>();
+
+  const uploadDiagnostics = async () => {
+    setDiagBusy(true);
+    try {
+      const res = await window.shadowedge.api['app:uploadDiagnostics']({ userNote: diagNote.trim() });
+      setDiagTicket(res.ticketCode);
+      setDiagNote('');
+      toast('info', `诊断日志已脱敏上传，诊断码：${res.ticketCode}（请发给客服）`);
+    } catch (error) {
+      toastError(error);
+    } finally {
+      setDiagBusy(false);
+    }
+  };
 
   const exportDiagnostics = async () => {
     setDiagBusy(true);
@@ -144,13 +160,31 @@ export function SettingsPage({ onAuthenticated }: SettingsPageProps = {}) {
           <section id="diagnostics" className="surface-card settings-card">
             <div className="section-heading">
               <div>
-                <h3 className="section-title">技术支持与脱敏诊断包</h3>
-                <p className="section-description">一键导出系统版本、内核状态、脱敏代理概要与最近 50 条审计日志，自动剔除所有密码、Cookie 与 Token。</p>
+                <h3 className="section-title">技术支持与脱敏诊断日志</h3>
+                <p className="section-description">仅在你主动点击时采集系统/内核/脱敏日志（自动剔除密码、Cookie 与 Token，保留 14 天），上传后生成短诊断码发给客服即可快速定位。</p>
               </div>
               <button type="button" className="button" disabled={diagBusy} onClick={() => void exportDiagnostics()}>
-                <Icon name="activity" size={14} />{diagBusy ? '导出中…' : '导出脱敏诊断包 (.json)'}
+                <Icon name="activity" size={14} />{diagBusy ? '处理中…' : '导出本地 (.json)'}
               </button>
             </div>
+            <div style={{ display: 'flex', gap: 8, marginTop: 12, flexWrap: 'wrap' }}>
+              <input
+                className="input"
+                style={{ flex: 1, minWidth: 220 }}
+                value={diagNote}
+                onChange={(e) => setDiagNote(e.target.value)}
+                placeholder="简述遇到的问题（如：英国店启动代理超时）"
+              />
+              <button type="button" className="button primary" disabled={diagBusy} onClick={() => void uploadDiagnostics()}>
+                <Icon name="upload" size={14} />{diagBusy ? '上传中…' : '一键上报诊断日志'}
+              </button>
+            </div>
+            {diagTicket && (
+              <div className="inline-notice" role="status" style={{ marginTop: 10 }}>
+                <Icon name="check" size={14} />
+                <span>上报成功！请将诊断码发给技术支持：<strong><code>{diagTicket}</code></strong></span>
+              </div>
+            )}
           </section>
         </div>
       </div>

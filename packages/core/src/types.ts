@@ -1336,3 +1336,13 @@ export interface ProfileCookieImportResult {
   skippedCount: number;
   totalCookies: number;
 }
+
+export interface DiagnosticsUploadInput {
+  userNote?: string;
+}
+
+export interface DiagnosticsUploadResult {
+  ticketCode: string;
+  expiresAt: IsoDateTime;
+  sizeBytes: number;
+}

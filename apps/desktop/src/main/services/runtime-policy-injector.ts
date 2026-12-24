@@ -298,3 +298,20 @@ export function mergeStorageCookies(
     history: existing?.history,
   };
 }
+
+/**
+ * Redacts credentials, tokens, cookies, and proxy auth strings from raw log lines
+ * before any user-initiated diagnostic upload leaves the device.
+ */
+export function redactDiagnosticText(raw: string, maxLines = 200): string {
+  const lines = raw.split(/\r?\n/).slice(-maxLines);
+  return lines
+    .map((line) =>
+      line
+        .replace(/Bearer\s+[A-Za-z0-9._-]+/gi, 'Bearer [REDACTED]')
+        .replace(/([a-z][a-z0-9+.-]*:\/\/)([^/\s:@]+):([^/\s@]+)@/gi, '$1[REDACTED]:[REDACTED]@')
+        .replace(/((?:password|passwd|secret|token|cookie|api[_-]?key)\s*[:=]\s*)([^\s,;}"']+)/gi, '$1[REDACTED]'),
+    )
+    .join('\n')
+    .slice(-128 * 1024);
+}

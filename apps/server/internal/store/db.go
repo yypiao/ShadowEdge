@@ -754,4 +754,22 @@ var migrations = []Migration{
 			INDEX idx_cdo_owner (owner_type, owner_id, created_at DESC)
 		) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci`,
 	}},
+	{ID: 17, Name: "cloud_diagnostic_reports", Statements: []string{
+		`CREATE TABLE IF NOT EXISTS cloud_diagnostic_reports (
+			id CHAR(36) PRIMARY KEY,
+			ticket_code VARCHAR(24) NOT NULL UNIQUE,
+			owner_type ENUM('personal','organization') NOT NULL,
+			owner_id CHAR(36) NOT NULL,
+			user_id CHAR(36) NOT NULL,
+			device_id CHAR(36) NOT NULL DEFAULT '',
+			app_version VARCHAR(32) NOT NULL DEFAULT '',
+			platform VARCHAR(32) NOT NULL DEFAULT '',
+			user_note VARCHAR(500) NOT NULL DEFAULT '',
+			payload_json LONGTEXT NOT NULL,
+			expires_at DATETIME(3) NOT NULL,
+			created_at DATETIME(3) NOT NULL,
+			INDEX idx_cdr_owner (owner_type, owner_id, created_at DESC),
+			INDEX idx_cdr_expires (expires_at)
+		) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci`,
+	}},
 }
