@@ -19,7 +19,7 @@ export function StoreGovernanceDialog({
   profileName: string;
   onClose: () => void;
 }) {
-  const [tab, setTab] = useState<'governance' | 'accounts' | 'grants' | 'advanced'>('governance');
+  const [tab, setTab] = useState<'governance' | 'accounts' | 'grants' | 'advanced' | 'cookies'>('governance');
   const [gov, setGov] = useState<ProfileGovernance>({
     profileId,
     accountProtection: true,
@@ -33,6 +33,7 @@ export function StoreGovernanceDialog({
   const [lockReason, setLockReason] = useState('');
   const [tempUserId, setTempUserId] = useState('');
   const [tempMinutes, setTempMinutes] = useState(120);
+  const [cookiesJson, setCookiesJson] = useState('');
   const [label, setLabel] = useState('');
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
@@ -148,6 +149,9 @@ export function StoreGovernanceDialog({
             </button>
             <button type="button" className={tab === 'advanced' ? 'btn btn-primary' : 'btn'} onClick={() => setTab('advanced')}>
               锁店 / 临时授权 / 历史 IP
+            </button>
+            <button type="button" className={tab === 'cookies' ? 'btn btn-primary' : 'btn'} onClick={() => setTab('cookies')}>
+              导入 Cookie
             </button>
           </div>
           {error && <div className="alert alert-error">{error}</div>}
@@ -308,6 +312,47 @@ export function StoreGovernanceDialog({
                     代理 <code>{h.proxyId}</code> {h.exitIp ? `(${h.exitIp})` : ''} · {new Date(h.boundAt).toLocaleString('zh-CN')}
                   </div>
                 ))}
+              </div>
+            </div>
+          )}
+
+          {tab === 'cookies' && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+              <p className="muted" style={{ fontSize: 13 }}>
+                支持粘贴或上传从紫鸟、飞跨、EditThisCookie / Chrome 导出的标准 JSON Cookie 数组，导入后直接写入加密登录态，打开店铺免重复过 2FA。
+              </p>
+              <input
+                type="file"
+                accept=".json,application/json"
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  if (file) void file.text().then(setCookiesJson);
+                }}
+              />
+              <textarea
+                rows={6}
+                value={cookiesJson}
+                onChange={(e) => setCookiesJson(e.target.value)}
+                placeholder='[{"name":"session_id","value":"...","domain":".tiktok.com","path":"/"}]'
+              />
+              <div>
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  disabled={!cookiesJson.trim()}
+                  onClick={() => {
+                    setError(undefined);
+                    setNotice(undefined);
+                    void window.shadowedge.api['profile:importCookies']({ profileId, cookiesJson })
+                      .then((res) => {
+                        setCookiesJson('');
+                        setNotice(`Cookie 导入成功：导入 ${res.importedCount} 条，跳过 ${res.skippedCount} 条（当前共 ${res.totalCookies} 条）`);
+                      })
+                      .catch((err) => setError(errorMessage(err)));
+                  }}
+                >
+                  导入 Cookie 到当前店铺
+                </button>
               </div>
             </div>
           )}

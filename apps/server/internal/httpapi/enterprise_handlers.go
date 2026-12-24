@@ -272,6 +272,7 @@ func (s *Server) cloudCheckLaunchGate(w http.ResponseWriter, r *http.Request) {
 		"disableDevTools": pol.DisableDevTools && actor.Role != "owner" && actor.Role != "admin",
 		"urlBlocklist":    pol.URLBlocklist,
 		"urlAllowlist":    pol.URLAllowlist,
+		"domBlockRules":   pol.DomBlockRules,
 	})
 }
 

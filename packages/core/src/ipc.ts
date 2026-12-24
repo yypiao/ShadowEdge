@@ -48,6 +48,8 @@ import type {
   ProfileGroupInput,
   ProfileGroup,
   ProfileBackupExportResult,
+  ProfileCookieImportInput,
+  ProfileCookieImportResult,
   ProfileInventoryExportResult,
   ProfileBackupImportResult,
   ProfileReorderInput,
@@ -359,6 +361,7 @@ export interface IpcApi {
   'profile:getBatchImportTemplate': () => string;
   'profile:validateBatchImport': (input: { rows: BatchImportRow[] }) => BatchValidationReport;
   'profile:commitBatchImport': (input: { rows: BatchImportRow[] }) => BatchImportCommitResult;
+  'profile:importCookies': (input: ProfileCookieImportInput) => ProfileCookieImportResult;
 
   'securityPolicy:get': () => TeamSecurityPolicy;
   'securityPolicy:save': (input: TeamSecurityPolicy) => TeamSecurityPolicy;
@@ -552,6 +555,7 @@ export const IPC_CHANNELS: IpcChannel[] = [
   'profile:getBatchImportTemplate',
   'profile:validateBatchImport',
   'profile:commitBatchImport',
+  'profile:importCookies',
   'securityPolicy:get',
   'securityPolicy:save',
   'deviceApproval:list',

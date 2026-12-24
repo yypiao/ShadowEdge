@@ -161,6 +161,7 @@ export const IPC_ACCESS_RULES: Readonly<Record<IpcChannel, IpcAccessRule>> = {
   'profile:getBatchImportTemplate': resource('profile:read'),
   'profile:validateBatchImport': resource('profile:write'),
   'profile:commitBatchImport': resource('profile:write'),
+  'profile:importCookies': resource('credential:write'),
   'securityPolicy:get': AUTHENTICATED,
   'securityPolicy:save': AUTHENTICATED,
   'deviceApproval:list': AUTHENTICATED,

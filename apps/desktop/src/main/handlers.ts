@@ -95,6 +95,13 @@ import {
 import { checkPlatformRegion, findPlatformSite, listPlatformPolicyCatalog } from './services/platform-policies.js';
 import { captureStorageState, openStartupPages, resolveStartupUrls, restoreOrCheckpointState, restoreSessionStorage, storageStateFailure, trackOpenTabs, trackSessionCookies } from './services/profile-state.js';
 import { captureProfileHistory, restoreProfileHistory } from './services/profile-history.js';
+import {
+  injectTeamBookmarks,
+  mergeStorageCookies,
+  normalizeImportedCookies,
+  prepareSecurityGuardExtension,
+  type RuntimeSecurityPolicy,
+} from './services/runtime-policy-injector.js';
 import { readDownloadHistory } from './services/download-history.js';
 import { commitKernelUpgrade, prepareKernelUpgrade } from './services/kernel-upgrade.js';
 import { RpaRecorder } from './services/rpa-recorder.js';
@@ -1444,15 +1451,44 @@ export function createHandlers(deps: HandlerDeps): Handlers {
           throw new ShadowEdgeError('E_PROFILE_BUSY', `环境 ${profile.id} 已在运行或启动中`);
         }
         // 在线状态下校验云端安全启动闸门（店铺锁 / 登录时段 / 新终端审批）；离线时不阻断本地容灾。
+        let runtimePolicy: RuntimeSecurityPolicy | undefined;
+        let teamBookmarks: Array<{ id: string; title: string; url: string; folder: string; sortOrder: number }> = [];
+        let teamExtensionPaths: string[] = [];
         if (deps.authClient?.getSession()) {
           try {
-            await deps.authClient.authorized(`/v1/profiles/${encodeURIComponent(profile.id)}/launch-check`, {
+            const gate = await deps.authClient.authorized<{
+              allowed: boolean;
+              disableDevTools?: boolean;
+              urlBlocklist?: string[];
+              urlAllowlist?: string[];
+              domBlockRules?: RuntimeSecurityPolicy['domBlockRules'];
+            }>(`/v1/profiles/${encodeURIComponent(profile.id)}/launch-check`, {
               method: 'POST',
             });
+            runtimePolicy = {
+              disableDevTools: Boolean(gate.disableDevTools),
+              urlBlocklist: gate.urlBlocklist ?? [],
+              urlAllowlist: gate.urlAllowlist ?? [],
+              domBlockRules: gate.domBlockRules ?? [],
+            };
           } catch (gateErr) {
             if (gateErr instanceof ShadowEdgeError && gateErr.code === 'E_PERMISSION_DENIED') {
               throw gateErr;
             }
+          }
+          try {
+            const bmRes = await deps.authClient.authorized<{ bookmarks: typeof teamBookmarks }>('/v1/team/bookmarks');
+            teamBookmarks = bmRes.bookmarks ?? [];
+          } catch {
+            // 离线或未配置时静默跳过
+          }
+          try {
+            const extRes = await deps.authClient.authorized<{ extensions: Array<{ sourceUrl: string; enabled: boolean }> }>('/v1/team/extensions');
+            teamExtensionPaths = (extRes.extensions ?? [])
+              .filter((e) => e.enabled && e.sourceUrl && existsSync(e.sourceUrl))
+              .map((e) => e.sourceUrl);
+          } catch {
+            // 离线或无本地路径时静默跳过
           }
         }
         let primaryExitIp: string | undefined;
@@ -1485,7 +1521,20 @@ export function createHandlers(deps: HandlerDeps): Handlers {
             await restoreProfileHistory(managedProfilePath(profilesDir, profile.id), pendingState?.history);
             restoredHistoryDirectory = pendingState?.history !== undefined;
           }
-          const result = await kernel.launch(profile, { ...options, primaryExitIp });
+          const profileDir = managedProfilePath(profilesDir, profile.id);
+          const extraArgs = [...(options.extraArgs ?? [])];
+          const extensionDirs = [...teamExtensionPaths];
+          if (runtimePolicy) {
+            const guardDir = prepareSecurityGuardExtension(profileDir, runtimePolicy);
+            if (guardDir) extensionDirs.unshift(guardDir);
+          }
+          if (teamBookmarks.length > 0) {
+            injectTeamBookmarks(profileDir, teamBookmarks);
+          }
+          if (extensionDirs.length > 0) {
+            extraArgs.push(`--load-extension=${extensionDirs.join(',')}`);
+          }
+          const result = await kernel.launch(profile, { ...options, primaryExitIp, extraArgs });
           launchCompleted = true;
           // 同步检查避免在 await 间隙浏览器退出后，又被这里写回 running。
           if (!kernel.isActive(profile.id)) {
@@ -2504,6 +2553,23 @@ export function createHandlers(deps: HandlerDeps): Handlers {
         method: 'POST',
         body: { rows: input.rows },
       }),
+    'profile:importCookies': async (input) => {
+      const profile = requireProfile(input.profileId);
+      const { cookies, skipped } = normalizeImportedCookies(input.cookiesJson);
+      const existing = deps.storageStateRepo.reveal(profile.id);
+      const merged = mergeStorageCookies(existing, cookies);
+      deps.storageStateRepo.save(profile.id, merged);
+      deps.storageStateRepo.checkpoint(profile.id, merged, 'manual');
+      deps.audit.record('profile:import-cookies', 'profile', profile.id, {
+        importedCount: cookies.length,
+        skippedCount: skipped,
+      });
+      return {
+        importedCount: cookies.length,
+        skippedCount: skipped,
+        totalCookies: merged.cookies.length,
+      };
+    },
 
     'securityPolicy:get': async () => authClient().authorized('/v1/security/policy'),
     'securityPolicy:save': async (input) =>

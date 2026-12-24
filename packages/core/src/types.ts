@@ -1325,3 +1325,14 @@ export interface DiagnosticsBundleResult {
   /** 已递归脱敏的 JSON 诊断文本，不包含密码、Cookie、Token 或代理凭据。 */
   jsonContent: string;
 }
+
+export interface ProfileCookieImportInput {
+  profileId: Uuid;
+  cookiesJson: string;
+}
+
+export interface ProfileCookieImportResult {
+  importedCount: number;
+  skippedCount: number;
+  totalCookies: number;
+}
