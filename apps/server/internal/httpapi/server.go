@@ -8,8 +8,11 @@ import (
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/yypiao/ShadowEdge/apps/server/internal/api"
 	"github.com/yypiao/ShadowEdge/apps/server/internal/auth"
+	"github.com/yypiao/ShadowEdge/apps/server/internal/cloud"
 	"github.com/yypiao/ShadowEdge/apps/server/internal/config"
+	"github.com/yypiao/ShadowEdge/apps/server/internal/ecoauth"
 	"github.com/yypiao/ShadowEdge/apps/server/internal/organization"
+	"github.com/yypiao/ShadowEdge/apps/server/internal/publish"
 	syncservice "github.com/yypiao/ShadowEdge/apps/server/internal/sync"
 )
 
@@ -19,6 +22,24 @@ type Server struct {
 	sync          *syncservice.Service
 	organizations *organization.Service
 	kernels       kernelReleaseAPI
+	cloud         *cloud.Service
+	ecoClient     *ecoauth.Client
+	publish       *publish.Service
+}
+
+func (s *Server) WithCloudService(cloudService *cloud.Service) *Server {
+	s.cloud = cloudService
+	return s
+}
+
+func (s *Server) WithEcoClient(client *ecoauth.Client) *Server {
+	s.ecoClient = client
+	return s
+}
+
+func (s *Server) WithPublishService(publishService *publish.Service) *Server {
+	s.publish = publishService
+	return s
 }
 
 func NewServer(cfg config.Config, authService *auth.Service, syncService *syncservice.Service,
@@ -83,6 +104,12 @@ func (s *Server) Handler() http.Handler {
 		r.Post("/", s.publishKernelRelease)
 		r.Post("/{version}/status", s.updateKernelReleaseStatus)
 	})
+	if s.cloud != nil {
+		s.registerCloudRoutes(router)
+	}
+	if s.publish != nil {
+		s.registerPublishRoutes(router)
+	}
 	return router
 }
 

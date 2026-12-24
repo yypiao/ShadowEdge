@@ -125,6 +125,13 @@ export type ErrorCode =
   | 'E_BACKUP_INVALID'
   | 'E_RPA_STEP_FAILED'
   | 'E_QUOTA_EXCEEDED'
+  | 'E_PROFILE_FROZEN'
+  | 'E_PROXY_EXPIRED'
+  | 'E_PROXY_SECRET_HIDDEN'
+  | 'E_TICKET_INVALID'
+  | 'E_TICKET_EXPIRED'
+  | 'E_BRIDGE_UNAVAILABLE'
+  | 'E_BRIDGE_ORIGIN_DENIED'
   | 'E_INTERNAL';
 
 export class ShadowEdgeError extends Error {

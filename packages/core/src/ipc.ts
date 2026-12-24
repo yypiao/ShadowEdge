@@ -3,8 +3,21 @@ import type {
   AccountCredential,
   AccountCredentialInput,
   AccountWorkspaceList,
+  AdditionalAccount,
+  AdditionalAccountInput,
+  BatchImportCommitResult,
+  BatchImportRow,
+  BatchValidationReport,
+  BindProfilesToProxyInput,
+  BindProfilesToProxyResult,
+  BoundProfileBrief,
   BrowserProfile,
   ClashVergeNode,
+  GrantMembersToProfileInput,
+  GrantProfilesToMemberInput,
+  ProfileGovernance,
+  ProfileGovernanceInput,
+  ProfileGrant,
   FingerprintProfile,
   FingerprintEnvironmentOverrides,
   KernelDistributionStatus,
@@ -320,6 +333,21 @@ export interface IpcApi {
   ) => LankunAgentStatus;
   'lankunAgent:unbind': () => LankunAgentStatus;
 
+  'storeGovernance:get': (profileId: Uuid) => ProfileGovernance;
+  'storeGovernance:save': (input: ProfileGovernanceInput) => ProfileGovernance;
+  'additionalAccount:list': (profileId: Uuid) => AdditionalAccount[];
+  'additionalAccount:upsert': (input: AdditionalAccountInput) => AdditionalAccount;
+  'additionalAccount:delete': (input: { profileId: Uuid; accountId: Uuid }) => void;
+  'proxy:listBoundProfiles': (proxyId: Uuid) => { profiles: BoundProfileBrief[]; count: number };
+  'proxy:bindProfiles': (input: BindProfilesToProxyInput) => BindProfilesToProxyResult;
+  'storeGrant:listByProfile': (profileId: Uuid) => ProfileGrant[];
+  'storeGrant:grantMembers': (input: GrantMembersToProfileInput) => ProfileGrant[];
+  'storeGrant:listByMember': (userId: Uuid) => ProfileGrant[];
+  'storeGrant:grantProfiles': (input: GrantProfilesToMemberInput) => ProfileGrant[];
+  'profile:getBatchImportTemplate': () => string;
+  'profile:validateBatchImport': (input: { rows: BatchImportRow[] }) => BatchValidationReport;
+  'profile:commitBatchImport': (input: { rows: BatchImportRow[] }) => BatchImportCommitResult;
+
   'app:info': () => { version: string; kernelVersion?: string; platform: string };
 }
 
@@ -474,6 +502,20 @@ export const IPC_CHANNELS: IpcChannel[] = [
   'lankunAgent:enroll',
   'lankunAgent:setAcceptingJobs',
   'lankunAgent:unbind',
+  'storeGovernance:get',
+  'storeGovernance:save',
+  'additionalAccount:list',
+  'additionalAccount:upsert',
+  'additionalAccount:delete',
+  'proxy:listBoundProfiles',
+  'proxy:bindProfiles',
+  'storeGrant:listByProfile',
+  'storeGrant:grantMembers',
+  'storeGrant:listByMember',
+  'storeGrant:grantProfiles',
+  'profile:getBatchImportTemplate',
+  'profile:validateBatchImport',
+  'profile:commitBatchImport',
   'app:info',
 ];
 

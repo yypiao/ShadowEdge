@@ -7,6 +7,7 @@
   "scripts": {
     "dev": "electron-vite dev",
     "build": "electron-vite build",
+    "build:headless": "tsc -p tsconfig.headless.json && node -e \"require('node:fs').writeFileSync('dist/headless/package.json', '{\\\"type\\\":\\\"module\\\"}\\n')\"",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "package": "pnpm build && node scripts/package.mjs --dir",
     "dist": "pnpm build && node scripts/package.mjs"

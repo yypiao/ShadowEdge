@@ -3,6 +3,7 @@ import type { ProxyCredential, ProxyHealth } from '@shadowedge/core';
 import { Icon } from '../components/Icon.js';
 import { PageHeader } from '../components/PageHeader.js';
 import { ProxyEditorDialog } from '../components/ProxyEditorDialog.js';
+import { ProxyBindProfilesDialog } from '../components/ProxyBindProfilesDialog.js';
 import { TeamConfirmDialog } from '../components/TeamConfirmDialog.js';
 import { errorMessage, toastError, useStore } from '../store.js';
 import { proxyLatencyLabel, proxyTypeLabel } from '../components/proxy-display.js';
@@ -44,6 +45,7 @@ export function ProxiesPage() {
   const batchPending = useRef<Set<string>>(new Set());
   const [copying, setCopying] = useState<Record<string, boolean>>({});
   const [editor, setEditor] = useState<ProxyCredential | 'new' | null>(null);
+  const [bindTarget, setBindTarget] = useState<ProxyCredential | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<ProxyCredential | null>(null);
   const [keyword, setKeyword] = useState('');
   const [statusFilter, setStatusFilter] = useState<ProxyStatusFilter>('all');
@@ -345,6 +347,7 @@ export function ProxiesPage() {
                     title={statusHealth ? `最近检测 · ${formatCheckedAt(statusHealth.checkedAt)}` : undefined}>{latencyLabel}</span>}
                   <div className="proxy-actions">
                     <button type="button" className="button small" aria-label={`线路检测 ${proxy.label}`} onClick={() => void check(proxy.id)} disabled={checking[proxy.id] || batchChecking}><Icon name="activity" size={12} />{checking[proxy.id] ? '检测中…' : statusHealth && !statusHealth.reachable ? '重新检测' : '线路检测'}</button>
+                    <button type="button" className="button small" onClick={() => setBindTarget(proxy)}>绑定店铺</button>
                     {proxy.provider !== 'clash-verge' && <>
                       <button type="button" className="button small" disabled={copying[proxy.id]} onClick={() => void duplicate(proxy)}>{copying[proxy.id] ? '复制中…' : '复制'}</button>
                       <button type="button" className="button small" onClick={() => setEditor(proxy)}>编辑</button>
@@ -377,6 +380,18 @@ export function ProxiesPage() {
         )}
       </section>
       {editor && <ProxyEditorDialog proxy={editor === 'new' ? undefined : editor} onClose={() => setEditor(null)} onSaved={refresh} />}
+      {bindTarget && (
+        <ProxyBindProfilesDialog
+          proxyId={bindTarget.id}
+          proxyLabel={bindTarget.label}
+          allProfiles={profiles}
+          onClose={() => setBindTarget(null)}
+          onBound={() => {
+            useStore.getState().toast('info', `已为代理「${bindTarget.label}」更新店铺绑定`);
+            void refresh();
+          }}
+        />
+      )}
       {deleteTarget && <TeamConfirmDialog
         title={deleteInUse ? '删除正在使用的代理？' : '删除代理？'}
         confirmLabel={deleteInUse ? '删除并解除引用' : '删除代理'}

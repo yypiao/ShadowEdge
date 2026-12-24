@@ -5,6 +5,8 @@ import { LOCAL_BACKUP_PROXY_ID } from '@shadowedge/core/proxy';
 import { Icon } from '../components/Icon.js';
 import { ProfileInstanceIcon } from '../components/ProfileAppearanceEditor.js';
 import { CreateProfileDialog } from '../components/CreateProfileDialog.js';
+import { BatchImportStoresDialog } from '../components/BatchImportStoresDialog.js';
+import { StoreGovernanceDialog } from '../components/StoreGovernanceDialog.js';
 import { KernelUpgradeDialog } from '../components/KernelUpgradeDialog.js';
 import { EditProfileDialog } from '../components/EditProfileDialog.js';
 import { BatchEditDialog } from '../components/BatchEditDialog.js';
@@ -83,6 +85,8 @@ function batchFailures<T>(
 export function ProfilesPage() {
   const { profiles, groups, proxies, proxyHealth, proxyRoutes, setProfiles, setGroups, setProxies } = useStore();
   const [creating, setCreating] = useState(false);
+  const [batchImporting, setBatchImporting] = useState(false);
+  const [governanceTarget, setGovernanceTarget] = useState<BrowserProfile | null>(null);
   const [kernels, setKernels] = useState<Record<string, string | undefined>>({});
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [batchBusy, setBatchBusy] = useState<'launch' | 'close' | 'check' | null>(null);
@@ -703,6 +707,12 @@ export function ProfilesPage() {
           <p className="page-description">集中管理独立浏览器环境，确保每个数字身份安全、稳定地运行。</p>
         </div>
         <div className="page-actions">
+          {view === 'active' && selectedProfiles.length === 1 && (
+            <button type="button" className="button" onClick={() => setGovernanceTarget(selectedProfiles[0] ?? null)}>
+              <Icon name="shield" size={15} />治理与授权
+            </button>
+          )}
+          {view === 'active' && <button type="button" className="button" onClick={() => setBatchImporting(true)}><Icon name="upload" size={15} />批量导入店铺</button>}
           {view === 'active' && <button type="button" className="button" onClick={() => setWorkspaceBackup(true)}><Icon name="shield" size={15} />工作区备份</button>}
           {view === 'active' && <button type="button" className="button" onClick={() => setBackup({ mode: 'import' })}><Icon name="upload" size={15} />导入环境</button>}
           {view === 'active' && <button type="button" className="button primary" aria-label="+ 新建 / 批量创建" onClick={() => setCreating(true)}>
@@ -1040,6 +1050,21 @@ export function ProfilesPage() {
       </section>
 
       {creating && <CreateProfileDialog onClose={() => setCreating(false)} onCreated={() => { setCreating(false); void refresh(); }} />}
+      <BatchImportStoresDialog
+        open={batchImporting}
+        onClose={() => setBatchImporting(false)}
+        onImported={(count) => {
+          useStore.getState().toast('info', `已批量导入 ${count} 家店铺`);
+          void refresh();
+        }}
+      />
+      {governanceTarget && (
+        <StoreGovernanceDialog
+          profileId={governanceTarget.id}
+          profileName={governanceTarget.name}
+          onClose={() => setGovernanceTarget(null)}
+        />
+      )}
       {columnSettingsOpen && (
         <ProfileColumnSettingsDialog
           columns={columns}

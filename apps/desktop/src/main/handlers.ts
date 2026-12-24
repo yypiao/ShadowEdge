@@ -26,6 +26,7 @@ import type {
   ProxyHealth,
   ProxyResourceRoute,
   ProfileBatchPlatformUpdate,
+  ProfileProxyStatus,
   ProfileUpdateInput,
   RpaRun,
   RpaWorkflow,
@@ -156,6 +157,15 @@ export interface HandlerDeps {
   openArtifact?: (path: string) => Promise<void>;
   /** 日常下载统一保存到系统下载目录下的独立子目录。 */
   downloadsDir?: string;
+  /** 云端启动包临时代理回退解析（LocalBridge 启动云端店铺时由主进程提供）。 */
+  resolveExternalProxy?: (
+    profileId: Uuid,
+    proxyId: Uuid,
+  ) => ResolvedUpstreamProxy | undefined;
+  /** 云端启动实例手动关窗或异常退出时通知 LocalBridge 释放租约。 */
+  onExternalProfileExit?: (profileId: Uuid) => void;
+  /** 将内核代理路由变更同步转发给 LocalBridge。 */
+  onExternalProxyStatus?: (status: ProfileProxyStatus) => void;
   /** 在 Finder/资源管理器中选中具体下载文件；路径由主进程从 History 读取。 */
   revealDownload?: (filePath: string) => Promise<void> | void;
   /** 打开下载目录；测试注入 spy，避免真的弹出系统文件管理器。 */
@@ -310,10 +320,14 @@ export function createDesktopKernel(
       deps.profileRepo.saveProxyResourceRoute(route);
       deps.audit.record('profile:learnProxyResourceRoute', 'profile', route.profileId);
     },
-    onProxyStatus: (status) => deps.emit('proxy:routeChanged', status),
+    onProxyStatus: (status) => {
+      deps.emit('proxy:routeChanged', status);
+      deps.onExternalProxyStatus?.(status);
+    },
     drivers: [new ChromiumCdpDriver(deps.kernelRuntime.driverOptions())],
     onExit: ({ profileId, ...exit }) => {
       onBrowserExit?.(profileId);
+      deps.onExternalProfileExit?.(profileId);
       const profile = deps.profileRepo.get(profileId);
       if (!profile) return;
       deps.profileRepo.save({ ...profile, status: 'idle' });
@@ -321,7 +335,11 @@ export function createDesktopKernel(
       deps.audit.record('profile:exit', 'profile', profileId, exit);
       deps.emit('profile:status', { profileId, status: 'idle' });
     },
-    resolveProxy: async (_profileId, proxyId, upstreamId) => resolveDesktopProxy(deps, proxyId, upstreamId),
+    resolveProxy: async (profileId, proxyId, upstreamId) => {
+      const external = deps.resolveExternalProxy?.(profileId, proxyId);
+      if (external) return external;
+      return resolveDesktopProxy(deps, proxyId, upstreamId);
+    },
   });
 }
 
@@ -2385,6 +2403,95 @@ export function createHandlers(deps: HandlerDeps): Handlers {
       return lankunAgent.setAcceptingJobs(input.accepting);
     },
     'lankunAgent:unbind': async () => lankunAgent.unbind(),
+
+    'storeGovernance:get': async (profileId) =>
+      authClient().authorized(`/v1/profiles/${encodeURIComponent(profileId)}/governance`),
+    'storeGovernance:save': async (input) =>
+      authClient().authorized(`/v1/profiles/${encodeURIComponent(input.profileId)}/governance`, {
+        method: 'PUT',
+        body: {
+          accountProtection: input.accountProtection,
+          maxConcurrentUsers: input.maxConcurrentUsers,
+        },
+      }),
+    'additionalAccount:list': async (profileId) => {
+      const res = await authClient().authorized<{ accounts: Awaited<ReturnType<Handlers['additionalAccount:list']>> }>(
+        `/v1/profiles/${encodeURIComponent(profileId)}/additional-accounts`,
+      );
+      return res.accounts ?? [];
+    },
+    'additionalAccount:upsert': async (input) =>
+      authClient().authorized(`/v1/profiles/${encodeURIComponent(input.profileId)}/additional-accounts`, {
+        method: 'POST',
+        body: input,
+      }),
+    'additionalAccount:delete': async (input) => {
+      await authClient().authorized(
+        `/v1/profiles/${encodeURIComponent(input.profileId)}/additional-accounts/${encodeURIComponent(input.accountId)}`,
+        { method: 'DELETE' },
+      );
+    },
+    'proxy:listBoundProfiles': async (proxyId) =>
+      authClient().authorized(`/v1/proxies/${encodeURIComponent(proxyId)}/profiles`),
+    'proxy:bindProfiles': async (input) =>
+      authClient().authorized(`/v1/proxies/${encodeURIComponent(input.proxyId)}/bind-profiles`, {
+        method: 'POST',
+        body: {
+          profileIds: input.profileIds,
+          acknowledgeRisk: Boolean(input.acknowledgeRisk),
+        },
+      }),
+    'storeGrant:listByProfile': async (profileId) => {
+      const res = await authClient().authorized<{ grants: Awaited<ReturnType<Handlers['storeGrant:listByProfile']>> }>(
+        `/v1/profiles/${encodeURIComponent(profileId)}/grants`,
+      );
+      return res.grants ?? [];
+    },
+    'storeGrant:grantMembers': async (input) => {
+      const res = await authClient().authorized<{ grants: Awaited<ReturnType<Handlers['storeGrant:grantMembers']>> }>(
+        `/v1/profiles/${encodeURIComponent(input.profileId)}/grants`,
+        {
+          method: 'POST',
+          body: {
+            userIds: input.userIds,
+            includeAdditionalAccounts: input.includeAdditionalAccounts,
+          },
+        },
+      );
+      return res.grants ?? [];
+    },
+    'storeGrant:listByMember': async (userId) => {
+      const res = await authClient().authorized<{ grants: Awaited<ReturnType<Handlers['storeGrant:listByMember']>> }>(
+        `/v1/members/${encodeURIComponent(userId)}/grants`,
+      );
+      return res.grants ?? [];
+    },
+    'storeGrant:grantProfiles': async (input) => {
+      const res = await authClient().authorized<{ grants: Awaited<ReturnType<Handlers['storeGrant:grantProfiles']>> }>(
+        `/v1/members/${encodeURIComponent(input.userId)}/grants`,
+        {
+          method: 'POST',
+          body: {
+            profileIds: input.profileIds,
+            includeAdditionalAccounts: input.includeAdditionalAccounts,
+          },
+        },
+      );
+      return res.grants ?? [];
+    },
+    'profile:getBatchImportTemplate': async () =>
+      '\ufeff所属平台(必填),站点(如US/UK),店铺名称(必填),登录账号,登录密码,二步验证密钥(TOTP),账号保护(true/false),绑定代理ID,授权成员UserID(分号分隔),同时访问人数限制\n'
+      + 'tiktok,UK,英国POP-1号店,seller@example.com,,JBSWY3DPEHPK3PXP,true,,,1\n',
+    'profile:validateBatchImport': async (input) =>
+      authClient().authorized('/v1/profiles/batch-import/validate', {
+        method: 'POST',
+        body: { rows: input.rows },
+      }),
+    'profile:commitBatchImport': async (input) =>
+      authClient().authorized('/v1/profiles/batch-import/commit', {
+        method: 'POST',
+        body: { rows: input.rows },
+      }),
 
     'app:info': async () => ({ version: '0.1.0', platform: process.platform }),
   };

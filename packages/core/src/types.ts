@@ -1070,3 +1070,127 @@ export interface AuditEvent {
   hash: string;
   createdAt: IsoDateTime;
 }
+
+export interface ProfileGovernance {
+  profileId: Uuid;
+  accountProtection: boolean;
+  maxConcurrentUsers: number;
+  updatedAt?: IsoDateTime;
+}
+
+export interface ProfileGovernanceInput {
+  profileId: Uuid;
+  accountProtection: boolean;
+  maxConcurrentUsers: number;
+}
+
+export interface AdditionalAccount {
+  id: Uuid;
+  profileId: Uuid;
+  label: string;
+  platform: string;
+  loginUrl: string;
+  username: string;
+  hasSecret: boolean;
+  hasTotp: boolean;
+  accountProtection: boolean;
+  createdAt: IsoDateTime;
+  updatedAt: IsoDateTime;
+}
+
+export interface AdditionalAccountInput {
+  id?: Uuid;
+  profileId: Uuid;
+  label: string;
+  platform?: string;
+  loginUrl?: string;
+  username?: string;
+  password?: string;
+  totpSecret?: string;
+  accountProtection?: boolean;
+}
+
+export interface BoundProfileBrief {
+  profileId: Uuid;
+  name: string;
+  platformTag: string;
+  platformSiteId: string;
+}
+
+export interface ProxyBindingRisk {
+  proxyId: Uuid;
+  existingCount: number;
+  existingProfiles: BoundProfileBrief[];
+  riskLevel: 'none' | 'multi_site_notice' | 'high_association_risk';
+  warningMessage?: string;
+}
+
+export interface BindProfilesToProxyInput {
+  proxyId: Uuid;
+  profileIds: Uuid[];
+  acknowledgeRisk?: boolean;
+}
+
+export interface BindProfilesToProxyResult {
+  ok: boolean;
+  risk: ProxyBindingRisk;
+}
+
+export interface ProfileGrant {
+  id: Uuid;
+  profileId: Uuid;
+  userId: Uuid;
+  includeAdditionalAccounts: boolean;
+  canLaunch: boolean;
+  canEdit: boolean;
+  grantedBy: Uuid;
+  updatedAt: IsoDateTime;
+}
+
+export interface GrantMembersToProfileInput {
+  profileId: Uuid;
+  userIds: Uuid[];
+  includeAdditionalAccounts: boolean;
+}
+
+export interface GrantProfilesToMemberInput {
+  userId: Uuid;
+  profileIds: Uuid[];
+  includeAdditionalAccounts: boolean;
+}
+
+export interface BatchImportRow {
+  rowNumber?: number;
+  platform: string;
+  site?: string;
+  storeName: string;
+  loginAccount?: string;
+  loginPassword?: string;
+  totpSecret?: string;
+  accountProtection: boolean;
+  proxyId?: string;
+  authorizedUserIds?: string[];
+  maxConcurrentUsers?: number;
+}
+
+export interface BatchRowValidation {
+  rowNumber: number;
+  storeName: string;
+  valid: boolean;
+  errors?: string[];
+  warnings?: string[];
+}
+
+export interface BatchValidationReport {
+  totalRows: number;
+  validRows: number;
+  invalidRows: number;
+  quotaExceeded: boolean;
+  quotaMessage?: string;
+  rows: BatchRowValidation[];
+}
+
+export interface BatchImportCommitResult {
+  created: number;
+  report: BatchValidationReport;
+}
