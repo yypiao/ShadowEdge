@@ -13,11 +13,22 @@ import type {
   BoundProfileBrief,
   BrowserProfile,
   ClashVergeNode,
+  DeviceApprovalItem,
+  DeviceMarketOrder,
+  DeviceMarketSKU,
   GrantMembersToProfileInput,
   GrantProfilesToMemberInput,
+  IsoDateTime,
+  MemberHandoverResult,
   ProfileGovernance,
   ProfileGovernanceInput,
   ProfileGrant,
+  ProfileLockState,
+  ProfileTempGrant,
+  ProxyHistoryRecord,
+  TeamBookmark,
+  TeamExtension,
+  TeamSecurityPolicy,
   FingerprintProfile,
   FingerprintEnvironmentOverrides,
   KernelDistributionStatus,
@@ -348,6 +359,29 @@ export interface IpcApi {
   'profile:validateBatchImport': (input: { rows: BatchImportRow[] }) => BatchValidationReport;
   'profile:commitBatchImport': (input: { rows: BatchImportRow[] }) => BatchImportCommitResult;
 
+  'securityPolicy:get': () => TeamSecurityPolicy;
+  'securityPolicy:save': (input: TeamSecurityPolicy) => TeamSecurityPolicy;
+  'deviceApproval:list': () => DeviceApprovalItem[];
+  'deviceApproval:decide': (input: { approvalId: Uuid; decision: 'approved' | 'rejected' }) => void;
+  'member:handover': (input: { fromUserId: Uuid; toUserId: Uuid }) => MemberHandoverResult;
+
+  'teamBookmark:list': () => TeamBookmark[];
+  'teamBookmark:save': (input: Omit<TeamBookmark, 'id' | 'updatedAt'> & { id?: Uuid }) => TeamBookmark;
+  'teamBookmark:delete': (bookmarkId: Uuid) => void;
+  'teamExtension:list': () => TeamExtension[];
+  'teamExtension:save': (input: Omit<TeamExtension, 'id' | 'updatedAt'> & { id?: Uuid }) => TeamExtension;
+  'teamExtension:delete': (extensionId: Uuid) => void;
+  'profileLock:get': (profileId: Uuid) => ProfileLockState;
+  'profileLock:set': (input: { profileId: Uuid; locked: boolean; reason: string }) => ProfileLockState;
+  'tempGrant:list': (profileId: Uuid) => ProfileTempGrant[];
+  'tempGrant:create': (input: { profileId: Uuid; userId: Uuid; reason: string; durationMinutes: number }) => ProfileTempGrant;
+  'profile:listProxyHistory': (profileId: Uuid) => ProxyHistoryRecord[];
+
+  'deviceMarket:catalog': (input?: { platform?: string }) => DeviceMarketSKU[];
+  'deviceMarket:listOrders': () => DeviceMarketOrder[];
+  'deviceMarket:purchase': (input: { skuCode: string; months: number; quantity: number; autoRenew: boolean }) => DeviceMarketOrder;
+  'deviceMarket:renewProxy': (input: { proxyId: Uuid; months: number }) => { expiresAt: IsoDateTime };
+
   'app:info': () => { version: string; kernelVersion?: string; platform: string };
 }
 
@@ -516,6 +550,26 @@ export const IPC_CHANNELS: IpcChannel[] = [
   'profile:getBatchImportTemplate',
   'profile:validateBatchImport',
   'profile:commitBatchImport',
+  'securityPolicy:get',
+  'securityPolicy:save',
+  'deviceApproval:list',
+  'deviceApproval:decide',
+  'member:handover',
+  'teamBookmark:list',
+  'teamBookmark:save',
+  'teamBookmark:delete',
+  'teamExtension:list',
+  'teamExtension:save',
+  'teamExtension:delete',
+  'profileLock:get',
+  'profileLock:set',
+  'tempGrant:list',
+  'tempGrant:create',
+  'profile:listProxyHistory',
+  'deviceMarket:catalog',
+  'deviceMarket:listOrders',
+  'deviceMarket:purchase',
+  'deviceMarket:renewProxy',
   'app:info',
 ];
 

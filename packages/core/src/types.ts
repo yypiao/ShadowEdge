@@ -1194,3 +1194,121 @@ export interface BatchImportCommitResult {
   created: number;
   report: BatchValidationReport;
 }
+
+export interface LoginHoursWindow {
+  enabled: boolean;
+  startTime: string;
+  endTime: string;
+  timezone: string;
+  weekdays: number[];
+}
+
+export interface DomBlockRule {
+  id: string;
+  name: string;
+  hostGlob: string;
+  selector: string;
+  action: 'hide' | 'disable';
+}
+
+export interface TeamSecurityPolicy {
+  disableDevTools: boolean;
+  urlBlocklist: string[];
+  urlAllowlist: string[];
+  domBlockRules: DomBlockRule[];
+  allowedLoginHours: LoginHoursWindow;
+  requireDeviceApproval: boolean;
+  updatedAt?: IsoDateTime;
+}
+
+export interface DeviceApprovalItem {
+  id: Uuid;
+  userId: Uuid;
+  deviceId: Uuid;
+  deviceName: string;
+  platform: string;
+  status: 'pending' | 'approved' | 'rejected';
+  decidedBy?: Uuid;
+  decidedAt?: IsoDateTime;
+  createdAt: IsoDateTime;
+}
+
+export interface MemberHandoverResult {
+  fromUserId: Uuid;
+  toUserId: Uuid;
+  transferredGrants: number;
+  revokedActiveLeases: number;
+}
+
+export interface TeamBookmark {
+  id: Uuid;
+  title: string;
+  url: string;
+  folder: string;
+  sortOrder: number;
+  updatedAt?: IsoDateTime;
+}
+
+export interface TeamExtension {
+  id: Uuid;
+  name: string;
+  extensionId: string;
+  version: string;
+  sourceUrl: string;
+  enabled: boolean;
+  updatedAt?: IsoDateTime;
+}
+
+export interface ProfileLockState {
+  profileId: Uuid;
+  locked: boolean;
+  reason: string;
+  lockedBy?: Uuid;
+  updatedAt?: IsoDateTime;
+}
+
+export interface ProfileTempGrant {
+  id: Uuid;
+  profileId: Uuid;
+  userId: Uuid;
+  reason: string;
+  expiresAt: IsoDateTime;
+  revokedAt?: IsoDateTime;
+  grantedBy: Uuid;
+  createdAt: IsoDateTime;
+}
+
+export interface ProxyHistoryRecord {
+  id: Uuid;
+  profileId: Uuid;
+  proxyId: Uuid;
+  proxyLabel: string;
+  exitIp: string;
+  boundBy: Uuid;
+  boundAt: IsoDateTime;
+}
+
+export interface DeviceMarketSKU {
+  skuCode: string;
+  name: string;
+  tier: string;
+  region: string;
+  monthlyPriceCents: number;
+  recommendedFor: string[];
+  description: string;
+}
+
+export interface DeviceMarketOrder {
+  id: Uuid;
+  skuCode: string;
+  tier: string;
+  region: string;
+  months: number;
+  quantity: number;
+  amountCents: number;
+  status: string;
+  autoRenew: boolean;
+  proxyIds: Uuid[];
+  expiresAt: IsoDateTime;
+  createdAt: IsoDateTime;
+}

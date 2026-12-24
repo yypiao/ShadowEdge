@@ -77,6 +77,7 @@ func (s *Server) registerCloudRoutes(router chi.Router) {
 	router.Get("/v1/audit/events", s.cloudListAuditEvents)
 	router.Post("/v1/migration/import-local", s.cloudImportLocal)
 	s.registerStoreGovernanceRoutes(router)
+	s.registerEnterpriseRoutes(router)
 
 	// 仅供本地执行引擎凭一次性票据兑换敏感载荷与租约续期
 	router.Route("/v1/runtime", func(r chi.Router) {

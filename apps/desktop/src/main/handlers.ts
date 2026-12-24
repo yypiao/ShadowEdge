@@ -2493,6 +2493,86 @@ export function createHandlers(deps: HandlerDeps): Handlers {
         body: { rows: input.rows },
       }),
 
+    'securityPolicy:get': async () => authClient().authorized('/v1/security/policy'),
+    'securityPolicy:save': async (input) =>
+      authClient().authorized('/v1/security/policy', { method: 'PUT', body: input }),
+    'deviceApproval:list': async () => {
+      const res = await authClient().authorized<{ approvals: Awaited<ReturnType<Handlers['deviceApproval:list']>> }>('/v1/security/device-approvals');
+      return res.approvals ?? [];
+    },
+    'deviceApproval:decide': async (input) => {
+      await authClient().authorized(`/v1/security/device-approvals/${encodeURIComponent(input.approvalId)}/decide`, {
+        method: 'POST',
+        body: { decision: input.decision },
+      });
+    },
+    'member:handover': async (input) =>
+      authClient().authorized(`/v1/members/${encodeURIComponent(input.fromUserId)}/handover`, {
+        method: 'POST',
+        body: { toUserId: input.toUserId },
+      }),
+    'teamBookmark:list': async () => {
+      const res = await authClient().authorized<{ bookmarks: Awaited<ReturnType<Handlers['teamBookmark:list']>> }>('/v1/team/bookmarks');
+      return res.bookmarks ?? [];
+    },
+    'teamBookmark:save': async (input) =>
+      authClient().authorized('/v1/team/bookmarks', { method: 'POST', body: input }),
+    'teamBookmark:delete': async (bookmarkId) => {
+      await authClient().authorized(`/v1/team/bookmarks/${encodeURIComponent(bookmarkId)}`, { method: 'DELETE' });
+    },
+    'teamExtension:list': async () => {
+      const res = await authClient().authorized<{ extensions: Awaited<ReturnType<Handlers['teamExtension:list']>> }>('/v1/team/extensions');
+      return res.extensions ?? [];
+    },
+    'teamExtension:save': async (input) =>
+      authClient().authorized('/v1/team/extensions', { method: 'POST', body: input }),
+    'teamExtension:delete': async (extensionId) => {
+      await authClient().authorized(`/v1/team/extensions/${encodeURIComponent(extensionId)}`, { method: 'DELETE' });
+    },
+    'profileLock:get': async (profileId) =>
+      authClient().authorized(`/v1/profiles/${encodeURIComponent(profileId)}/lock`),
+    'profileLock:set': async (input) =>
+      authClient().authorized(`/v1/profiles/${encodeURIComponent(input.profileId)}/lock`, {
+        method: 'PUT',
+        body: { locked: input.locked, reason: input.reason },
+      }),
+    'tempGrant:list': async (profileId) => {
+      const res = await authClient().authorized<{ tempGrants: Awaited<ReturnType<Handlers['tempGrant:list']>> }>(
+        `/v1/profiles/${encodeURIComponent(profileId)}/temp-grants`,
+      );
+      return res.tempGrants ?? [];
+    },
+    'tempGrant:create': async (input) =>
+      authClient().authorized(`/v1/profiles/${encodeURIComponent(input.profileId)}/temp-grants`, {
+        method: 'POST',
+        body: { userId: input.userId, reason: input.reason, durationMinutes: input.durationMinutes },
+      }),
+    'profile:listProxyHistory': async (profileId) => {
+      const res = await authClient().authorized<{ history: Awaited<ReturnType<Handlers['profile:listProxyHistory']>> }>(
+        `/v1/profiles/${encodeURIComponent(profileId)}/proxy-history`,
+      );
+      return res.history ?? [];
+    },
+    'deviceMarket:catalog': async (input) => {
+      const query = input?.platform ? { platform: input.platform } : undefined;
+      const res = await authClient().authorized<{ catalog: Awaited<ReturnType<Handlers['deviceMarket:catalog']>> }>(
+        '/v1/device-market/catalog',
+        { query },
+      );
+      return res.catalog ?? [];
+    },
+    'deviceMarket:listOrders': async () => {
+      const res = await authClient().authorized<{ orders: Awaited<ReturnType<Handlers['deviceMarket:listOrders']>> }>('/v1/device-market/orders');
+      return res.orders ?? [];
+    },
+    'deviceMarket:purchase': async (input) =>
+      authClient().authorized('/v1/device-market/orders', { method: 'POST', body: input }),
+    'deviceMarket:renewProxy': async (input) =>
+      authClient().authorized(`/v1/device-market/proxies/${encodeURIComponent(input.proxyId)}/renew`, {
+        method: 'POST',
+        body: { months: input.months },
+      }),
+
     'app:info': async () => ({ version: '0.1.0', platform: process.platform }),
   };
   // 重启恢复的到期任务必须等 handlers 完整可调用后再启动调度器。

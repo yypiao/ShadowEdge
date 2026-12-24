@@ -1,5 +1,13 @@
 import { useEffect, useState } from 'react';
-import type { AdditionalAccount, ProfileGovernance, ProfileGrant, Uuid } from '@shadowedge/core';
+import type {
+  AdditionalAccount,
+  ProfileGovernance,
+  ProfileGrant,
+  ProfileLockState,
+  ProfileTempGrant,
+  ProxyHistoryRecord,
+  Uuid,
+} from '@shadowedge/core';
 import { errorMessage } from '../store.js';
 
 export function StoreGovernanceDialog({
@@ -11,7 +19,7 @@ export function StoreGovernanceDialog({
   profileName: string;
   onClose: () => void;
 }) {
-  const [tab, setTab] = useState<'governance' | 'accounts' | 'grants'>('governance');
+  const [tab, setTab] = useState<'governance' | 'accounts' | 'grants' | 'advanced'>('governance');
   const [gov, setGov] = useState<ProfileGovernance>({
     profileId,
     accountProtection: true,
@@ -19,6 +27,12 @@ export function StoreGovernanceDialog({
   });
   const [accounts, setAccounts] = useState<AdditionalAccount[]>([]);
   const [grants, setGrants] = useState<ProfileGrant[]>([]);
+  const [lockState, setLockState] = useState<ProfileLockState>({ profileId, locked: false, reason: '' });
+  const [tempGrants, setTempGrants] = useState<ProfileTempGrant[]>([]);
+  const [proxyHistory, setProxyHistory] = useState<ProxyHistoryRecord[]>([]);
+  const [lockReason, setLockReason] = useState('');
+  const [tempUserId, setTempUserId] = useState('');
+  const [tempMinutes, setTempMinutes] = useState(120);
   const [label, setLabel] = useState('');
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
@@ -30,14 +44,21 @@ export function StoreGovernanceDialog({
 
   const reload = async () => {
     try {
-      const [g, a, gr] = await Promise.all([
+      const [g, a, gr, lk, tg, ph] = await Promise.all([
         window.shadowedge.api['storeGovernance:get'](profileId),
         window.shadowedge.api['additionalAccount:list'](profileId),
         window.shadowedge.api['storeGrant:listByProfile'](profileId),
+        window.shadowedge.api['profileLock:get'](profileId),
+        window.shadowedge.api['tempGrant:list'](profileId),
+        window.shadowedge.api['profile:listProxyHistory'](profileId),
       ]);
       setGov(g);
       setAccounts(a);
       setGrants(gr);
+      setLockState(lk);
+      setLockReason(lk.reason);
+      setTempGrants(tg);
+      setProxyHistory(ph);
     } catch (err) {
       setError(errorMessage(err));
     }
@@ -124,6 +145,9 @@ export function StoreGovernanceDialog({
             </button>
             <button type="button" className={tab === 'grants' ? 'btn btn-primary' : 'btn'} onClick={() => setTab('grants')}>
               授权成员 ({grants.length})
+            </button>
+            <button type="button" className={tab === 'advanced' ? 'btn btn-primary' : 'btn'} onClick={() => setTab('advanced')}>
+              锁店 / 临时授权 / 历史 IP
             </button>
           </div>
           {error && <div className="alert alert-error">{error}</div>}
@@ -215,6 +239,75 @@ export function StoreGovernanceDialog({
                 <button type="button" className="btn btn-primary" onClick={() => void handleGrant()}>
                   确认授权成员
                 </button>
+              </div>
+            </div>
+          )}
+
+          {tab === 'advanced' && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+              <div style={{ padding: 10, border: '1px solid var(--border)', borderRadius: 8, display: 'flex', flexDirection: 'column', gap: 8 }}>
+                <strong>店铺锁（当前：{lockState.locked ? '已锁定，禁止启动' : '正常开放'}）</strong>
+                <div style={{ display: 'flex', gap: 8 }}>
+                  <input value={lockReason} onChange={(e) => setLockReason(e.target.value)} placeholder="锁定原因（如：账号申诉中暂停打开）" style={{ flex: 1 }} />
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    onClick={() =>
+                      void window.shadowedge.api['profileLock:set']({
+                        profileId,
+                        locked: !lockState.locked,
+                        reason: lockReason.trim() || (lockState.locked ? '解除锁定' : '管理员锁定'),
+                      }).then(() => {
+                        setNotice(lockState.locked ? '已解锁店铺' : '已锁定店铺');
+                        return reload();
+                      })
+                    }
+                  >
+                    {lockState.locked ? '解锁店铺' : '锁定店铺'}
+                  </button>
+                </div>
+              </div>
+
+              <div style={{ padding: 10, border: '1px solid var(--border)', borderRadius: 8, display: 'flex', flexDirection: 'column', gap: 8 }}>
+                <strong>限时临时授权 ({tempGrants.length})</strong>
+                <div style={{ display: 'flex', gap: 8 }}>
+                  <input value={tempUserId} onChange={(e) => setTempUserId(e.target.value)} placeholder="临时授权成员 User ID" style={{ flex: 1 }} />
+                  <input type="number" min={10} max={10080} value={tempMinutes} onChange={(e) => setTempMinutes(Number(e.target.value) || 120)} style={{ width: 90 }} />
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    onClick={() => {
+                      if (!tempUserId.trim()) return;
+                      void window.shadowedge.api['tempGrant:create']({
+                        profileId,
+                        userId: tempUserId.trim(),
+                        reason: '临时访问授权',
+                        durationMinutes: tempMinutes,
+                      }).then(() => {
+                        setTempUserId('');
+                        setNotice('已签发临时访问授权');
+                        return reload();
+                      });
+                    }}
+                  >
+                    签发（分钟）
+                  </button>
+                </div>
+                {tempGrants.slice(0, 5).map((tg) => (
+                  <div key={tg.id} className="muted" style={{ fontSize: 12 }}>
+                    成员 <code>{tg.userId}</code> · 到期 {new Date(tg.expiresAt).toLocaleString('zh-CN')}
+                  </div>
+                ))}
+              </div>
+
+              <div style={{ padding: 10, border: '1px solid var(--border)', borderRadius: 8 }}>
+                <strong>历史绑定代理记录 ({proxyHistory.length})</strong>
+                {proxyHistory.length === 0 && <div className="muted" style={{ fontSize: 12 }}>暂无历史绑定记录</div>}
+                {proxyHistory.slice(0, 8).map((h) => (
+                  <div key={h.id} className="muted" style={{ fontSize: 12, padding: '3px 0' }}>
+                    代理 <code>{h.proxyId}</code> {h.exitIp ? `(${h.exitIp})` : ''} · {new Date(h.boundAt).toLocaleString('zh-CN')}
+                  </div>
+                ))}
               </div>
             </div>
           )}

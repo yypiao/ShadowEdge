@@ -4,6 +4,7 @@ import { Icon } from '../components/Icon.js';
 import { PageHeader } from '../components/PageHeader.js';
 import { ProxyEditorDialog } from '../components/ProxyEditorDialog.js';
 import { ProxyBindProfilesDialog } from '../components/ProxyBindProfilesDialog.js';
+import { DeviceMarketDialog } from '../components/DeviceMarketDialog.js';
 import { TeamConfirmDialog } from '../components/TeamConfirmDialog.js';
 import { errorMessage, toastError, useStore } from '../store.js';
 import { proxyLatencyLabel, proxyTypeLabel } from '../components/proxy-display.js';
@@ -46,6 +47,7 @@ export function ProxiesPage() {
   const [copying, setCopying] = useState<Record<string, boolean>>({});
   const [editor, setEditor] = useState<ProxyCredential | 'new' | null>(null);
   const [bindTarget, setBindTarget] = useState<ProxyCredential | null>(null);
+  const [marketOpen, setMarketOpen] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<ProxyCredential | null>(null);
   const [keyword, setKeyword] = useState('');
   const [statusFilter, setStatusFilter] = useState<ProxyStatusFilter>('all');
@@ -255,7 +257,10 @@ export function ProxiesPage() {
     <div className="content-container">
       <PageHeader eyebrow="NETWORK RESOURCES" title="代理管理"
         description="统一管理网络出口、固定链路与备用线路，持续掌握连接质量和风险状态。"
-        actions={<button type="button" className="button primary" onClick={() => setEditor('new')}><Icon name="plus" size={15} />新建代理</button>} />
+        actions={<>
+          <button type="button" className="button" onClick={() => setMarketOpen(true)}><Icon name="globe" size={15} />购买托管设备 / IP</button>
+          <button type="button" className="button primary" onClick={() => setEditor('new')}><Icon name="plus" size={15} />新建代理</button>
+        </>} />
 
       <section className="stats-grid three" aria-label="代理概览">
         <div className="stat-card"><div className="stat-icon"><Icon name="globe" size={19} /></div><div><div className="stat-value">{proxies.length}</div><div className="stat-label">代理线路</div></div></div>
@@ -380,6 +385,7 @@ export function ProxiesPage() {
         )}
       </section>
       {editor && <ProxyEditorDialog proxy={editor === 'new' ? undefined : editor} onClose={() => setEditor(null)} onSaved={refresh} />}
+      <DeviceMarketDialog open={marketOpen} onClose={() => setMarketOpen(false)} onPurchased={() => void refresh()} />
       {bindTarget && (
         <ProxyBindProfilesDialog
           proxyId={bindTarget.id}

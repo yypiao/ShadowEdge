@@ -325,6 +325,7 @@ func (s *Service) BindProfilesToProxy(ctx context.Context, actor ActorScope, pro
 		`, proxyID, now, p.ProfileID, actor.Owner.OwnerType, actor.Owner.OwnerID); err != nil {
 			return risk, err
 		}
+		s.RecordProxyBindingHistory(ctx, actor, p.ProfileID, proxyID, "", "")
 	}
 	s.RecordAudit(ctx, actor, "proxy:bind-profiles", "proxy", proxyID,
 		fmt.Sprintf("为代理设备绑定 %d 个店铺（风险级别：%s）", len(incoming), risk.RiskLevel),
