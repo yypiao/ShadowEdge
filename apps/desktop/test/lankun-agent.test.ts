@@ -478,6 +478,35 @@ describe('Lankun workflow snapshot and result safety', () => {
       .toBe('junjie_shop_missing');
   });
 
+  it('共享发布实例允许同一浏览器承载跨店铺/跨地区任务', () => {
+    const command = makeCommand();
+    command.job = { job_id: 'job-pt', region: 'PT', shop_id: 'shop-pt' };
+    command.executionPlan.targets = [
+      { region: 'PT', product_id: 'product-pt', selected: true },
+    ];
+    command.browserProfile = {
+      instance_name: '欧洲2',
+      profile_id: 'cloud-eu2',
+      shop_id: 'shop-de',
+      region: 'DE',
+      shared_instance: true,
+    };
+    expect(resolveProfileForCommand(command, [
+      { id: 'local-eu2', name: '欧洲2', shopId: 'shop-de', region: 'DE' },
+    ]).id).toBe('local-eu2');
+
+    const strict = makeCommand();
+    strict.job = { job_id: 'job-pt-2', region: 'PT', shop_id: 'shop-pt' };
+    strict.browserProfile = {
+      instance_name: '欧洲2',
+      shop_id: 'shop-de',
+      region: 'DE',
+    };
+    expect(thrownCode(() => resolveProfileForCommand(strict, [
+      { id: 'local-eu2', name: '欧洲2', shopId: 'shop-de', region: 'DE' },
+    ]))).toBe('junjie_shop_mismatch');
+  });
+
   it('generation_submit 拒绝仅凭唯一实例名或名称/备注猜测，并返回一次性配置指引', () => {
     const command = makeGenerationCommand('generation_submit');
     const guessed = { id: 'profile-1', name: '欧洲2', notes: 'GB shop-1' };

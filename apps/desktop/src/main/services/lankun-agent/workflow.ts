@@ -315,11 +315,12 @@ function assertCloudIdentityConsistency(command: LankunCommand): void {
 
   const expectedShop = text(job.shop_id);
   const browserShop = text(browser.shop_id) || text(browser.tiktok_shop_id);
+  const sharedPublishBrowser = isSharedPublishBrowser(command);
   if (command.operationType === 'generation_submit' && !expectedShop && !browserShop) {
     throw profileIdentityFailure('junjie_shop_missing',
       '生成提交缺少云端店铺 ID，无法核对店铺归属');
   }
-  if (expectedShop && browserShop && expectedShop !== browserShop) {
+  if (!sharedPublishBrowser && expectedShop && browserShop && expectedShop !== browserShop) {
     throw profileIdentityFailure('junjie_shop_mismatch',
       `任务店铺 ${expectedShop} 与云端 Profile 店铺 ${browserShop} 不一致`);
   }
@@ -333,7 +334,7 @@ function assertCloudIdentityConsistency(command: LankunCommand): void {
     throw profileIdentityFailure('junjie_region_mismatch',
       `任务地区 ${expectedRegion} 与生成参数地区 ${generationRegion} 不一致`);
   }
-  if (browserRegion && expectedRegion && browserRegion !== expectedRegion) {
+  if (!sharedPublishBrowser && browserRegion && expectedRegion && browserRegion !== expectedRegion) {
     throw profileIdentityFailure('junjie_region_mismatch',
       `任务地区 ${expectedRegion} 与云端 Profile 地区 ${browserRegion} 不一致`);
   }
@@ -369,14 +370,27 @@ function assertCloudIdentityConsistency(command: LankunCommand): void {
   }
 }
 
+
+function isSharedPublishBrowser(command: LankunCommand): boolean {
+  if (command.operationType !== 'publish') return false;
+  const browser = command.browserProfile;
+  return browser.shared_instance === true ||
+    browser.sharedInstance === true ||
+    browser.profile_scope === 'workspace_shared' ||
+    browser.sharing_scope === 'workspace';
+}
+
 function profileMatchesCloud(command: LankunCommand, profile: LankunProfile): boolean {
   if (profile.platformTag && profile.platformTag.toLowerCase() !== 'tiktok') return false;
+  const sharedPublishBrowser = isSharedPublishBrowser(command);
   const expectedShop = cloudShopId(command);
   const localShop = profileShopId(profile);
-  if (expectedShop && localShop && expectedShop !== localShop) return false;
+  // 共享欧洲实例可在同一浏览器环境中执行 DE/PT/NL 等多店发布；
+  // 具体站点/账号由发布图中的页面内校验和逐地区账号选择兜底。
+  if (!sharedPublishBrowser && expectedShop && localShop && expectedShop !== localShop) return false;
   const expectedRegion = cloudRegion(command);
   const localRegion = profileRegion(profile);
-  if (expectedRegion && localRegion && expectedRegion !== localRegion) return false;
+  if (!sharedPublishBrowser && expectedRegion && localRegion && expectedRegion !== localRegion) return false;
   const cloudProfileId = expectedCloudProfileId(command);
   if (cloudProfileId && profile.lankunProfileId &&
     cloudProfileId !== profile.lankunProfileId) return false;
