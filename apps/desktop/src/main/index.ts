@@ -436,6 +436,7 @@ async function registerIpc(): Promise<void> {
     proxyRepo,
     accountRepo,
     storageStateRepo,
+    mihomoRoutes,
     emitBridgeEvent: <E extends LocalBridgeEventName>(event: E, payload: unknown) => {
       if (mainWindow && !mainWindow.isDestroyed()) {
         mainWindow.webContents.send(`${LOCAL_BRIDGE_IPC_PREFIX}${event}`, payload);

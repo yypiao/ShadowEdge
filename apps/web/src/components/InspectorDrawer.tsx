@@ -1,38 +1,50 @@
-import { useEffect, useState } from 'react';
-import type { CloudAccount, CloudProfile, CloudProfileStateMeta } from '@shadowedge/core';
+import { useEffect, useState, type FormEvent } from 'react';
+import type { CloudAccount, CloudProfile, CloudProfileStateMeta, Uuid } from '@shadowedge/core';
 import { cloudApi, formatError, useConsoleStore } from '../store.js';
 import { dnaColorsFromSeed, formatSeedCode } from '../lib/fingerprint-helper.js';
 import { getLocalBridge } from '../lib/bridge.js';
 import { BRAND, brandKernelLabel } from '../lib/brand.js';
 import { PlatformChip } from './BrandMark.js';
-import { DualLayerRouteDiagram } from './RouteTopology.js';
+import { DualLayerChainEditor, DualLayerRouteDiagram } from './RouteTopology.js';
 
 interface InspectorDrawerProps {
   onLaunch: (profile: CloudProfile) => void;
   onStop: (profileId: string) => void;
   onFocus: (profileId: string) => void;
   onForceTakeover: (profileId: string) => void;
-  onOpenEditProfile: (profile: CloudProfile) => void;
   onOpenAddAccount: (profileId: string) => void;
 }
 
-type DrawerTab = 'overview' | 'dna' | 'states' | 'vault';
+type DrawerTab = 'overview' | 'config' | 'dna' | 'states' | 'vault';
+
+const TIMEZONE_PRESETS = [
+  'Europe/London',
+  'America/Los_Angeles',
+  'America/New_York',
+  'Europe/Berlin',
+  'Asia/Tokyo',
+  'Asia/Singapore',
+  'Asia/Shanghai',
+] as const;
 
 export function InspectorDrawer({
   onLaunch,
   onStop,
   onFocus,
   onForceTakeover,
-  onOpenEditProfile,
   onOpenAddAccount,
 }: InspectorDrawerProps) {
   const {
     selectedProfileId,
     selectProfile,
     profiles,
+    groups,
     proxies,
     accounts,
     runtimeByProfile,
+    healthCheckByProfile,
+    checkingProfileIds,
+    checkProfileHealth,
     pushToast,
     refreshCloudData,
   } = useConsoleStore();
@@ -41,7 +53,42 @@ export function InspectorDrawer({
   const [stateHistory, setStateHistory] = useState<CloudProfileStateMeta[]>([]);
   const [loadingStates, setLoadingStates] = useState(false);
 
+  // 原地双层链路编辑状态
+  const [editingRoute, setEditingRoute] = useState(false);
+  const [savingRoute, setSavingRoute] = useState(false);
+  const [proxyId, setProxyId] = useState('');
+  const [proxyUpstreamIds, setProxyUpstreamIds] = useState<Uuid[]>([]);
+  const [backupProxyId, setBackupProxyId] = useState('');
+  const [backupProxyUpstreamIds, setBackupProxyUpstreamIds] = useState<Uuid[]>([]);
+  const [failoverEnabled, setFailoverEnabled] = useState(true);
+
+  // 基础配置 Tab 状态
+  const [savingConfig, setSavingConfig] = useState(false);
+  const [name, setName] = useState('');
+  const [groupId, setGroupId] = useState('');
+  const [platformTag, setPlatformTag] = useState('tiktok');
+  const [timezone, setTimezone] = useState('');
+  const [startupUrlsText, setStartupUrlsText] = useState('');
+  const [notes, setNotes] = useState('');
+
   const profile = profiles.find((p) => p.id === selectedProfileId);
+
+  // 切换设备或外部更新后，同步表单初始值并退出原地链路编辑
+  useEffect(() => {
+    if (!profile) return;
+    setEditingRoute(false);
+    setProxyId(profile.proxyId ?? '');
+    setProxyUpstreamIds([...profile.proxyUpstreamIds]);
+    setBackupProxyId(profile.backupProxyId ?? '');
+    setBackupProxyUpstreamIds([...profile.backupProxyUpstreamIds]);
+    setFailoverEnabled(profile.proxyFailover?.enabled !== false);
+    setName(profile.name);
+    setGroupId(profile.groupId ?? '');
+    setPlatformTag(profile.platformTag ?? 'tiktok');
+    setTimezone(profile.fingerprint.timezone);
+    setStartupUrlsText(profile.startupUrls.join('\n'));
+    setNotes(profile.notes ?? '');
+  }, [profile?.id, profile?.revision]);
 
   useEffect(() => {
     if (!selectedProfileId || tab !== 'states') return;
@@ -65,6 +112,10 @@ export function InspectorDrawer({
     if (!selectedProfileId) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        if (editingRoute) {
+          setEditingRoute(false);
+          return;
+        }
         selectProfile(undefined);
       } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
         const idx = profiles.findIndex((p) => p.id === selectedProfileId);
@@ -79,15 +130,86 @@ export function InspectorDrawer({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [selectedProfileId, profiles, selectProfile]);
+  }, [selectedProfileId, profiles, selectProfile, editingRoute]);
 
   if (!profile) return null;
 
   const rt = runtimeByProfile[profile.id];
+  const hc = healthCheckByProfile[profile.id];
+  const isChecking = Boolean(checkingProfileIds[profile.id]);
   const isRunning = rt?.status === 'running';
   const isLaunching = rt?.status === 'launching';
   const profileAccounts = accounts.filter((a) => a.profileId === profile.id);
   const dnaColors = dnaColorsFromSeed(profile.fingerprint.seed);
+  const currentIdx = profiles.findIndex((p) => p.id === profile.id);
+  const selectedPrimary = proxies.find((px) => px.id === (editingRoute ? proxyId : profile.proxyId));
+  const detectedTz = hc?.geoAlignment.exitTimezone ?? selectedPrimary?.lastHealth?.geo?.timezone;
+
+  const switchProfileByOffset = (delta: number) => {
+    if (profiles.length < 2 || currentIdx < 0) return;
+    const nextIdx = (currentIdx + delta + profiles.length) % profiles.length;
+    selectProfile(profiles[nextIdx]!.id);
+  };
+
+  const handleSaveRoute = async () => {
+    if (savingRoute) return;
+    setSavingRoute(true);
+    try {
+      await cloudApi.updateProfile(profile.id, {
+        ...(proxyId ? { proxyId } : { proxyId: null }),
+        proxyUpstreamIds: proxyId ? proxyUpstreamIds : [],
+        ...(backupProxyId ? { backupProxyId } : { backupProxyId: null }),
+        backupProxyUpstreamIds: backupProxyId ? backupProxyUpstreamIds : [],
+        proxyFailover: { enabled: failoverEnabled },
+      });
+      setEditingRoute(false);
+      pushToast('ok', `已更新「${profile.name}」双层链路配置`);
+      await refreshCloudData();
+    } catch (err) {
+      pushToast('error', formatError(err));
+    } finally {
+      setSavingRoute(false);
+    }
+  };
+
+  const handleCancelRouteEdit = () => {
+    setProxyId(profile.proxyId ?? '');
+    setProxyUpstreamIds([...profile.proxyUpstreamIds]);
+    setBackupProxyId(profile.backupProxyId ?? '');
+    setBackupProxyUpstreamIds([...profile.backupProxyUpstreamIds]);
+    setFailoverEnabled(profile.proxyFailover?.enabled !== false);
+    setEditingRoute(false);
+  };
+
+  const handleSaveConfig = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!name.trim() || savingConfig) return;
+    setSavingConfig(true);
+    try {
+      const startupUrls = startupUrlsText
+        .split('\n')
+        .map((line) => line.trim())
+        .filter(Boolean);
+      const nextFingerprint =
+        timezone && timezone !== profile.fingerprint.timezone
+          ? { ...profile.fingerprint, timezone }
+          : undefined;
+      await cloudApi.updateProfile(profile.id, {
+        name: name.trim(),
+        ...(groupId ? { groupId } : { groupId: null }),
+        platformTag: platformTag || undefined,
+        notes: notes.trim(),
+        startupUrls,
+        ...(nextFingerprint ? { fingerprint: nextFingerprint } : {}),
+      });
+      pushToast('ok', `已保存「${name.trim()}」基础配置（运行中实例将在下次启动生效）`);
+      await refreshCloudData();
+    } catch (err) {
+      pushToast('error', formatError(err));
+    } finally {
+      setSavingConfig(false);
+    }
+  };
 
   const handleAutofill = async (account: CloudAccount) => {
     const bridge = getLocalBridge();
@@ -129,22 +251,34 @@ export function InspectorDrawer({
 
   return (
     <div
-      className="overlay-backdrop"
+      className="overlay-center"
       role="dialog"
       aria-modal="true"
-      aria-label={`设备检查器：${profile.name}`}
+      aria-label={`设备详情：${profile.name}`}
       onClick={() => selectProfile(undefined)}
     >
-      <aside className="glass-panel inspector-drawer" onClick={(e) => e.stopPropagation()}>
+      <div
+        className="glass-panel modal-card"
+        style={{
+          width: 'min(840px, 94vw)',
+          maxWidth: 840,
+          height: 'min(760px, 88vh)',
+          display: 'flex',
+          flexDirection: 'column',
+          overflow: 'hidden',
+        }}
+        onClick={(e) => e.stopPropagation()}
+      >
         {/* Header */}
         <div
           style={{
-            padding: '18px 20px',
+            padding: '16px 20px',
             borderBottom: '1px solid var(--border-subtle)',
             display: 'flex',
-            alignItems: 'flex-start',
+            alignItems: 'center',
             justifyContent: 'space-between',
             gap: 12,
+            flexShrink: 0,
           }}
         >
           <div style={{ minWidth: 0 }}>
@@ -158,23 +292,36 @@ export function InspectorDrawer({
                 {profile.name}
               </h2>
             </div>
-            <div className="mono" style={{ marginTop: 6, fontSize: 11, color: 'var(--ink-3)', display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+            <div className="mono" style={{ marginTop: 5, fontSize: 11, color: 'var(--ink-3)', display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
               <PlatformChip platformTag={profile.platformTag} />
-              <span>·</span>
-              <span>rev.{profile.revision}</span>
               <span>·</span>
               <span>{brandKernelLabel(profile.kernelVersion)}</span>
             </div>
           </div>
 
           <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
-            <button
-              type="button"
-              className="btn btn-sm"
-              onClick={() => onOpenEditProfile(profile)}
-            >
-              编辑配置
-            </button>
+            {profiles.length > 1 && (
+              <div style={{ display: 'inline-flex', gap: 4, marginRight: 4 }}>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  title="上一台设备 (↑)"
+                  aria-label="上一台设备"
+                  onClick={() => switchProfileByOffset(-1)}
+                >
+                  ‹
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  title="下一台设备 (↓)"
+                  aria-label="下一台设备"
+                  onClick={() => switchProfileByOffset(1)}
+                >
+                  ›
+                </button>
+              </div>
+            )}
             {isRunning ? (
               <>
                 <button type="button" className="btn btn-sm btn-cyan" onClick={() => onFocus(profile.id)}>
@@ -197,7 +344,7 @@ export function InspectorDrawer({
             <button
               type="button"
               className="btn btn-sm"
-              aria-label="关闭检查器"
+              aria-label="关闭设备详情"
               onClick={() => selectProfile(undefined)}
             >
               ×
@@ -206,10 +353,11 @@ export function InspectorDrawer({
         </div>
 
         {/* Tabs */}
-        <div style={{ display: 'flex', gap: 4, padding: '0 20px', borderBottom: '1px solid var(--border-subtle)' }}>
+        <div style={{ display: 'flex', gap: 4, padding: '0 20px', borderBottom: '1px solid var(--border-subtle)', flexShrink: 0 }}>
           {(
             [
               ['overview', '概览与链路'],
+              ['config', '基础配置'],
               ['dna', '指纹 DNA'],
               ['states', '登录态时间轴'],
               ['vault', `凭据 (${profileAccounts.length})`],
@@ -230,28 +378,183 @@ export function InspectorDrawer({
         <div style={{ flex: 1, overflowY: 'auto', padding: 20, display: 'flex', flexDirection: 'column', gap: 16 }}>
           {tab === 'overview' && (
             <>
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
                   <span style={{ fontSize: 12, fontWeight: 650 }}>双层多跳代理拓扑（L1 主链 / L2 备链）</span>
+                  {editingRoute ? (
+                    <div style={{ display: 'flex', gap: 6 }}>
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        disabled={savingRoute}
+                        onClick={handleCancelRouteEdit}
+                      >
+                        取消
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-cta"
+                        disabled={savingRoute}
+                        onClick={() => void handleSaveRoute()}
+                      >
+                        {savingRoute ? '保存中…' : '保存链路'}
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-cyan"
+                      onClick={() => setEditingRoute(true)}
+                    >
+                      编辑双层链路
+                    </button>
+                  )}
+                </div>
+
+                {editingRoute ? (
+                  <DualLayerChainEditor
+                    proxies={proxies}
+                    proxyId={proxyId}
+                    proxyUpstreamIds={proxyUpstreamIds}
+                    backupProxyId={backupProxyId}
+                    backupProxyUpstreamIds={backupProxyUpstreamIds}
+                    failoverEnabled={failoverEnabled}
+                    onChangeProxyId={setProxyId}
+                    onChangeProxyUpstreamIds={setProxyUpstreamIds}
+                    onChangeBackupProxyId={setBackupProxyId}
+                    onChangeBackupProxyUpstreamIds={setBackupProxyUpstreamIds}
+                    onChangeFailoverEnabled={setFailoverEnabled}
+                  />
+                ) : (
+                  <DualLayerRouteDiagram
+                    proxies={proxies}
+                    proxyId={profile.proxyId}
+                    proxyUpstreamIds={profile.proxyUpstreamIds}
+                    backupProxyId={profile.backupProxyId}
+                    backupProxyUpstreamIds={profile.backupProxyUpstreamIds}
+                    failoverEnabled={profile.proxyFailover?.enabled !== false}
+                    exitIp={rt?.exitIp}
+                    timezone={profile.fingerprint.timezone}
+                    proxyStatus={rt?.proxyStatus}
+                    healthCheck={hc}
+                  />
+                )}
+              </div>
+
+              {/* Device Health Check Report Card */}
+              <div className="surface-card" style={{ padding: 14, display: 'flex', flexDirection: 'column', gap: 10 }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                    <span style={{ fontSize: 12, fontWeight: 650 }}>设备综合体检报告</span>
+                    {hc && (
+                      <span
+                        className={`badge mono ${
+                          hc.status === 'healthy'
+                            ? 'badge-ok'
+                            : hc.status === 'degraded'
+                              ? 'badge-warn'
+                              : 'badge-danger'
+                        }`}
+                      >
+                        {hc.status === 'healthy' ? '体检通过' : hc.status === 'degraded' ? '存在告警' : '存在阻断项'}
+                      </span>
+                    )}
+                  </div>
                   <button
                     type="button"
                     className="btn btn-sm btn-cyan"
-                    onClick={() => onOpenEditProfile(profile)}
+                    disabled={isChecking || isLaunching}
+                    onClick={() => void checkProfileHealth(profile.id).catch(() => undefined)}
                   >
-                    编辑双层链路
+                    {isChecking ? '检测中…' : hc ? '重新体检' : '开始体检'}
                   </button>
                 </div>
-                <DualLayerRouteDiagram
-                  proxies={proxies}
-                  proxyId={profile.proxyId}
-                  proxyUpstreamIds={profile.proxyUpstreamIds}
-                  backupProxyId={profile.backupProxyId}
-                  backupProxyUpstreamIds={profile.backupProxyUpstreamIds}
-                  failoverEnabled={profile.proxyFailover?.enabled !== false}
-                  exitIp={rt?.exitIp}
-                  timezone={profile.fingerprint.timezone}
-                  proxyStatus={rt?.proxyStatus}
-                />
+
+                {!hc ? (
+                  <div style={{ fontSize: 12, color: 'var(--ink-3)' }}>
+                    尚未执行设备体检。点击「开始体检」可一次校验 L1/L2 多跳代理连通性、真实出口 IP、时区/地理对齐与指纹自洽性。
+                  </div>
+                ) : (
+                  <>
+                    <div className="mono" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8, fontSize: 11.5 }}>
+                      <div style={{ padding: 9, borderRadius: 8, background: 'var(--bg-subtle)', border: '1px solid var(--border-subtle)' }}>
+                        <div style={{ color: 'var(--ink-3)', fontSize: 10.5 }}>L1 主链实测</div>
+                        <div style={{ marginTop: 4, fontWeight: 600, color: hc.directMode ? 'var(--warn)' : hc.primary?.reachable ? 'var(--ok)' : 'var(--danger)' }}>
+                          {hc.directMode
+                            ? '宿主机直连'
+                            : hc.primary?.reachable
+                              ? `可达 · ${hc.primary.latencyMs ?? '—'} ms`
+                              : '不可达'}
+                        </div>
+                        <div style={{ marginTop: 2, color: 'var(--ink-2)', fontSize: 10.5, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={hc.primary?.exitIp ? `${hc.primary.exitIp}${hc.primary.geo?.country ? ` (${hc.primary.geo.country})` : ''}` : hc.primary?.error}>
+                          {hc.primary?.exitIp
+                            ? `出口 ${hc.primary.exitIp}${hc.primary.geo?.countryCode ? ` · ${hc.primary.geo.countryCode}` : ''}`
+                            : hc.primary?.error ?? '—'}
+                        </div>
+                      </div>
+
+                      <div style={{ padding: 9, borderRadius: 8, background: 'var(--bg-subtle)', border: '1px solid var(--border-subtle)' }}>
+                        <div style={{ color: 'var(--ink-3)', fontSize: 10.5 }}>L2 备链实测</div>
+                        <div style={{ marginTop: 4, fontWeight: 600, color: !hc.backup ? 'var(--ink-3)' : hc.backup.reachable ? 'var(--ok)' : 'var(--danger)' }}>
+                          {!hc.backup
+                            ? '未配置热备'
+                            : hc.backup.reachable
+                              ? `可达 · ${hc.backup.latencyMs ?? '—'} ms`
+                              : '不可达'}
+                        </div>
+                        <div style={{ marginTop: 2, color: 'var(--ink-2)', fontSize: 10.5 }}>
+                          {hc.backup?.exitIp
+                            ? `出口 ${hc.backup.exitIp}`
+                            : hc.backup?.error ?? '单链模式'}
+                        </div>
+                      </div>
+
+                      <div style={{ padding: 9, borderRadius: 8, background: 'var(--bg-subtle)', border: '1px solid var(--border-subtle)' }}>
+                        <div style={{ color: 'var(--ink-3)', fontSize: 10.5 }}>时区 / 地理对齐</div>
+                        <div style={{ marginTop: 4, fontWeight: 600, color: hc.geoAlignment.status === 'aligned' ? 'var(--ok)' : hc.geoAlignment.status === 'mismatch' ? 'var(--danger)' : 'var(--ink-3)' }}>
+                          {hc.geoAlignment.status === 'aligned'
+                            ? '已对齐'
+                            : hc.geoAlignment.status === 'mismatch'
+                              ? '存在偏差'
+                              : '已跳过'}
+                        </div>
+                        <div style={{ marginTop: 2, color: 'var(--ink-2)', fontSize: 10.5 }}>
+                          {hc.geoAlignment.detail ?? hc.geoAlignment.fingerprintTimezone}
+                        </div>
+                      </div>
+
+                      <div style={{ padding: 9, borderRadius: 8, background: 'var(--bg-subtle)', border: '1px solid var(--border-subtle)' }}>
+                        <div style={{ color: 'var(--ink-3)', fontSize: 10.5 }}>指纹自洽审计</div>
+                        <div style={{ marginTop: 4, fontWeight: 600, color: hc.fingerprintAudit.consistent ? 'var(--ok)' : 'var(--danger)' }}>
+                          {hc.fingerprintAudit.consistent ? '全部维度自洽' : `发现 ${hc.fingerprintAudit.issues.length} 项异常`}
+                        </div>
+                        <div style={{ marginTop: 2, color: 'var(--ink-2)', fontSize: 10.5 }}>
+                          检测时间 {new Date(hc.checkedAt).toLocaleTimeString()}
+                        </div>
+                      </div>
+                    </div>
+
+                    {hc.issues.length > 0 && (
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+                        {hc.issues.map((issue, idx) => (
+                          <div
+                            key={`${issue.code}-${idx}`}
+                            className="mono"
+                            style={{
+                              fontSize: 11,
+                              padding: '6px 9px',
+                              borderRadius: 7,
+                              background: issue.severity === 'error' ? 'var(--danger-soft)' : 'var(--warn-soft)',
+                              color: issue.severity === 'error' ? 'var(--danger)' : 'var(--warn)',
+                            }}
+                          >
+                            {issue.severity === 'error' ? '✕' : '!'} {issue.message}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </>
+                )}
               </div>
 
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
@@ -311,6 +614,93 @@ export function InspectorDrawer({
                 </button>
               </div>
             </>
+          )}
+
+          {tab === 'config' && (
+            <form onSubmit={(e) => void handleSaveConfig(e)} style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+                <label style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+                  <span style={{ fontSize: 12, color: 'var(--ink-2)' }}>设备名称 *</span>
+                  <input className="input-field" value={name} onChange={(e) => setName(e.target.value)} required />
+                </label>
+                <label style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+                  <span style={{ fontSize: 12, color: 'var(--ink-2)' }}>所属分组</span>
+                  <select className="input-field" value={groupId} onChange={(e) => setGroupId(e.target.value)}>
+                    <option value="">未分组</option>
+                    {groups.map((g) => (
+                      <option key={g.id} value={g.id}>{g.name}</option>
+                    ))}
+                  </select>
+                </label>
+              </div>
+
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+                <label style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+                  <span style={{ fontSize: 12, color: 'var(--ink-2)' }}>业务平台</span>
+                  <select className="input-field" value={platformTag} onChange={(e) => setPlatformTag(e.target.value)}>
+                    <option value="tiktok">TikTok Shop</option>
+                    <option value="amazon">Amazon</option>
+                    <option value="shopee">Shopee</option>
+                    <option value="shopify">Shopify</option>
+                    <option value="temu">Temu</option>
+                    <option value="custom">通用跨境站点</option>
+                  </select>
+                </label>
+                <label style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+                  <span style={{ fontSize: 12, color: 'var(--ink-2)', display: 'flex', justifyContent: 'space-between' }}>
+                    <span>指纹时区</span>
+                    {detectedTz && detectedTz !== timezone && (
+                      <button
+                        type="button"
+                        style={{ border: 0, background: 'transparent', color: 'var(--cyan)', fontSize: 11, padding: 0, cursor: 'pointer' }}
+                        onClick={() => setTimezone(detectedTz)}
+                      >
+                        对齐出口 ({detectedTz})
+                      </button>
+                    )}
+                  </span>
+                  <input
+                    className="input-field mono"
+                    list="juejie-inspector-tz-presets"
+                    value={timezone}
+                    onChange={(e) => setTimezone(e.target.value)}
+                  />
+                  <datalist id="juejie-inspector-tz-presets">
+                    {TIMEZONE_PRESETS.map((tz) => (
+                      <option key={tz} value={tz} />
+                    ))}
+                  </datalist>
+                </label>
+              </div>
+
+              <label style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+                <span style={{ fontSize: 12, color: 'var(--ink-2)' }}>启动时自动打开网址（每行一个）</span>
+                <textarea
+                  className="input-field mono"
+                  rows={3}
+                  placeholder="https://seller-uk.tiktok.com"
+                  value={startupUrlsText}
+                  onChange={(e) => setStartupUrlsText(e.target.value)}
+                />
+              </label>
+
+              <label style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+                <span style={{ fontSize: 12, color: 'var(--ink-2)' }}>备注</span>
+                <textarea
+                  className="input-field"
+                  rows={2}
+                  placeholder="可记录店铺归属、负责人或注意事项"
+                  value={notes}
+                  onChange={(e) => setNotes(e.target.value)}
+                />
+              </label>
+
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, paddingTop: 8, borderTop: '1px solid var(--border-subtle)' }}>
+                <button type="submit" disabled={savingConfig} className="btn btn-cta">
+                  {savingConfig ? '保存中…' : '保存基础配置'}
+                </button>
+              </div>
+            </form>
           )}
 
           {tab === 'dna' && (
@@ -522,7 +912,7 @@ export function InspectorDrawer({
           <span>↑↓ 快速切店 · ESC 关闭</span>
           <span>ID: {profile.id.slice(0, 8)}</span>
         </div>
-      </aside>
+      </div>
     </div>
   );
 }

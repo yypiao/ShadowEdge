@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import type { CloudProxy, ProfileProxyStatus, Uuid } from '@shadowedge/core';
+import type { CloudProxy, ProfileHealthCheckReport, ProfileProxyStatus, Uuid } from '@shadowedge/core';
 import { BrandTip } from './BrandTip.js';
 
 export interface DualLayerRouteProps {
@@ -12,6 +12,7 @@ export interface DualLayerRouteProps {
   exitIp?: string;
   timezone?: string;
   proxyStatus?: ProfileProxyStatus;
+  healthCheck?: ProfileHealthCheckReport;
   compact?: boolean;
 }
 
@@ -34,6 +35,7 @@ export function DualLayerRouteDiagram({
   exitIp,
   timezone,
   proxyStatus,
+  healthCheck,
   compact = false,
 }: DualLayerRouteProps) {
   const primaryExit = resolveProxyNode(proxies, proxyId);
@@ -57,21 +59,21 @@ export function DualLayerRouteDiagram({
       <div className={`route-rail${!isBackupActive ? ' rail-active' : ' rail-muted'}`}>
         <div className="route-rail-head">
           <span className="route-layer-tag tag-primary mono">L1 主链</span>
-          <div className="route-hops">
-            <span className="route-node node-local mono">本机</span>
+          <div className="route-hops" style={{ minWidth: 0, flex: 1 }}>
+            {!compact && <span className="route-node node-local mono">本机</span>}
             {primaryUpstreams.length > 0 &&
-              (compact && primaryUpstreams.length > 1 ? (
+              (compact ? (
                 <>
-                  <span className="route-arrow">➔</span>
                   <BrandTip
                     title={`主链前置代理（${primaryUpstreams.length} 跳）`}
                     desc={primaryUpstreams.map((u, idx) => `#${idx + 1} ${u.label} (${u.host}:${u.port})`).join(' → ')}
                     placement="top"
                   >
-                    <span className="route-node node-upstream mono">
-                      前置 ×{primaryUpstreams.length}
+                    <span className="route-node node-upstream mono" style={{ flexShrink: 0 }}>
+                      前置×{primaryUpstreams.length}
                     </span>
                   </BrandTip>
+                  <span className="route-arrow">➔</span>
                 </>
               ) : (
                 primaryUpstreams.map((u, idx) => (
@@ -90,7 +92,7 @@ export function DualLayerRouteDiagram({
                   </span>
                 ))
               ))}
-            <span className="route-arrow">➔</span>
+            {!compact && <span className="route-arrow">➔</span>}
             <BrandTip
               title={primaryExit ? `主出口 · ${primaryExit.label}` : '宿主机直连'}
               desc={
@@ -100,10 +102,30 @@ export function DualLayerRouteDiagram({
               }
               placement="top"
             >
-              <span className="route-node node-exit-primary">
+              <span
+                className="route-node node-exit-primary"
+                style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0 }}
+              >
                 {primaryExit ? primaryExit.label : '宿主机直连'}
               </span>
             </BrandTip>
+            {healthCheck?.primary && (
+              <span
+                className="route-state-chip mono"
+                style={{
+                  flexShrink: 0,
+                  marginLeft: 'auto',
+                  color: healthCheck.primary.reachable ? 'var(--ok)' : 'var(--danger)',
+                  borderColor: healthCheck.primary.reachable
+                    ? 'rgba(34, 197, 94, 0.35)'
+                    : 'rgba(244, 63, 94, 0.45)',
+                }}
+              >
+                {healthCheck.primary.reachable
+                  ? `✓ ${healthCheck.primary.latencyMs ?? '—'}ms`
+                  : '✕ 不通'}
+              </span>
+            )}
           </div>
         </div>
         {!compact && (
@@ -135,13 +157,13 @@ export function DualLayerRouteDiagram({
             L2 备链
           </span>
           {hasBackupLayer && backupExit ? (
-            <div className="route-hops">
-              <span className="route-node node-local mono">本机</span>
+            <div className="route-hops" style={{ minWidth: 0, flex: 1 }}>
+              {!compact && <span className="route-node node-local mono">本机</span>}
               {backupUpstreams.length > 0 &&
-                (compact && backupUpstreams.length > 1 ? (
+                (compact ? (
                   <>
+                    <span className="route-node node-upstream mono" style={{ flexShrink: 0 }}>备前×{backupUpstreams.length}</span>
                     <span className="route-arrow arrow-amber">➔</span>
-                    <span className="route-node node-upstream mono">备前 ×{backupUpstreams.length}</span>
                   </>
                 ) : (
                   backupUpstreams.map((u, idx) => (
@@ -154,15 +176,39 @@ export function DualLayerRouteDiagram({
                     </span>
                   ))
                 ))}
-              <span className="route-arrow arrow-amber">➔</span>
-              <span className="route-node node-exit-backup">{backupExit.label}</span>
-              <span className="route-state-chip mono">
-                {isBackupActive ? '接管中' : failoverEnabled ? '热备' : '已停用'}
+              {!compact && <span className="route-arrow arrow-amber">➔</span>}
+              <span
+                className="route-node node-exit-backup"
+                style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0 }}
+              >
+                {backupExit.label}
               </span>
+              {(!compact || !healthCheck?.backup) && (
+                <span className="route-state-chip mono" style={{ flexShrink: 0, marginLeft: 'auto' }}>
+                  {isBackupActive ? '接管中' : failoverEnabled ? '热备' : '已停用'}
+                </span>
+              )}
+              {healthCheck?.backup && (
+                <span
+                  className="route-state-chip mono"
+                  style={{
+                    flexShrink: 0,
+                    marginLeft: compact ? 'auto' : undefined,
+                    color: healthCheck.backup.reachable ? 'var(--ok)' : 'var(--danger)',
+                    borderColor: healthCheck.backup.reachable
+                      ? 'rgba(34, 197, 94, 0.35)'
+                      : 'rgba(244, 63, 94, 0.45)',
+                  }}
+                >
+                  {healthCheck.backup.reachable
+                    ? `✓ ${healthCheck.backup.latencyMs ?? '—'}ms`
+                    : '✕ 不通'}
+                </span>
+              )}
             </div>
           ) : (
             <div className="route-hops" style={{ color: 'var(--ink-3)', fontSize: 11 }}>
-              <span>未配置第二层备用链路（单链模式）</span>
+              <span>未配置热备链路</span>
             </div>
           )}
         </div>
@@ -172,9 +218,19 @@ export function DualLayerRouteDiagram({
       {compact && (
         <div className="route-footer mono">
           <span>
-            出口：{exitIp ?? primaryExit?.lastHealth?.exitIp ?? primaryExit?.host ?? '宿主机直连'}
+            出口：{exitIp ?? healthCheck?.primary?.exitIp ?? primaryExit?.lastHealth?.exitIp ?? primaryExit?.host ?? '宿主机直连'}
           </span>
-          <span>{timezone ?? ''}</span>
+          <span
+            style={
+              healthCheck?.geoAlignment.status === 'mismatch'
+                ? { color: 'var(--danger)', fontWeight: 600 }
+                : undefined
+            }
+          >
+            {healthCheck?.geoAlignment.status === 'mismatch'
+              ? `时区偏差 · ${timezone ?? ''}`
+              : (timezone ?? '')}
+          </span>
         </div>
       )}
     </div>

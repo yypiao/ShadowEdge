@@ -23,8 +23,10 @@ import type { ErrorPayload } from './errors.js';
 import type { Result } from './result.js';
 import type {
   CloudOwnerScope,
+  CloudProxy,
   LocalMigrationResult,
   LocalMigrationSummary,
+  ProfileHealthCheckReport,
 } from './cloud-console.js';
 
 export type LocalBridgeShellKind = 'electron-thin' | 'chromium-daemon';
@@ -110,6 +112,10 @@ export interface LocalBridgeApi {
   'profile:getProxyStatus': (profileId: Uuid) => ProfileProxyStatus;
   'profile:restorePrimaryProxy': (profileId: Uuid) => ProfileProxyStatus;
   'profile:checkProxyChain': (profileId: Uuid) => ProfileProxyChainStatus;
+  'profile:healthCheck': (input: {
+    profileId: Uuid;
+    checkTicket: string;
+  }) => ProfileHealthCheckReport;
   'profile:listDownloads': (profileId: Uuid) => ProfileDownloadItem[];
   'profile:openDownloadsFolder': (profileId: Uuid) => void;
   'profile:showDownloadInFolder': (input: { profileId: Uuid; downloadId: string }) => void;
@@ -122,6 +128,11 @@ export interface LocalBridgeApi {
   }) => ProxyHealth;
   'proxy:checkDraft': (input: ProxyCredentialInput) => ProxyHealth;
   'clashVerge:listNodes': () => ClashVergeNode[];
+  'clashVerge:syncCloudProxy': (input: {
+    nodeName: string;
+    proxyId?: Uuid;
+    label?: string;
+  }) => CloudProxy;
 
   'account:autofill': (input: {
     profileId: Uuid;
@@ -208,12 +219,14 @@ export const LOCAL_BRIDGE_CHANNELS: LocalBridgeChannel[] = [
   'profile:getProxyStatus',
   'profile:restorePrimaryProxy',
   'profile:checkProxyChain',
+  'profile:healthCheck',
   'profile:listDownloads',
   'profile:openDownloadsFolder',
   'profile:showDownloadInFolder',
   'proxy:checkRoute',
   'proxy:checkDraft',
   'clashVerge:listNodes',
+  'clashVerge:syncCloudProxy',
   'account:autofill',
   'passkey:register',
   'passkey:cancelRegistration',

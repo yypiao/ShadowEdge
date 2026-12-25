@@ -1,9 +1,10 @@
 import type {
-  BrowserProfile, PlatformPolicy, ProfileGroup, ProfileProxyStatus, ProxyCredential, ProxyHealth,
+  BrowserProfile, PlatformPolicy, ProfileClearCacheScope, ProfileGroup, ProfileProxyStatus, ProxyCredential, ProxyHealth,
 } from '@shadowedge/core';
 import { LOCAL_BACKUP_PROXY_ID } from '@shadowedge/core/proxy';
 import { Icon } from './Icon.js';
 import { ProfileInstanceIcon } from './ProfileAppearanceEditor.js';
+import { ProfileActionMenu } from './ProfileActionMenu.js';
 import type { ProfileColumnPreferences } from '../pages/profile-table-preferences.js';
 
 const STATUS_LABEL: Record<BrowserProfile['status'], string> = {
@@ -30,12 +31,20 @@ interface ProfileTableProps {
   onLaunch: (profileId: string) => Promise<void>;
   onClose: (profileId: string) => Promise<void>;
   onEdit: (profile: BrowserProfile) => void;
+  onClone: (profile: BrowserProfile) => void;
+  onExportCookies: (profile: BrowserProfile) => void;
+  onShare: (profile: BrowserProfile) => void;
+  onTransfer: (profile: BrowserProfile) => void;
+  onClearCache: (profile: BrowserProfile, scope: ProfileClearCacheScope) => void;
+  onClearCookies: (profile: BrowserProfile) => void;
   onViewFingerprint: (profile: BrowserProfile) => void;
   onUpgrade: (profile: BrowserProfile) => void;
   onShowVersions: (profile: BrowserProfile) => void;
   onShowDownloads: (profile: BrowserProfile) => void;
+  onOpenNotifications: (profile: BrowserProfile) => void;
   onBackup: (profile: BrowserProfile) => void;
   onDelete: (profile: BrowserProfile) => void;
+  onDeletePermanent: (profile: BrowserProfile) => void;
   onSwitchSite: (profileId: string, siteId: string) => Promise<void>;
 }
 
@@ -62,8 +71,9 @@ function routeSummary(
 
 export function ProfileTable({
   profiles, groups, proxies, proxyHealth, proxyRoutes, policies, columns, selectedIds, disabled, pendingLaunches,
-  favoritePending, onToggleSelected, onToggleFavorite, onLaunch, onClose, onEdit, onViewFingerprint, onUpgrade, onShowVersions, onShowDownloads, onBackup,
-  onDelete, onSwitchSite,
+  favoritePending, onToggleSelected, onToggleFavorite, onLaunch, onClose, onEdit, onClone, onExportCookies,
+  onShare, onTransfer, onClearCache, onClearCookies, onViewFingerprint, onUpgrade, onShowVersions, onShowDownloads,
+  onOpenNotifications, onBackup, onDelete, onDeletePermanent, onSwitchSite,
 }: ProfileTableProps) {
   const proxyLabel = (proxyId?: string) => {
     if (proxyId === LOCAL_BACKUP_PROXY_ID) return '本地代理';
@@ -132,7 +142,22 @@ export function ProfileTable({
                   )}
                 </td>}
                 {columns.route && <td data-profile-column="route">
-                  {profile.proxyId ? (
+                  {profile.provisioningMode === 'managed' ? (
+                    <>
+                      <span className="profile-table-proxy">
+                        <span className="mode-badge recommended">托管</span>
+                        <span className="profile-table-proxy-name">{profile.managedDevice?.region ?? proxyLabel(profile.proxyId) ?? '托管设备'}</span>
+                      </span>
+                      {profile.managedDevice?.expiresAt && (() => {
+                        const left = Math.ceil((Date.parse(profile.managedDevice.expiresAt) - Date.now()) / (24 * 60 * 60 * 1000));
+                        return (
+                          <small className="profile-table-secondary" style={left <= 0 ? { color: 'var(--danger)' } : undefined}>
+                            {left <= 0 ? '已到期 · 请续费' : `剩 ${left} 天`}
+                          </small>
+                        );
+                      })()}
+                    </>
+                  ) : profile.proxyId ? (
                     <>
                       <span className="profile-table-proxy" title={proxyLabel(profile.proxyId) ?? '未知线路'}>
                         <Icon name="globe" size={12} />
@@ -141,9 +166,9 @@ export function ProfileTable({
                       <span className="proxy-health-badge" data-state={route.state}>{route.label}</span>
                     </>
                   ) : (
-                    <span className="profile-table-proxy"><Icon name="globe" size={12} />直连</span>
+                    <span className="profile-table-proxy"><Icon name="globe" size={12} />直连 · 自定义</span>
                   )}
-                  {profile.backupProxyId && (
+                  {profile.provisioningMode !== 'managed' && profile.backupProxyId && (
                     <small className="profile-table-secondary" title={proxyLabel(profile.backupProxyId)}>
                       备用：{proxyLabel(profile.backupProxyId) ?? '未知线路'}
                     </small>
@@ -163,40 +188,29 @@ export function ProfileTable({
                       <button type="button" className="button small launch" disabled={disabled || pendingLaunches.has(profile.id)}
                         aria-label={`启动 ${profile.name}`}
                         onClick={() => void onLaunch(profile.id)}>
-                        <Icon name="play" size={11} />{pendingLaunches.has(profile.id) ? '检查中' : '启动'}
+                        <Icon name="play" size={11} />{pendingLaunches.has(profile.id) ? '检查中' : '打开'}
                       </button>
                     )}
-                    {!profile.kernelUpgradeSourceId && profile.status === 'idle' && (
-                      <button type="button" className="button small" aria-label={`内核升级 ${profile.name}`} disabled={disabled} onClick={() => onUpgrade(profile)}>内核</button>
-                    )}
-                    <button type="button" className="icon-button" aria-label={`编辑环境 ${profile.name}`} title="编辑环境"
-                      disabled={disabled || pendingLaunches.has(profile.id)} onClick={() => onEdit(profile)}>
-                      <Icon name="pencil" size={13} />
-                    </button>
-                    <button type="button" className="icon-button" aria-label={`查看指纹 ${profile.name}`} title="查看 / 更换指纹"
-                      disabled={disabled} onClick={() => onViewFingerprint(profile)}>
-                      <Icon name="shield" size={13} />
-                    </button>
-                    <button type="button" className="icon-button" aria-label={`登录态版本 ${profile.name}`} title="登录态版本"
-                      disabled={disabled} onClick={() => onShowVersions(profile)}>
-                      <Icon name="scroll" size={13} />
-                    </button>
-                    <button type="button" className="icon-button" aria-label={`下载记录 ${profile.name}`} title="下载记录与文件定位"
-                      disabled={disabled} onClick={() => onShowDownloads(profile)}>
-                      <Icon name="history" size={13} />
-                    </button>
-                    {profile.status === 'running' && (
-                      <button type="button" className="icon-button" aria-label={`加密备份 ${profile.name}`} title="加密备份"
-                        disabled={disabled} onClick={() => onBackup(profile)}>
-                        <Icon name="download" size={13} />
-                      </button>
-                    )}
-                    {profile.status !== 'running' && profile.status !== 'launching' && (
-                      <button type="button" className="icon-button danger" aria-label={`移入回收站 ${profile.name}`} title="移入回收站"
-                        disabled={disabled || pendingLaunches.has(profile.id)} onClick={() => onDelete(profile)}>
-                        <Icon name="trash" size={13} />
-                      </button>
-                    )}
+                    <ProfileActionMenu
+                      profile={profile}
+                      disabled={disabled}
+                      launchPending={pendingLaunches.has(profile.id)}
+                      onEdit={onEdit}
+                      onClone={onClone}
+                      onExportProfile={onBackup}
+                      onExportCookies={onExportCookies}
+                      onShare={onShare}
+                      onTransfer={onTransfer}
+                      onClearCache={onClearCache}
+                      onClearCookies={onClearCookies}
+                      onDelete={onDelete}
+                      onDeletePermanent={onDeletePermanent}
+                      onViewFingerprint={onViewFingerprint}
+                      onShowVersions={onShowVersions}
+                      onShowDownloads={onShowDownloads}
+                      onUpgrade={onUpgrade}
+                      onOpenNotifications={onOpenNotifications}
+                    />
                   </div>
                 </td>
               </tr>

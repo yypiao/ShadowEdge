@@ -1,6 +1,7 @@
 import { useState } from 'react';
-import type { CloudProfile, LaunchTelemetryStage } from '@shadowedge/core';
+import type { CloudProfile, LaunchTelemetryStage, ProfileHealthCheckReport } from '@shadowedge/core';
 import { cloudApi, formatError, useConsoleStore } from '../store.js';
+import { getLocalBridge } from '../lib/bridge.js';
 import { dnaColorsFromSeed, formatSeedCode } from '../lib/fingerprint-helper.js';
 import { BRAND, brandKernelLabel, brandShellLabel } from '../lib/brand.js';
 import { MigrationBanner } from '../components/CreateModals.js';
@@ -42,6 +43,13 @@ export function ProfilesView({
     leases,
     capabilities,
     runtimeByProfile,
+    healthCheckByProfile,
+    checkingProfileIds,
+    batchHealthCheck,
+    checkProfileHealth,
+    checkProfilesHealthBatch,
+    cancelBatchHealthCheck,
+    clearBatchHealthSummary,
     layout,
     setLayout,
     filter,
@@ -66,6 +74,18 @@ export function ProfilesView({
     return false;
   };
 
+  const isProfileWarn = (p: CloudProfile): boolean => {
+    const rt = runtimeByProfile[p.id];
+    const hc = healthCheckByProfile[p.id];
+    const failover = Boolean(
+      rt?.proxyStatus?.active === 'backup' ||
+        rt?.proxyStatus?.active === 'partial-backup' ||
+        (rt?.proxyStatus?.switchedHostCount ?? 0) > 0,
+    );
+    const healthAlert = hc?.status === 'degraded' || hc?.status === 'unhealthy';
+    return failover || rt?.status === 'error' || Boolean(rt?.configOutdated) || healthAlert;
+  };
+
   const filtered = profiles.filter((p) => {
     const rt = runtimeByProfile[p.id];
     if (selectedGroupId && p.groupId !== selectedGroupId) return false;
@@ -77,16 +97,13 @@ export function ProfilesView({
     }
     if (filter === 'running') return rt?.status === 'running' || rt?.status === 'launching';
     if (filter === 'locked') return isLockedByOther(p);
-    if (filter === 'warn') {
-      const failover = Boolean(
-        rt?.proxyStatus?.active === 'backup' ||
-          rt?.proxyStatus?.active === 'partial-backup' ||
-          (rt?.proxyStatus?.switchedHostCount ?? 0) > 0,
-      );
-      return failover || rt?.status === 'error' || Boolean(rt?.configOutdated);
-    }
+    if (filter === 'warn') return isProfileWarn(p);
     return true;
   });
+
+  const warnCount = profiles.filter((p) => !p.deletedAt && isProfileWarn(p)).length;
+  const checkableProfiles = filtered.filter((p) => !p.deletedAt);
+  const bridgeReady = Boolean(capabilities || getLocalBridge());
 
   const runningCount = Object.values(runtimeByProfile).filter((r) => r.status === 'running').length;
   const failoverCount = Object.values(runtimeByProfile).filter(
@@ -127,6 +144,26 @@ export function ProfilesView({
 
   const renderActions = (p: CloudProfile) => {
     const rt = runtimeByProfile[p.id];
+    const isChecking = Boolean(checkingProfileIds[p.id]);
+    const checkBtn = !p.deletedAt ? (
+      <button
+        type="button"
+        className="btn btn-sm"
+        disabled={isChecking || rt?.status === 'launching'}
+        title={
+          bridgeReady
+            ? '检测 L1/L2 多跳代理连通性、时区对齐与指纹自洽'
+            : '纯网页模式无法执行本地出口实测，请在客户端内使用'
+        }
+        onClick={(e) => {
+          e.stopPropagation();
+          void checkProfileHealth(p.id).catch(() => undefined);
+        }}
+      >
+        {isChecking ? '检测中…' : healthCheckByProfile[p.id] ? '重测' : '检测'}
+      </button>
+    ) : null;
+
     if (p.deletedAt) {
       return (
         <button
@@ -150,6 +187,7 @@ export function ProfilesView({
     if (rt?.status === 'running') {
       return (
         <>
+          {checkBtn}
           <button
             type="button"
             className="btn btn-sm btn-cyan"
@@ -182,29 +220,64 @@ export function ProfilesView({
     }
     if (isLockedByOther(p)) {
       return (
-        <button
-          type="button"
-          className="btn btn-sm btn-warn"
-          onClick={(e) => {
-            e.stopPropagation();
-            onForceTakeover(p.id);
-          }}
-        >
-          强行接管
-        </button>
+        <>
+          {checkBtn}
+          <button
+            type="button"
+            className="btn btn-sm btn-warn"
+            onClick={(e) => {
+              e.stopPropagation();
+              onForceTakeover(p.id);
+            }}
+          >
+            强行接管
+          </button>
+        </>
       );
     }
     return (
-      <button
-        type="button"
-        className="btn btn-sm btn-cta"
-        onClick={(e) => {
-          e.stopPropagation();
-          onLaunch(p);
+      <>
+        {checkBtn}
+        <button
+          type="button"
+          className="btn btn-sm btn-cta"
+          onClick={(e) => {
+            e.stopPropagation();
+            onLaunch(p);
+          }}
+        >
+          启动设备
+        </button>
+      </>
+    );
+  };
+
+  const renderHealthStrip = (hc: ProfileHealthCheckReport | undefined) => {
+    // 体检通过时延迟与出口已直接体现在 L1/L2 轨道和左下角状态中，不再额外堆叠横条
+    if (!hc || hc.status === 'healthy') return null;
+    const isErr = hc.status === 'unhealthy';
+    const borderColor = isErr ? 'rgba(244,63,94,0.42)' : 'rgba(245,158,11,0.42)';
+    const bg = isErr ? 'var(--danger-soft)' : 'var(--warn-soft)';
+    const color = isErr ? 'var(--danger)' : 'var(--warn)';
+    const icon = isErr ? '✕' : '!';
+    return (
+      <div
+        className="mono"
+        title={hc.summary}
+        style={{
+          padding: '6px 10px',
+          borderRadius: 8,
+          border: `1px solid ${borderColor}`,
+          background: bg,
+          color,
+          fontSize: 11,
+          overflow: 'hidden',
+          textOverflow: 'ellipsis',
+          whiteSpace: 'nowrap',
         }}
       >
-        启动设备
-      </button>
+        {icon} {hc.summary}
+      </div>
     );
   };
 
@@ -259,32 +332,48 @@ export function ProfilesView({
   return (
     <div className="content-wrap">
       <MigrationBanner />
-      <BrandTipBanner
-        storageKey="juejie_tip_console_ready_v1"
-        badge={`${BRAND.nameZh}提示`}
-        text={
-          capabilities
-            ? `${brandShellLabel(capabilities.shellKind)}已就绪（${brandKernelLabel(capabilities.kernelVersion)}）。刷新本页或切换标签页不会中断已运行店铺，按 ⌘K 可极速搜索并调度任意环境。`
-            : `当前在纯网页云端视图，可随时管理资产与团队租约；如需拉起本地隔离店铺，请在${BRAND.browserNameZh}中打开。`
-        }
-      />
+      {!capabilities && (
+        <BrandTipBanner
+          storageKey="juejie_tip_console_web_only_v1"
+          badge="纯网页模式"
+          text={`当前未连接本地引擎，可管理资产与团队租约；如需拉起隔离设备或执行多跳出口实测，请在${BRAND.browserNameZh}中打开。`}
+        />
+      )}
 
       {/* Header */}
-      <div style={{ display: 'flex', alignItems: 'flex-end', justifyContent: 'space-between', gap: 14, flexWrap: 'wrap' }}>
-        <div>
-          <div className="mono" style={{ fontSize: 11, color: 'var(--cyan)', letterSpacing: '0.08em' }}>
-            ISOLATED DEVICES · DUAL-LAYER PROXY FLEET
-          </div>
-          <h1 style={{ margin: '4px 0 0', fontSize: 22, fontWeight: 750, letterSpacing: '-0.02em' }}>
-            设备管理
-          </h1>
-        </div>
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 14, flexWrap: 'wrap' }}>
+        <h1 style={{ margin: 0, fontSize: 22, fontWeight: 750, letterSpacing: '-0.02em' }}>
+          设备管理
+        </h1>
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+          {batchHealthCheck?.running ? (
+            <button
+              type="button"
+              className="btn btn-warn"
+              onClick={() => cancelBatchHealthCheck()}
+            >
+              取消检测 ({batchHealthCheck.done}/{batchHealthCheck.total})
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="btn"
+              disabled={filter === 'trash' || checkableProfiles.length === 0}
+              title={
+                bridgeReady
+                  ? '批量检测当前列表全部设备的 L1/L2 多跳代理、出口时区对齐与指纹自洽'
+                  : '纯网页模式无法执行本地出口实测，请在客户端内使用'
+              }
+              onClick={() => void checkProfilesHealthBatch(checkableProfiles.map((p) => p.id))}
+            >
+              一键检测
+            </button>
+          )}
           <button type="button" className="btn" onClick={onOpenGroups}>
-            管理分组 ({groups.length})
+            分组 ({groups.length})
           </button>
           <button type="button" className="btn" onClick={() => void refreshCloudData()}>
-            刷新云端态
+            刷新
           </button>
           <button type="button" className="btn btn-cyan" onClick={onOpenCreate}>
             ＋ 自定义设备
@@ -295,35 +384,98 @@ export function ProfilesView({
         </div>
       </div>
 
-      {/* Real Telemetry KPI Strip (never fake zeros while loading!) */}
-      <div className="kpi-grid">
-        <div className="surface-card kpi-card" style={{ ['--kpi-accent' as string]: 'var(--cyan)' }}>
+      {batchHealthCheck && (
+        <div
+          role="status"
+          className="surface-card"
+          style={{
+            padding: '9px 14px',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 12,
+            flexWrap: 'wrap',
+            borderColor: batchHealthCheck.running
+              ? 'rgba(56,189,248,0.4)'
+              : batchHealthCheck.unhealthy > 0 || batchHealthCheck.failed > 0
+                ? 'rgba(244,63,94,0.4)'
+                : batchHealthCheck.degraded > 0
+                  ? 'rgba(245,158,11,0.4)'
+                  : 'rgba(34,197,94,0.38)',
+          }}
+        >
+          <div className="mono" style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', fontSize: 12 }}>
+            <span style={{ fontWeight: 700 }}>
+              {batchHealthCheck.running
+                ? `一键检测进行中 ${batchHealthCheck.done} / ${batchHealthCheck.total}`
+                : batchHealthCheck.cancelled
+                  ? `一键检测已取消（已完成 ${batchHealthCheck.done}/${batchHealthCheck.total}）`
+                  : `一键检测完成（共 ${batchHealthCheck.total} 台）`}
+            </span>
+            {batchHealthCheck.healthy > 0 && (
+              <span className="badge badge-ok">正常 {batchHealthCheck.healthy}</span>
+            )}
+            {batchHealthCheck.degraded > 0 && (
+              <span className="badge badge-warn">告警 {batchHealthCheck.degraded}</span>
+            )}
+            {batchHealthCheck.unhealthy > 0 && (
+              <span className="badge badge-danger">异常 {batchHealthCheck.unhealthy}</span>
+            )}
+            {batchHealthCheck.failed > 0 && (
+              <span className="badge badge-danger">调用失败 {batchHealthCheck.failed}</span>
+            )}
+          </div>
+          {!batchHealthCheck.running && (
+            <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+              {(batchHealthCheck.degraded > 0 || batchHealthCheck.unhealthy > 0) && (
+                <button
+                  type="button"
+                  className="btn btn-sm btn-warn"
+                  onClick={() => setFilter(filter === 'warn' ? 'all' : 'warn')}
+                >
+                  {filter === 'warn' ? '查看全部设备' : '仅看异常/告警'}
+                </button>
+              )}
+              <button
+                type="button"
+                className="btn btn-sm"
+                aria-label="关闭检测汇总"
+                onClick={() => clearBatchHealthSummary()}
+              >
+                关闭
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Compact Telemetry KPI Strip */}
+      <div className="kpi-grid" style={{ gridTemplateColumns: 'repeat(3, minmax(0, 1fr))' }}>
+        <div className="surface-card kpi-card" style={{ ['--kpi-accent' as string]: 'var(--cyan)', padding: '12px 16px' }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
             <span style={{ fontSize: 11, color: 'var(--ink-3)' }}>本机运行设备</span>
             <BrandTip title="内核级独立隔离" desc={`每台店铺设备均由独立${BRAND.kernelNameZh}进程与专属目录隔离运行，互不串号。`} placement="bottom">
               <span className="mono" style={{ fontSize: 10, color: 'var(--ink-3)', cursor: 'help' }}>ⓘ</span>
             </BrandTip>
           </div>
-          <div className="mono" style={{ fontSize: 21, fontWeight: 750, color: 'var(--cyan)', marginTop: 4 }}>
+          <div className="mono" style={{ fontSize: 20, fontWeight: 750, color: 'var(--cyan)', marginTop: 4 }}>
             {loadingData && profiles.length === 0 ? '—' : `${runningCount} / ${profiles.length}`}
           </div>
-          <div style={{ fontSize: 11, color: 'var(--ink-2)', marginTop: 2 }}>独立{BRAND.kernelNameZh}隔离进程</div>
         </div>
-        <div className="surface-card kpi-card" style={{ ['--kpi-accent' as string]: 'var(--indigo)' }}>
+        <div className="surface-card kpi-card" style={{ ['--kpi-accent' as string]: 'var(--indigo)', padding: '12px 16px' }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
             <span style={{ fontSize: 11, color: 'var(--ink-3)' }}>云端活跃租约</span>
             <BrandTip title="原子互斥防双开" desc="任意设备启动时由云端自动加锁，团队协作时自动阻断跨电脑双开风险。" placement="bottom">
               <span className="mono" style={{ fontSize: 10, color: 'var(--ink-3)', cursor: 'help' }}>ⓘ</span>
             </BrandTip>
           </div>
-          <div className="mono" style={{ fontSize: 21, fontWeight: 750, color: 'var(--indigo)', marginTop: 4 }}>
+          <div className="mono" style={{ fontSize: 20, fontWeight: 750, color: 'var(--indigo)', marginTop: 4 }}>
             {loadingData && profiles.length === 0 ? '—' : `${leases.length} 台`}
           </div>
-          <div style={{ fontSize: 11, color: 'var(--ink-2)', marginTop: 2 }}>跨端防双开原子互斥锁</div>
         </div>
-        <div className="surface-card kpi-card" style={{ ['--kpi-accent' as string]: failoverCount > 0 ? 'var(--warn)' : 'var(--ok)' }}>
+        <div className="surface-card kpi-card" style={{ ['--kpi-accent' as string]: failoverCount > 0 ? 'var(--warn)' : 'var(--ok)', padding: '12px 16px' }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-            <span style={{ fontSize: 11, color: 'var(--ink-3)' }}>代理链路态势</span>
+            <span style={{ fontSize: 11, color: 'var(--ink-3)' }}>代理链路资产</span>
             <BrandTip title="多跳链与零静默直连" desc="支持最多 8 跳前置隧道与主备自动故障切换，主链异常绝不回落本机真实 IP。" placement="bottom">
               <span className="mono" style={{ fontSize: 10, color: 'var(--ink-3)', cursor: 'help' }}>ⓘ</span>
             </BrandTip>
@@ -331,39 +483,13 @@ export function ProfilesView({
           <div
             className="mono"
             style={{
-              fontSize: 21,
+              fontSize: 20,
               fontWeight: 750,
               color: failoverCount > 0 ? 'var(--warn)' : 'var(--ok)',
               marginTop: 4,
             }}
           >
-            {failoverCount > 0 ? `${failoverCount} 台备链分流` : `${proxies.length} 条可用资产`}
-          </div>
-          <div style={{ fontSize: 11, color: 'var(--ink-2)', marginTop: 2 }}>支持多跳前置 · 零静默直连</div>
-        </div>
-        <div className="surface-card kpi-card" style={{ ['--kpi-accent' as string]: capabilities?.kernelReady ? 'var(--ok)' : 'var(--warn)' }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-            <span style={{ fontSize: 11, color: 'var(--ink-3)' }}>{BRAND.engineNameZh}</span>
-            <BrandTip title={`${BRAND.kernelNameZh}状态`} desc="点击左下角绿色引擎灯可检查签名状态并一键升级内核。" placement="bottom">
-              <span className="mono" style={{ fontSize: 10, color: 'var(--ink-3)', cursor: 'help' }}>ⓘ</span>
-            </BrandTip>
-          </div>
-          <div
-            className="mono"
-            style={{
-              fontSize: 19,
-              fontWeight: 750,
-              color: capabilities?.kernelReady ? 'var(--ok)' : 'var(--warn)',
-              marginTop: 4,
-              overflow: 'hidden',
-              textOverflow: 'ellipsis',
-              whiteSpace: 'nowrap',
-            }}
-          >
-            {capabilities ? (capabilities.kernelVersion ? `v${capabilities.kernelVersion}` : BRAND.kernelNameEn) : '纯网页模式'}
-          </div>
-          <div style={{ fontSize: 11, color: 'var(--ink-2)', marginTop: 2 }}>
-            {capabilities ? `${brandShellLabel(capabilities.shellKind)} · ${capabilities.arch}` : `请在${BRAND.browserNameZh}内拉起`}
+            {failoverCount > 0 ? `${failoverCount} 台备链分流` : `${proxies.length} 条可用`}
           </div>
         </div>
       </div>
@@ -375,7 +501,7 @@ export function ProfilesView({
             [
               ['all', '全部设备'],
               ['running', '本机运行中'],
-              ['warn', '线路/配置提醒'],
+              ['warn', warnCount > 0 ? `线路/配置提醒 (${warnCount})` : '线路/配置提醒'],
               ['locked', '他人占用中'],
               ['trash', '回收站'],
             ] as const
@@ -485,15 +611,18 @@ export function ProfilesView({
         <div className="cards-grid">
           {filtered.map((p) => {
             const rt = runtimeByProfile[p.id];
+            const hc = healthCheckByProfile[p.id];
+            const isChecking = Boolean(checkingProfileIds[p.id]);
             const proxy = proxies.find((px) => px.id === p.proxyId);
             const group = groups.find((g) => g.id === p.groupId);
             const dna = dnaColorsFromSeed(p.fingerprint.seed);
             const stateClass =
-              rt?.status === 'error'
+              rt?.status === 'error' || hc?.status === 'unhealthy'
                 ? ' error'
                 : rt?.proxyStatus?.active === 'backup' ||
                     rt?.proxyStatus?.active === 'partial-backup' ||
-                    rt?.configOutdated
+                    rt?.configOutdated ||
+                    hc?.status === 'degraded'
                   ? ' warn'
                   : rt?.status === 'running'
                     ? ' running'
@@ -542,6 +671,7 @@ export function ProfilesView({
                 </div>
 
                 {renderLaunchTelemetry(p)}
+                {renderHealthStrip(hc)}
 
                 {/* Dual-Layer Multi-Hop Proxy Topology (L1 Primary + L2 Backup) */}
                 <DualLayerRouteDiagram
@@ -555,13 +685,17 @@ export function ProfilesView({
                   exitIp={rt?.exitIp}
                   timezone={p.fingerprint.timezone}
                   proxyStatus={rt?.proxyStatus}
+                  healthCheck={hc}
                 />
 
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginTop: 'auto', paddingTop: 2 }}>
-                  <div className="mono" style={{ fontSize: 11, color: 'var(--ink-3)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                    {p.fingerprint.platform} · rev.{p.revision}
+                  <div className="mono" style={{ fontSize: 11, color: 'var(--ink-3)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', display: 'flex', alignItems: 'center', gap: 6 }}>
+                    <span>{p.fingerprint.platform}</span>
+                    {hc?.status === 'healthy' && (
+                      <span style={{ color: 'var(--ok)' }}>· ✓ 体检正常</span>
+                    )}
                     {rt?.configOutdated && (
-                      <span className="badge badge-warn" style={{ marginLeft: 6 }}>配置待重启</span>
+                      <span className="badge badge-warn">配置待重启</span>
                     )}
                   </div>
                   <div style={{ display: 'flex', gap: 6, flexShrink: 0 }}>{renderActions(p)}</div>
@@ -584,6 +718,8 @@ export function ProfilesView({
             </thead>
             <tbody>
               {filtered.map((p) => {
+                const hc = healthCheckByProfile[p.id];
+                const isChecking = Boolean(checkingProfileIds[p.id]);
                 const proxy = proxies.find((px) => px.id === p.proxyId);
                 const backup = proxies.find((px) => px.id === p.backupProxyId);
                 const dna = dnaColorsFromSeed(p.fingerprint.seed);
@@ -607,7 +743,34 @@ export function ProfilesView({
                         </div>
                       </div>
                     </td>
-                    <td>{renderStatusBadge(p)}</td>
+                    <td>
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: 4, alignItems: 'flex-start' }}>
+                        {renderStatusBadge(p)}
+                        {isChecking ? (
+                          <span className="badge badge-cyan mono" style={{ fontSize: 10 }}>
+                            体检中…
+                          </span>
+                        ) : hc ? (
+                          <span
+                            className={`badge mono ${
+                              hc.status === 'healthy'
+                                ? 'badge-ok'
+                                : hc.status === 'degraded'
+                                  ? 'badge-warn'
+                                  : 'badge-danger'
+                            }`}
+                            style={{ fontSize: 10 }}
+                            title={hc.summary}
+                          >
+                            {hc.status === 'healthy'
+                              ? `✓ 正常${hc.primary?.latencyMs !== undefined ? ` · ${hc.primary.latencyMs}ms` : ''}`
+                              : hc.status === 'degraded'
+                                ? '! 存在告警'
+                                : '✕ 体检异常'}
+                          </span>
+                        ) : null}
+                      </div>
+                    </td>
                     <td className="mono" style={{ fontSize: 11.5 }}>
                       <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
                         <span className="route-layer-tag tag-primary">L1</span>
@@ -615,16 +778,28 @@ export function ProfilesView({
                           <span style={{ color: 'var(--indigo)' }}>前置×{p.proxyUpstreamIds.length} ➔</span>
                         )}
                         <span>{proxy ? proxy.label : '宿主机直连'}</span>
+                        {hc?.primary && (
+                          <span style={{ color: hc.primary.reachable ? 'var(--ok)' : 'var(--danger)', fontSize: 10.5 }}>
+                            {hc.primary.reachable ? `✓ ${hc.primary.latencyMs ?? '—'}ms` : '✕ 不通'}
+                          </span>
+                        )}
                       </div>
                       <div style={{ display: 'flex', alignItems: 'center', gap: 5, marginTop: 4, color: 'var(--ink-3)' }}>
                         <span className={`route-layer-tag ${backup ? 'tag-standby' : 'tag-muted'}`}>L2</span>
                         {backup ? (
-                          <span>
-                            {p.backupProxyUpstreamIds.length > 0 ? `前置×${p.backupProxyUpstreamIds.length} ➔ ` : ''}
-                            {backup.label}
-                          </span>
+                          <>
+                            <span>
+                              {p.backupProxyUpstreamIds.length > 0 ? `前置×${p.backupProxyUpstreamIds.length} ➔ ` : ''}
+                              {backup.label}
+                            </span>
+                            {hc?.backup && (
+                              <span style={{ color: hc.backup.reachable ? 'var(--ok)' : 'var(--danger)', fontSize: 10.5 }}>
+                                {hc.backup.reachable ? `✓ ${hc.backup.latencyMs ?? '—'}ms` : '✕ 不通'}
+                              </span>
+                            )}
+                          </>
                         ) : (
-                          <span>未配置第二层热备</span>
+                          <span>未配置热备</span>
                         )}
                       </div>
                     </td>

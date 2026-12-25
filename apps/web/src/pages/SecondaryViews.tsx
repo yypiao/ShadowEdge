@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import type { CloudProxy, OrganizationDirectory } from '@shadowedge/core';
+import type { ClashVergeNode, CloudProxy, OrganizationDirectory } from '@shadowedge/core';
 import { cloudApi, formatError, useConsoleStore } from '../store.js';
 import { getLocalBridge } from '../lib/bridge.js';
 import { BRAND } from '../lib/brand.js';
@@ -15,7 +15,81 @@ export function ProxiesView({
 }) {
   const { proxies, profiles, pushToast, refreshCloudData } = useConsoleStore();
   const [probingId, setProbingId] = useState<string>();
+  const [syncingClashId, setSyncingClashId] = useState<string>();
+  const [clashModalOpen, setClashModalOpen] = useState(false);
+  const [clashNodes, setClashNodes] = useState<ClashVergeNode[]>([]);
+  const [clashLoading, setClashLoading] = useState(false);
+  const [clashSearch, setClashSearch] = useState('');
+  const [importingNodeName, setImportingNodeName] = useState<string>();
   const [roleFilter, setRoleFilter] = useState<'all' | 'byo' | 'managed' | 'upstream' | 'exit'>('all');
+
+  const openClashImport = async () => {
+    const bridge = getLocalBridge();
+    if (!bridge) {
+      pushToast('warn', `读取本机 Clash 节点需在${BRAND.browserNameZh}内运行`);
+      return;
+    }
+    setClashModalOpen(true);
+    setClashLoading(true);
+    setClashSearch('');
+    try {
+      const nodes = await bridge.invoke('clashVerge:listNodes');
+      setClashNodes(nodes);
+    } catch (err) {
+      setClashNodes([]);
+      pushToast('error', formatError(err));
+    } finally {
+      setClashLoading(false);
+    }
+  };
+
+  const handleImportClashNode = async (node: ClashVergeNode) => {
+    const bridge = getLocalBridge();
+    if (!bridge) return;
+    setImportingNodeName(node.name);
+    try {
+      const existing = proxies.find(
+        (px) => px.provider === 'clash-verge' && px.externalRef === node.name,
+      );
+      await bridge.invoke('clashVerge:syncCloudProxy', {
+        nodeName: node.name,
+        proxyId: existing?.id,
+        label: existing?.label ?? `Clash · ${node.name}`,
+      });
+      pushToast('ok', `已加密同步 Clash 节点「${node.name}」至云端，macOS / Windows 均可直接使用`);
+      await refreshCloudData();
+    } catch (err) {
+      pushToast('error', formatError(err));
+    } finally {
+      setImportingNodeName(undefined);
+    }
+  };
+
+  const handleSyncExistingClash = async (px: CloudProxy) => {
+    const bridge = getLocalBridge();
+    if (!bridge) {
+      pushToast('warn', `同步本机 Clash 节点配置需在${BRAND.browserNameZh}内运行`);
+      return;
+    }
+    if (!px.externalRef) {
+      pushToast('error', '该代理缺少 Clash 节点名引用');
+      return;
+    }
+    setSyncingClashId(px.id);
+    try {
+      await bridge.invoke('clashVerge:syncCloudProxy', {
+        nodeName: px.externalRef,
+        proxyId: px.id,
+        label: px.label,
+      });
+      pushToast('ok', `已为「${px.label}」同步加密配置，换机可直接检测与启动`);
+      await refreshCloudData();
+    } catch (err) {
+      pushToast('error', formatError(err));
+    } finally {
+      setSyncingClashId(undefined);
+    }
+  };
 
   const handleProbe = async (proxyId: string) => {
     const bridge = getLocalBridge();
@@ -73,6 +147,9 @@ export function ProxiesView({
           <h1 style={{ margin: '4px 0 0', fontSize: 22, fontWeight: 750 }}>代理管理</h1>
         </div>
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+          <button type="button" className="btn" onClick={() => void openClashImport()}>
+            从本机 Clash 导入
+          </button>
           <button type="button" className="btn btn-cyan" onClick={onOpenCreate}>
             ＋ 添加自有代理
           </button>
@@ -119,11 +196,18 @@ export function ProxiesView({
                   <div style={{ fontWeight: 650, display: 'flex', alignItems: 'center', gap: 7, flexWrap: 'wrap' }}>
                     <span>{px.label}</span>
                     <span className={`badge mono ${px.source === 'managed' ? 'badge-cyan' : 'badge-muted'}`}>
-                      {px.source === 'managed' ? '平台托管' : '自有代理'}
+                      {px.source === 'managed' ? '平台托管' : px.provider === 'clash-verge' ? 'Clash 节点' : '自有代理'}
                     </span>
+                    {px.provider === 'clash-verge' && (
+                      <span className={`badge mono ${px.hasSecret ? 'badge-ok' : 'badge-warn'}`}>
+                        {px.hasSecret ? '跨机已同步' : '待同步跨机配置'}
+                      </span>
+                    )}
                   </div>
                   <div className="mono" style={{ fontSize: 11, color: 'var(--ink-3)', marginTop: 3 }}>
-                    {px.protocol.toUpperCase()} · {px.host}:{px.port}
+                    {px.provider === 'clash-verge'
+                      ? `MIHOMO · 节点 ${px.externalRef ?? px.label}`
+                      : `${px.protocol.toUpperCase()} · ${px.host}:${px.port}`}
                   </div>
                 </div>
                 <span
@@ -162,7 +246,7 @@ export function ProxiesView({
                 <span>{px.secretVisible ? (px.hasSecret ? '密文托管' : '无密码') : '🔒 隐藏密文'}</span>
               </div>
 
-              <div style={{ display: 'flex', gap: 8, marginTop: 'auto' }}>
+              <div style={{ display: 'flex', gap: 8, marginTop: 'auto', flexWrap: 'wrap' }}>
                 <button
                   type="button"
                   disabled={probingId === px.id}
@@ -171,6 +255,16 @@ export function ProxiesView({
                 >
                   {probingId === px.id ? '探测中…' : '本地实测出口'}
                 </button>
+                {px.provider === 'clash-verge' && !px.hasSecret && (
+                  <button
+                    type="button"
+                    disabled={syncingClashId === px.id}
+                    className="btn btn-sm btn-warn"
+                    onClick={() => void handleSyncExistingClash(px)}
+                  >
+                    {syncingClashId === px.id ? '同步中…' : '同步本机配置'}
+                  </button>
+                )}
                 <button type="button" className="btn btn-sm" onClick={() => onOpenEdit(px)}>
                   编辑
                 </button>
@@ -193,6 +287,92 @@ export function ProxiesView({
               </div>
             </div>
           ))}
+        </div>
+      )}
+
+      {clashModalOpen && (
+        <div
+          className="overlay-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label="从本机 Clash 导入节点"
+          onClick={() => setClashModalOpen(false)}
+        >
+          <div
+            className="glass-panel modal-card"
+            style={{ maxWidth: 560, width: '92vw', maxHeight: '78vh', display: 'flex', flexDirection: 'column', gap: 12 }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <div>
+                <h2 style={{ margin: 0, fontSize: 16, fontWeight: 700 }}>从本机 Clash 导入节点</h2>
+                <div style={{ fontSize: 12, color: 'var(--ink-3)', marginTop: 3 }}>
+                  导入时会将单节点配置经 AES-256-GCM 信封加密存至云端，换到其他 macOS / Windows 电脑也能直接使用。
+                </div>
+              </div>
+              <button type="button" className="btn btn-sm" onClick={() => setClashModalOpen(false)}>
+                ×
+              </button>
+            </div>
+
+            <input
+              type="search"
+              className="input"
+              placeholder="搜索 Clash 节点名称或协议类型…"
+              value={clashSearch}
+              onChange={(e) => setClashSearch(e.target.value)}
+            />
+
+            <div style={{ overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 6, minHeight: 160 }}>
+              {clashLoading ? (
+                <div style={{ padding: 28, textAlign: 'center', color: 'var(--ink-3)', fontSize: 12 }}>
+                  正在读取本机 Clash Verge 订阅节点…
+                </div>
+              ) : clashNodes.length === 0 ? (
+                <div style={{ padding: 28, textAlign: 'center', color: 'var(--ink-3)', fontSize: 12 }}>
+                  未读取到本机 Clash 节点，请确认当前电脑已安装 Clash Verge 并已同步订阅。
+                </div>
+              ) : (
+                clashNodes
+                  .filter((n) => {
+                    const q = clashSearch.trim().toLowerCase();
+                    if (!q) return true;
+                    return `${n.name} ${n.type}`.toLowerCase().includes(q);
+                  })
+                  .map((node) => {
+                    const synced = proxies.find(
+                      (px) => px.provider === 'clash-verge' && px.externalRef === node.name && px.hasSecret,
+                    );
+                    const busy = importingNodeName === node.name;
+                    return (
+                      <div
+                        key={node.name}
+                        className="surface-card"
+                        style={{ padding: '9px 12px', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}
+                      >
+                        <div style={{ minWidth: 0 }}>
+                          <div style={{ fontSize: 13, fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                            {node.name}
+                          </div>
+                          <div className="mono" style={{ fontSize: 11, color: 'var(--ink-3)', marginTop: 2 }}>
+                            {node.type.toUpperCase()}
+                            {synced ? ' · 已同步跨机配置' : ''}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={busy}
+                          className={`btn btn-sm ${synced ? '' : 'btn-cyan'}`}
+                          onClick={() => void handleImportClashNode(node)}
+                        >
+                          {busy ? '加密同步中…' : synced ? '更新配置' : '加密导入'}
+                        </button>
+                      </div>
+                    );
+                  })
+              )}
+            </div>
+          </div>
         </div>
       )}
     </div>

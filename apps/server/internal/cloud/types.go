@@ -65,9 +65,10 @@ type ProxyInput struct {
 	Port          int      `json:"port"`
 	Username      *string  `json:"username,omitempty"`
 	Password      *string  `json:"password,omitempty"`
-	Provider      string   `json:"provider,omitempty"`
-	ExternalRef   *string  `json:"externalRef,omitempty"`
-	Tags          []string `json:"tags,omitempty"`
+	Provider        string   `json:"provider,omitempty"`
+	ExternalRef     *string  `json:"externalRef,omitempty"`
+	ClashNodeConfig *string  `json:"clashNodeConfig,omitempty"`
+	Tags            []string `json:"tags,omitempty"`
 	Source        string   `json:"source,omitempty"`
 	SecretVisible *bool    `json:"secretVisible,omitempty"`
 	ExpiresAt     *string  `json:"expiresAt,omitempty"`
@@ -249,9 +250,10 @@ type ResolvedLaunchProxy struct {
 	Port        int     `json:"port"`
 	Username    *string `json:"username,omitempty"`
 	Password    *string `json:"password,omitempty"`
-	Provider    string  `json:"provider"`
-	ExternalRef *string `json:"externalRef,omitempty"`
-	Source      string  `json:"source"`
+	Provider        string  `json:"provider"`
+	ExternalRef     *string `json:"externalRef,omitempty"`
+	ClashNodeConfig *string `json:"clashNodeConfig,omitempty"`
+	Source          string  `json:"source"`
 }
 
 type LaunchBundle struct {
@@ -290,6 +292,18 @@ type ProbeTicketResult struct {
 	ProxyID     string `json:"proxyId"`
 	ProbeTicket string `json:"probeTicket"`
 	ExpiresAt   string `json:"expiresAt"`
+}
+
+type ProfileHealthCheckTicketResult struct {
+	ProfileID   string `json:"profileId"`
+	CheckTicket string `json:"checkTicket"`
+	ExpiresAt   string `json:"expiresAt"`
+}
+
+type ProfileHealthCheckBundle struct {
+	Profile         Profile                        `json:"profile"`
+	ResolvedProxies map[string]ResolvedLaunchProxy `json:"resolvedProxies"`
+	ProxyErrors     map[string]string              `json:"proxyErrors,omitempty"`
 }
 
 type ImportLocalInput struct {

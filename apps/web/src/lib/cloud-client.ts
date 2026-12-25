@@ -23,6 +23,7 @@ import type {
   OrganizationDirectory,
   OrganizationInviteInput,
   ProbeTicketResult,
+  ProfileHealthCheckTicketResult,
   ProxyHealth,
   Uuid,
 } from '@shadowedge/core';
@@ -257,6 +258,10 @@ export class CloudApiClient {
 
   issueLaunchTicket(profileId: Uuid): Promise<LaunchTicketResult> {
     return this.request('POST', `/v1/profiles/${profileId}/launch-ticket`, {});
+  }
+
+  issueProfileHealthCheckTicket(profileId: Uuid): Promise<ProfileHealthCheckTicketResult> {
+    return this.request('POST', `/v1/profiles/${profileId}/health-check-ticket`, {});
   }
 
   forceReleaseLease(profileId: Uuid): Promise<void> {

@@ -530,6 +530,19 @@ const MIGRATIONS: Migration[] = [
       ALTER TABLE profiles ADD COLUMN shop_region TEXT;
     `,
   },
+  {
+    id: 31,
+    name: 'profile_allow_multi_open',
+    sql: `ALTER TABLE profiles ADD COLUMN allow_multi_open INTEGER NOT NULL DEFAULT 1;`,
+  },
+  {
+    id: 32,
+    name: 'profile_provisioning_mode',
+    sql: `
+      ALTER TABLE profiles ADD COLUMN provisioning_mode TEXT NOT NULL DEFAULT 'custom';
+      ALTER TABLE profiles ADD COLUMN managed_device TEXT;
+    `,
+  },
 ];
 
 function tx(db: DatabaseSync, fn: () => void): void {

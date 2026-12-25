@@ -58,6 +58,7 @@ func (s *Server) registerCloudRoutes(router chi.Router) {
 		r.Post("/{profileID}/restore", s.cloudRestoreProfile)
 		r.Delete("/{profileID}/permanent", s.cloudPermanentDeleteProfile)
 		r.Post("/{profileID}/launch-ticket", s.cloudIssueLaunchTicket)
+		r.Post("/{profileID}/health-check-ticket", s.cloudIssueProfileHealthCheckTicket)
 		r.Post("/{profileID}/lease/force-release", s.cloudForceReleaseLease)
 		r.Get("/{profileID}/states", s.cloudListProfileStates)
 		r.Post("/{profileID}/states/{generation}/restore", s.cloudRestoreProfileState)
@@ -86,6 +87,7 @@ func (s *Server) registerCloudRoutes(router chi.Router) {
 		r.Delete("/leases/{profileID}", s.cloudReleaseLease)
 		r.Post("/autofill-payload", s.cloudRedeemAutofillPayload)
 		r.Post("/probe-proxy", s.cloudRedeemProbeProxy)
+		r.Post("/profile-health-bundle", s.cloudRedeemProfileHealthCheckBundle)
 		r.Post("/profile-states/{profileID}", s.cloudUploadProfileState)
 		r.Get("/profile-states/{profileID}/latest", s.cloudDownloadProfileState)
 	})
@@ -589,6 +591,44 @@ func (s *Server) cloudRedeemProbeProxy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, px)
+}
+
+func (s *Server) cloudIssueProfileHealthCheckTicket(w http.ResponseWriter, r *http.Request) {
+	actor, ok := s.requireCloudActor(w, r)
+	if !ok {
+		return
+	}
+	profileID := chi.URLParam(r, "profileID")
+	if !validUUID(profileID) {
+		invalid(w)
+		return
+	}
+	res, err := s.cloud.IssueProfileHealthCheckTicket(r.Context(), actor, profileID)
+	if err != nil {
+		api.WriteError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) cloudRedeemProfileHealthCheckBundle(w http.ResponseWriter, r *http.Request) {
+	actor, ok := s.requireCloudActor(w, r)
+	if !ok {
+		return
+	}
+	var input struct {
+		CheckTicket string `json:"checkTicket"`
+	}
+	if !decodeJSON(w, r, &input) || input.CheckTicket == "" {
+		invalid(w)
+		return
+	}
+	bundle, err := s.cloud.RedeemProfileHealthCheckBundle(r.Context(), actor, input.CheckTicket)
+	if err != nil {
+		api.WriteError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, bundle)
 }
 
 func (s *Server) cloudListRpaWorkflows(w http.ResponseWriter, r *http.Request) {

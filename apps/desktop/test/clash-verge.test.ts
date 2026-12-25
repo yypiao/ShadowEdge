@@ -241,4 +241,33 @@ describe('Clash Verge 节点选择与桌面路由', () => {
     await expect(handlers['clashVerge:selectNode']('已删除节点'))
       .rejects.toMatchObject({ code: 'E_PROXY_NOT_FOUND' });
   });
+
+  it('proxy:deleteMany 可批量删除本地 Clash 节点并解除环境引用，单条失败不中断整批', async () => {
+    const clashUs = await handlers['clashVerge:selectNode']('美国洛杉矶');
+    const clashJp = await handlers['clashVerge:selectNode']('日本 AWS');
+    const manual = await handlers['proxy:upsert']({
+      id: 'manual-keep', orgId: 'local', label: 'manual-keep', protocol: 'http',
+      host: '10.0.0.8', port: 8080, provider: 'manual', tags: [],
+    });
+    const profile = await handlers['profile:create']({
+      name: 'batch-delete-clash-env',
+      proxyId: clashUs.id,
+      backupProxyId: clashJp.id,
+    });
+
+    const results = await handlers['proxy:deleteMany']({
+      proxyIds: [clashUs.id, 'missing-proxy-id', clashJp.id],
+    });
+    expect(results).toHaveLength(3);
+    expect(results[0]).toEqual({ ok: true, value: { proxyId: clashUs.id } });
+    expect(results[1]).toMatchObject({ ok: false, error: { code: 'E_PROXY_NOT_FOUND' } });
+    expect(results[2]).toEqual({ ok: true, value: { proxyId: clashJp.id } });
+
+    const remaining = await handlers['proxy:list']();
+    expect(remaining.map((item) => item.id)).toEqual([manual.id]);
+    await expect(handlers['profile:get'](profile.id)).resolves.toMatchObject({
+      proxyId: undefined,
+      backupProxyId: undefined,
+    });
+  });
 });

@@ -79,6 +79,8 @@ export interface CloudProxyInput {
   password?: string;
   provider?: 'manual' | 'clash-verge';
   externalRef?: string;
+  /** 仅用于 clash-verge 跨机器同步：单节点配置 JSON，服务端信封加密保存，Web 层永不读明文。 */
+  clashNodeConfig?: string;
   tags?: string[];
   source?: CloudProxySource;
   secretVisible?: boolean;
@@ -259,6 +261,8 @@ export interface ResolvedLaunchProxy {
   password?: string;
   provider: 'manual' | 'clash-verge';
   externalRef?: string;
+  /** 解封后的 Clash 单节点配置 JSON（仅主进程/本地引擎通过一次性票据获取）。 */
+  clashNodeConfig?: string;
   source: CloudProxySource;
 }
 
@@ -290,6 +294,57 @@ export interface ProbeTicketResult {
   proxyId: Uuid;
   probeTicket: string;
   expiresAt: IsoDateTime;
+}
+
+export interface ProfileHealthCheckTicketResult {
+  profileId: Uuid;
+  checkTicket: string;
+  expiresAt: IsoDateTime;
+}
+
+/** 仅由本地引擎凭一次性 checkTicket 向服务端兑换，用于设备多跳链路与指纹体检（不抢占租约）。 */
+export interface CloudProfileHealthCheckBundle {
+  profile: CloudProfile;
+  resolvedProxies: Record<Uuid, ResolvedLaunchProxy>;
+  /** 代理节点过期或缺失时按 proxyId 记录错误，避免单节点异常阻断整台设备体检。 */
+  proxyErrors?: Record<Uuid, string>;
+}
+
+export type ProfileHealthCheckStatus = 'healthy' | 'degraded' | 'unhealthy';
+
+export interface ProfileGeoAlignmentResult {
+  status: 'aligned' | 'mismatch' | 'skipped';
+  fingerprintTimezone: string;
+  exitTimezone?: string;
+  exitCountry?: string;
+  exitCountryCode?: string;
+  distanceKm?: number;
+  maxDistanceKm?: number;
+  detail?: string;
+}
+
+export interface ProfileHealthCheckIssue {
+  severity: 'error' | 'warn';
+  code: string;
+  message: string;
+}
+
+export interface ProfileHealthCheckReport {
+  profileId: Uuid;
+  checkedAt: IsoDateTime;
+  status: ProfileHealthCheckStatus;
+  summary: string;
+  directMode: boolean;
+  primary?: ProxyHealth;
+  backup?: ProxyHealth;
+  primaryUpstreams?: ProxyHealth[];
+  backupUpstreams?: ProxyHealth[];
+  geoAlignment: ProfileGeoAlignmentResult;
+  fingerprintAudit: {
+    consistent: boolean;
+    issues: string[];
+  };
+  issues: ProfileHealthCheckIssue[];
 }
 
 export interface LocalMigrationSummary {

@@ -148,6 +148,12 @@ export function normalizeUpdateInput(patch: ProfileUpdateInput): ProfileUpdateIn
     ...(patch.groupId === undefined ? {} : { groupId: patch.groupId }),
     ...(patch.tags === undefined ? {} : { tags: normalizeTags(patch.tags) }),
     ...(patch.favorite === undefined ? {} : { favorite: patch.favorite }),
+    ...(patch.allowMultiOpen === undefined ? {} : { allowMultiOpen: Boolean(patch.allowMultiOpen) }),
+    ...(patch.provisioningMode === undefined ? {} : {
+      provisioningMode: patch.provisioningMode === 'managed' ? 'managed' : 'custom',
+    }),
+    ...(Object.prototype.hasOwnProperty.call(patch, 'managedDevice')
+      ? { managedDevice: patch.managedDevice } : {}),
     ...(Object.prototype.hasOwnProperty.call(patch, 'proxyId')
       ? { proxyId: normalizeUpdateProxyId(patch.proxyId) } : {}),
     ...(primaryUpstreamIds === undefined ? {} : upstreamFields(primaryUpstreamIds)),

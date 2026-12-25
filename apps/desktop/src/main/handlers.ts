@@ -36,6 +36,7 @@ import {
   CURRENT_FINGERPRINT_INJECTION_VERSION,
   CURRENT_FINGERPRINT_PORTRAIT_VERSION,
   CURRENT_PLATFORM_POLICY_CATALOG_VERSION,
+  FREE_CUSTOM_PROFILE_LIMIT,
   compatUpstreamSelection,
   DIRECT_PROXY_ID,
   getBackupUpstreamIds,
@@ -88,6 +89,15 @@ import { PasskeyManager } from './services/passkey-manager.js';
 import { runLaunchGate } from './services/launch-gate.js';
 import type { GroupRepository } from './services/group-repository.js';
 import { deleteProfileWithDirectory, managedProfilePath, removeProfileDirectory } from './services/profile-directory.js';
+import {
+  assertManagedProfileDir,
+  buildEmptyCookieState,
+  clearProfileCacheDirectories,
+  clearProfileLocalCookieFiles,
+  replaceStorageCookies,
+  resolveCloneName,
+  serializeProfileCookies,
+} from './services/profile-maintenance.js';
 import {
   mergeProfileTags, normalizeCreateInput, normalizePlatformTag, normalizeStartupUrls, normalizeTags,
   normalizeUpdateInput,
@@ -655,6 +665,17 @@ export function createHandlers(deps: HandlerDeps): Handlers {
     return profile;
   };
 
+  const assertCustomProfileQuota = (additionalCount = 1): void => {
+    const activeCustomCount = deps.profileRepo.countActiveCustomProfiles();
+    if (activeCustomCount + additionalCount > FREE_CUSTOM_PROFILE_LIMIT) {
+      throw new ShadowEdgeError(
+        'E_CUSTOM_PROFILE_LIMIT_REACHED',
+        `免费版最多支持 ${FREE_CUSTOM_PROFILE_LIMIT} 个自定义环境（当前已用 ${activeCustomCount}/${FREE_CUSTOM_PROFILE_LIMIT}），请购买托管设备（不占额度）或清理闲置自定义环境`,
+        { details: { activeCustomCount, limit: FREE_CUSTOM_PROFILE_LIMIT } },
+      );
+    }
+  };
+
   const requireProfileProxy = (id: Uuid): void => {
     if (id === LOCAL_BACKUP_PROXY_ID) return;
     if (!deps.proxyRepo.get(id)) throw new ShadowEdgeError('E_PROXY_NOT_FOUND', `代理 ${id} 不存在`);
@@ -853,6 +874,7 @@ export function createHandlers(deps: HandlerDeps): Handlers {
       : [];
     const {
       fingerprintOverrides,
+      managedDevice: patchManagedDevice,
       lankunProfileId: patchLankunProfileId,
       tiktokShopId: patchTiktokShopId,
       shopId: patchShopId,
@@ -916,9 +938,20 @@ export function createHandlers(deps: HandlerDeps): Handlers {
     const detachesSite = platformChange === undefined &&
       (hasPlatformTagChange || normalized.startupUrls !== undefined) &&
       !(options.preserveSiteSelection === true && !hasPlatformTagChange);
+    const nextProvisioningMode = normalized.provisioningMode ?? profile.provisioningMode ?? 'custom';
+    if ((profile.provisioningMode ?? 'custom') === 'managed' && nextProvisioningMode === 'custom') {
+      assertCustomProfileQuota(1);
+    }
+    const nextManagedDevice = nextProvisioningMode === 'custom'
+      ? undefined
+      : Object.prototype.hasOwnProperty.call(normalized, 'managedDevice')
+        ? patchManagedDevice ?? undefined
+        : profile.managedDevice;
     const updated: BrowserProfile = {
       ...profile,
       ...profilePatch,
+      provisioningMode: nextProvisioningMode,
+      managedDevice: nextManagedDevice,
       platformTag: platformChange
         ? nextPlatformTag
         : hasPlatformTagChange ? normalized.platformTag ?? undefined : profile.platformTag,
@@ -1067,6 +1100,12 @@ export function createHandlers(deps: HandlerDeps): Handlers {
 
     'profile:create': async (rawInput) => {
       const input = normalizeCreateInput(rawInput);
+      const provisioningMode = input.provisioningMode === 'managed' ? 'managed' : 'custom';
+      if (provisioningMode === 'custom') {
+        assertCustomProfileQuota(1);
+      } else if (!input.managedDevice) {
+        throw new ShadowEdgeError('E_PROFILE_INVALID', '托管模式必须绑定有效的云端托管设备');
+      }
       requireGroup(input.groupId);
       const primaryUpstreamIds = requireProfileRoute(input.proxyId, input.proxyUpstreamIds, '主线路');
       const backupUpstreamIds = requireProfileRoute(
@@ -1106,6 +1145,9 @@ export function createHandlers(deps: HandlerDeps): Handlers {
         groupId: input.groupId,
         tags: input.tags ?? [],
         favorite: false,
+        allowMultiOpen: input.allowMultiOpen ?? true,
+        provisioningMode,
+        managedDevice: provisioningMode === 'managed' ? input.managedDevice : undefined,
         kernel: 'chromium-patched',
         kernelVersion,
         injectionVersion: CURRENT_FINGERPRINT_INJECTION_VERSION,
@@ -1294,6 +1336,9 @@ export function createHandlers(deps: HandlerDeps): Handlers {
       const profile = deps.profileRepo.getIncludingDeleted(id);
       if (!profile) throw new ShadowEdgeError('E_PROFILE_NOT_FOUND', `环境 ${id} 不存在`);
       if (profile.deletedAt) {
+        if ((profile.provisioningMode ?? 'custom') !== 'managed') {
+          assertCustomProfileQuota(1);
+        }
         const now = new Date().toISOString();
         deps.profileRepo.restore(id, now);
         deps.audit.record('profile:restore', 'profile', id);
@@ -1450,6 +1495,17 @@ export function createHandlers(deps: HandlerDeps): Handlers {
         const profile = requireProfile(options.profileId);
         if (kernel.isActive(profile.id)) {
           throw new ShadowEdgeError('E_PROFILE_BUSY', `环境 ${profile.id} 已在运行或启动中`);
+        }
+        if (
+          profile.provisioningMode === 'managed' &&
+          profile.managedDevice &&
+          Number.isFinite(Date.parse(profile.managedDevice.expiresAt)) &&
+          Date.parse(profile.managedDevice.expiresAt) <= Date.now()
+        ) {
+          throw new ShadowEdgeError(
+            'E_MANAGED_DEVICE_EXPIRED',
+            '该窗口绑定的托管设备已到期，请续费或更换设备后再启动（为防关联不会回退直连）',
+          );
         }
         // 在线状态下校验云端安全启动闸门（店铺锁 / 登录时段 / 新终端审批）；离线时不阻断本地容灾。
         let runtimePolicy: RuntimeSecurityPolicy | undefined;
@@ -2170,6 +2226,16 @@ export function createHandlers(deps: HandlerDeps): Handlers {
         removedResourceRouteCount: removedRouteCount,
       });
     },
+    'proxy:deleteMany': async ({ proxyIds }) => {
+      if (!Array.isArray(proxyIds) || proxyIds.some((id) => typeof id !== 'string' || !id)) {
+        throw new ShadowEdgeError('E_PROXY_INVALID', '批量删除的代理列表无效');
+      }
+      const ids = [...new Set(proxyIds)];
+      return settleSequential(ids, async (proxyId) => {
+        await handlers['proxy:delete'](proxyId);
+        return { proxyId };
+      });
+    },
     'proxy:check': async (id) => {
       // 手动点检查强制重探；同代理的并发调用仍共享一个在途请求。
       const health = await checkSavedProxy(id);
@@ -2558,18 +2624,149 @@ export function createHandlers(deps: HandlerDeps): Handlers {
       const profile = requireProfile(input.profileId);
       const { cookies, skipped } = normalizeImportedCookies(input.cookiesJson);
       const existing = deps.storageStateRepo.reveal(profile.id);
-      const merged = mergeStorageCookies(existing, cookies);
-      deps.storageStateRepo.save(profile.id, merged);
-      deps.storageStateRepo.checkpoint(profile.id, merged, 'manual');
+      const mode = input.mode === 'replace' ? 'replace' : 'merge';
+      const nextState = mode === 'replace'
+        ? replaceStorageCookies(existing, cookies)
+        : mergeStorageCookies(existing, cookies);
+      if (kernel.isActive(profile.id) && kernel.supportsAutomationContext(profile.id)) {
+        const context = kernel.getAutomationContext(profile.id);
+        if (mode === 'replace') await context.clearCookies();
+        if (cookies.length > 0) await context.addCookies(cookies);
+      }
+      deps.storageStateRepo.save(profile.id, nextState);
+      deps.storageStateRepo.checkpoint(profile.id, nextState, 'manual');
       deps.audit.record('profile:import-cookies', 'profile', profile.id, {
+        mode,
         importedCount: cookies.length,
         skippedCount: skipped,
       });
       return {
         importedCount: cookies.length,
         skippedCount: skipped,
-        totalCookies: merged.cookies.length,
+        totalCookies: nextState.cookies.length,
       };
+    },
+    'profile:exportCookies': async (profileId) => {
+      const profile = requireProfile(profileId);
+      const cookies = kernel.isActive(profileId) && kernel.supportsAutomationContext(profileId)
+        ? await kernel.getAutomationContext(profileId).cookies()
+        : deps.storageStateRepo.reveal(profile.id)?.cookies ?? [];
+      deps.audit.record('profile:export-cookies', 'profile', profile.id, {
+        cookieCount: cookies.length,
+      });
+      return {
+        profileId: profile.id,
+        cookieCount: cookies.length,
+        cookiesJson: serializeProfileCookies(cookies),
+      };
+    },
+    'profile:clearCookies': async (profileId) => {
+      const profile = requireProfile(profileId);
+      const existing = deps.storageStateRepo.reveal(profile.id);
+      let clearedCookies = existing?.cookies.length ?? 0;
+      if (kernel.isActive(profileId) && kernel.supportsAutomationContext(profileId)) {
+        const context = kernel.getAutomationContext(profileId);
+        const liveCookies = await context.cookies();
+        clearedCookies = Math.max(clearedCookies, liveCookies.length);
+        await context.clearCookies();
+      } else {
+        clearProfileLocalCookieFiles(
+          assertManagedProfileDir(profilesDir, profile.storage.userDataDir, profile.id),
+        );
+      }
+      const nextState = buildEmptyCookieState(existing);
+      deps.storageStateRepo.save(profile.id, nextState);
+      deps.storageStateRepo.checkpoint(profile.id, nextState, 'manual');
+      deps.audit.record('profile:clear-cookies', 'profile', profile.id, {
+        clearedCookies,
+      });
+      return { profileId: profile.id, clearedCookies };
+    },
+    'profile:clearCache': async (input) => {
+      const profile = requireProfile(input.profileId);
+      if (input.scope !== 'all' && input.scope !== 'http' && input.scope !== 'site-data') {
+        throw new ShadowEdgeError('E_PROFILE_INVALID', '无效的缓存清理范围');
+      }
+      if (kernel.isActive(profile.id)) {
+        throw new ShadowEdgeError('E_PROFILE_BUSY', '请先停止环境，再清空窗口缓存');
+      }
+      const clearedEntries = clearProfileCacheDirectories(
+        assertManagedProfileDir(profilesDir, profile.storage.userDataDir, profile.id),
+        input.scope,
+      );
+      if (input.scope === 'all' || input.scope === 'site-data') {
+        const existing = deps.storageStateRepo.reveal(profile.id);
+        if (existing) {
+          const preserved = {
+            cookies: existing.cookies,
+            origins: [],
+            ...(existing.openTabs ? { openTabs: existing.openTabs } : {}),
+            ...(existing.history ? { history: existing.history } : {}),
+          };
+          deps.storageStateRepo.save(profile.id, preserved);
+        }
+      }
+      deps.audit.record('profile:clear-cache', 'profile', profile.id, {
+        scope: input.scope,
+        clearedEntries,
+      });
+      return { profileId: profile.id, scope: input.scope, clearedEntries };
+    },
+    'profile:clone': async (input) => {
+      const source = requireProfile(input.profileId);
+      const count = input.count ?? 1;
+      if (!Number.isInteger(count) || count < 1 || count > 20) {
+        throw new ShadowEdgeError('E_PROFILE_INVALID', '克隆数量必须为 1–20 的整数');
+      }
+      // 克隆环境不复用托管独享 IP，按自定义环境创建并校验自定义额度。
+      assertCustomProfileQuota(count);
+      const cloned: BrowserProfile[] = [];
+      for (let index = 0; index < count; index += 1) {
+        const created = await handlers['profile:create']({
+          name: resolveCloneName(source.name, index, count, input.name),
+          appearance: source.appearance,
+          platformTag: source.platformTag,
+          platformSiteId: source.platformSiteId,
+          groupId: source.groupId,
+          tags: [...source.tags],
+          proxyId: source.provisioningMode === 'managed' ? DIRECT_PROXY_ID : (source.proxyId ?? DIRECT_PROXY_ID),
+          proxyUpstreamIds: source.provisioningMode === 'managed' ? [] : getProfileUpstreamIds(source),
+          backupProxyId: source.provisioningMode === 'managed' ? '' : (source.backupProxyId ?? ''),
+          backupProxyUpstreamIds: source.provisioningMode === 'managed' ? [] : getBackupUpstreamIds(source),
+          proxyFailover: source.provisioningMode === 'managed' ? undefined : source.proxyFailover,
+          startupUrls: [...source.startupUrls],
+          notes: source.notes,
+          allowMultiOpen: source.allowMultiOpen ?? true,
+          provisioningMode: 'custom',
+          platform: source.fingerprint.platform,
+          fingerprintSeed: randomUUID(),
+        });
+        cloned.push(created);
+      }
+      deps.audit.record('profile:clone', 'profile', source.id, {
+        count,
+        clonedIds: cloned.map((item) => item.id),
+      });
+      return { profiles: cloned };
+    },
+    'profile:transfer': async (input) => {
+      const profile = requireProfile(input.profileId);
+      const toUserId = input.toUserId.trim();
+      if (!toUserId || toUserId.length > 120) {
+        throw new ShadowEdgeError('E_PROFILE_INVALID', '请提供有效的目标成员 ID');
+      }
+      if (kernel.isActive(profile.id)) {
+        throw new ShadowEdgeError('E_PROFILE_BUSY', '环境仍在运行，请先停止后再转移');
+      }
+      const updated = deps.profileRepo.transferOwner(profile.id, toUserId, new Date().toISOString());
+      if (!updated) {
+        throw new ShadowEdgeError('E_PROFILE_NOT_FOUND', `环境 ${profile.id} 不存在`);
+      }
+      deps.audit.record('profile:transfer', 'profile', profile.id, {
+        fromUserId: profile.ownerId,
+        toUserId,
+      });
+      return updated;
     },
 
     'securityPolicy:get': async () => authClient().authorized('/v1/security/policy'),
@@ -2745,7 +2942,7 @@ const SYNCED_MUTATION_CHANNELS: ReadonlySet<IpcChannel> = new Set<IpcChannel>([
   'profile:delete', 'profile:restore', 'profile:deletePermanent', 'profile:switchSite', 'profile:import',
   'profile:upsertProxyResourceRoute', 'profile:deleteProxyResourceRoute',
   'workspace:restoreBackup',
-  'proxy:upsert', 'proxy:delete', 'proxy:importBulk', 'clashVerge:selectNode',
+  'proxy:upsert', 'proxy:delete', 'proxy:deleteMany', 'proxy:importBulk', 'clashVerge:selectNode',
   'account:upsert', 'account:delete', 'account:restore', 'account:deletePermanently',
   'rpa:save', 'rpa:delete', 'rpa:setSchedule',
 ]);

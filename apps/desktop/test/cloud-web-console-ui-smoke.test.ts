@@ -228,6 +228,40 @@ describe.skipIf(!UI_SMOKE)('极薄 Electron 壳 + 全云端 Web 控制台闭环�
           ], origin);
           return;
         }
+        if (req.method === 'POST' && path.endsWith('/health-check-ticket')) {
+          const profileId = path.split('/')[3];
+          sendJson(
+            res,
+            200,
+            {
+              profileId,
+              checkTicket: `chk-${profileId}`,
+              expiresAt: NOW,
+            },
+            origin,
+          );
+          return;
+        }
+        if (req.method === 'POST' && path === '/v1/runtime/profile-health-bundle') {
+          const body = await readJsonBody(req);
+          const ticket = String(body.checkTicket ?? '');
+          const profileId = ticket.replace(/^chk-/, '');
+          const profile = cloudProfiles.find((p) => p.id === profileId) ?? cloudProfiles[0];
+          const resolvedProxies: Record<string, unknown> = {};
+          for (const px of cloudProxies) {
+            resolvedProxies[String(px.id)] = {
+              id: px.id,
+              label: px.label,
+              protocol: px.protocol,
+              host: px.host,
+              port: px.port,
+              provider: px.provider,
+              source: px.source,
+            };
+          }
+          sendJson(res, 200, { profile, resolvedProxies }, origin);
+          return;
+        }
         if (req.method === 'PATCH' && path.startsWith('/v1/profiles/')) {
           const body = await readJsonBody(req);
           const idx = cloudProfiles.findIndex((p) => p.id === path.split('/').pop());
@@ -310,19 +344,29 @@ describe.skipIf(!UI_SMOKE)('极薄 Electron 壳 + 全云端 Web 控制台闭环�
       await page.getByText('英国 POP 主店', { exact: true }).waitFor({ timeout: 10000 });
       if (artifactDir) await page.screenshot({ path: join(artifactDir, '03-profiles-card-dark.png') });
 
-      // 4. 点击设备卡片打开右侧设备检查器抽屉，验证双层链路、DNA、登录态时间轴、编辑配置弹窗并用 Esc 关闭
+      // 3b. 验证「一键检测」完整闭环（通过真实 LocalBridge 执行设备体检，并验证汇总条、告警筛选与单设备状态）
+      await page.getByRole('button', { name: '一键检测' }).click();
+      await page.getByText(/一键检测完成（共 1 台）/).waitFor({ timeout: 20000 });
+      await page.getByRole('button', { name: '重测' }).waitFor({ timeout: 5000 });
+      if (artifactDir) await page.screenshot({ path: join(artifactDir, '03b-profiles-health-check-dark.png') });
+
+      // 4. 点击设备卡片打开居中设备详情弹窗，验证双层链路原地编辑、体检报告、基础配置 Tab、DNA、登录态时间轴并用 Esc 关闭
       await page.getByText('英国 POP 主店', { exact: true }).click();
       await page.getByText('双层多跳代理拓扑（L1 主链 / L2 备链）').waitFor();
+      await page.getByText('设备综合体检报告').waitFor();
       if (artifactDir) await page.screenshot({ path: join(artifactDir, '04a-inspector-dual-route-dark.png') });
+      await page.getByRole('button', { name: '编辑双层链路' }).click();
+      await page.getByRole('button', { name: '保存链路' }).waitFor();
+      if (artifactDir) await page.screenshot({ path: join(artifactDir, '04b-inline-route-editor-dark.png') });
+      await page.getByRole('button', { name: '取消' }).click();
+      await page.getByRole('button', { name: '基础配置' }).click();
+      await page.getByRole('button', { name: '保存基础配置' }).waitFor();
+      if (artifactDir) await page.screenshot({ path: join(artifactDir, '04c-inspector-config-tab-dark.png') });
       await page.getByRole('button', { name: '指纹 DNA' }).click();
       await page.getByText('DETERMINISTIC').waitFor();
       await page.getByRole('button', { name: '登录态时间轴' }).click();
       await page.getByText('v2 · 关窗自动快照').waitFor();
       if (artifactDir) await page.screenshot({ path: join(artifactDir, '04-inspector-drawer-states-dark.png') });
-      await page.getByRole('button', { name: '编辑配置' }).click();
-      await page.getByRole('heading', { name: '编辑隔离设备与双层代理链路' }).waitFor();
-      if (artifactDir) await page.screenshot({ path: join(artifactDir, '04b-edit-profile-modal-dark.png') });
-      await page.getByRole('button', { name: '取消' }).click();
       await page.keyboard.press('Escape');
       await page.getByText('v2 · 关窗自动快照').waitFor({ state: 'hidden' });
 

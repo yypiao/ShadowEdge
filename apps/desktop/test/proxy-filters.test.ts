@@ -1,6 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import type { ProxyCredential, ProxyHealth } from '@shadowedge/core';
-import { filterProxies, parseProxyStatusFilter, type ProxyFilters } from '../src/renderer/pages/proxy-filters.js';
+import {
+  filterProxies,
+  parseProxySourceFilter,
+  parseProxyStatusFilter,
+  proxySource,
+  proxySourceLabel,
+  type ProxyFilters,
+} from '../src/renderer/pages/proxy-filters.js';
 
 function proxy(id: string, label: string, host: string, tags: string[] = []): ProxyCredential {
   return {
@@ -92,5 +99,47 @@ describe('代理线路筛选', () => {
     expect(parseProxyStatusFilter('unavailable')).toBe('unavailable');
     expect(parseProxyStatusFilter('unchecked')).toBe('unchecked');
     expect(parseProxyStatusFilter('unexpected')).toBe('all');
+  });
+
+  it('按来源区分本地 Clash 与手动配置，并支持来源与名称/文件名组合搜索', () => {
+    const clashA: ProxyCredential = {
+      ...proxy('clash-a', 'Clash · 香港-01', '127.0.0.1', ['clash-verge', 'vmess']),
+      port: 0,
+      provider: 'clash-verge',
+      externalRef: '香港-01',
+    };
+    const clashB: ProxyCredential = {
+      ...proxy('clash-b', 'Clash · 东京-02', '127.0.0.1', ['clash-verge', 'ss']),
+      port: 0,
+      provider: 'clash-verge',
+      externalRef: '东京-02',
+    };
+    const manualExplicit: ProxyCredential = {
+      ...proxy('manual-1', '自建美区.yaml', '10.0.0.9', ['自建']),
+      provider: 'manual',
+    };
+    const manualLegacy = proxy('manual-2', '旧版手动代理', '10.0.0.10');
+    const mixed = [clashA, clashB, manualExplicit, manualLegacy];
+
+    expect(proxySource(clashA)).toBe('clash-verge');
+    expect(proxySource(manualExplicit)).toBe('manual');
+    expect(proxySource(manualLegacy)).toBe('manual');
+    expect(proxySourceLabel(clashA)).toBe('本地 Clash');
+    expect(proxySourceLabel(manualLegacy)).toBe('手动配置');
+
+    expect(parseProxySourceFilter('clash-verge')).toBe('clash-verge');
+    expect(parseProxySourceFilter('manual')).toBe('manual');
+    expect(parseProxySourceFilter('other')).toBe('all');
+
+    expect(filterProxies(mixed, {}, { keyword: '', status: 'all', source: 'clash-verge' }).map((item) => item.id))
+      .toEqual(['clash-a', 'clash-b']);
+    expect(filterProxies(mixed, {}, { keyword: '', status: 'all', source: 'manual' }).map((item) => item.id))
+      .toEqual(['manual-1', 'manual-2']);
+    expect(filterProxies(mixed, {}, { keyword: '东京', status: 'all', source: 'clash-verge' }).map((item) => item.id))
+      .toEqual(['clash-b']);
+    expect(filterProxies(mixed, {}, { keyword: 'clash-verge.yaml', status: 'all' }).map((item) => item.id))
+      .toEqual(['clash-a', 'clash-b']);
+    expect(filterProxies(mixed, {}, { keyword: '自建美区.yaml', status: 'all', source: 'manual' }).map((item) => item.id))
+      .toEqual(['manual-1']);
   });
 });

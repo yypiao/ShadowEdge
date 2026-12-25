@@ -83,5 +83,13 @@ function parseCsvFormat(line: string): ReturnType<typeof parseLineFormat> {
   return { protocol: protocol as ProxyProtocol, host: host!, port };
 }
 
-export { MihomoRouteManager, clashVergeCredential, listClashVergeNodes, defaultClashVergeConfigPath, defaultMihomoBinaryPath } from './mihomo.js';
+export {
+  MihomoRouteManager,
+  clashVergeCredential,
+  listClashVergeNodes,
+  readClashVergeNodeConfig,
+  resolveMihomoBinaryPath,
+  defaultClashVergeConfigPath,
+  defaultMihomoBinaryPath,
+} from './mihomo.js';
 export type { LocalProxyEndpoint, MihomoRouteLease } from './mihomo.js';

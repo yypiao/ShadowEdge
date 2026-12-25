@@ -12,9 +12,10 @@ import (
 type ticketKind string
 
 const (
-	ticketLaunch   ticketKind = "launch"
-	ticketAutofill ticketKind = "autofill"
-	ticketProbe    ticketKind = "probe"
+	ticketLaunch       ticketKind = "launch"
+	ticketAutofill     ticketKind = "autofill"
+	ticketProbe        ticketKind = "probe"
+	ticketProfileCheck ticketKind = "profile_check"
 )
 
 type ticketEntry struct {

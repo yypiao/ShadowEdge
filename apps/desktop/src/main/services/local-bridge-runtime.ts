@@ -9,7 +9,9 @@ import {
   type ActiveProfileRuntimeView,
   type BrowserStorageState,
   type CloudLaunchBundle,
+  type CloudProfileHealthCheckBundle,
   type CloudProfileStateMeta,
+  type CloudProxy,
   type LeaseHeartbeatResult,
   type LocalBridgeApi,
   type LocalBridgeChannel,
@@ -26,7 +28,7 @@ import {
   type SyncAuthSessionInput,
   type Uuid,
 } from '@shadowedge/core';
-import { checkProxyHealth } from '@shadowedge/proxy';
+import { checkProxyHealth, type MihomoRouteManager } from '@shadowedge/proxy';
 import type { BrowserKernel, ResolvedUpstreamProxy } from '@shadowedge/kernel';
 import type { Handlers } from '../handlers.js';
 import type { ShadowEdgeDb } from './db.js';
@@ -37,6 +39,7 @@ import type { AccountRepository } from './account-repository.js';
 import type { StorageStateRepository } from './storage-state-repository.js';
 import type { KernelRuntimeService } from './kernel-runtime.js';
 import { runLaunchGate } from './launch-gate.js';
+import { runProfileHealthCheck } from './profile-health-check.js';
 import { generateTotp } from './totp.js';
 import {
   captureStorageState,
@@ -66,6 +69,7 @@ export interface LocalBridgeRuntimeDeps {
   proxyRepo: ProxyRepository;
   accountRepo: AccountRepository;
   storageStateRepo: StorageStateRepository;
+  mihomoRoutes?: Pick<MihomoRouteManager, 'acquire' | 'acquireNodeConfig' | 'exportNodeConfig' | 'listNodes'>;
   emitBridgeEvent: <E extends LocalBridgeEventName>(
     event: E,
     payload: LocalBridgeEvents[E],
@@ -110,6 +114,8 @@ export class LocalBridgeRuntime {
   private readonly activeSessions = new Map<Uuid, ActiveCloudSession>();
   /** 仅保存当前活跃/启动中云端实例的临时代理解密缓存，实例关闭立即清除。 */
   private readonly bundleProxies = new Map<Uuid, Record<Uuid, ResolvedLaunchProxy>>();
+  /** 活跃云端实例持有的 Mihomo 路由租约释放回调。 */
+  private readonly bundleRouteReleases = new Map<Uuid, Array<() => Promise<void>>>();
 
   constructor(private readonly deps: LocalBridgeRuntimeDeps) {}
 
@@ -138,6 +144,7 @@ export class LocalBridgeRuntime {
     if (session.heartbeatTimer) clearInterval(session.heartbeatTimer);
     this.activeSessions.delete(profileId);
     this.bundleProxies.delete(profileId);
+    this.releaseBundleRoutes(profileId);
     void this.cloudRequest(
       'DELETE',
       `/v1/runtime/leases/${profileId}`,
@@ -294,6 +301,21 @@ export class LocalBridgeRuntime {
         this.deps.handlers['profile:restorePrimaryProxy'](profileId),
       'profile:checkProxyChain': (profileId) =>
         this.deps.handlers['profile:checkProxyChain'](profileId),
+      'profile:healthCheck': async (input) => {
+        const auth = this.requireAuth();
+        const bundle = await this.cloudRequest<CloudProfileHealthCheckBundle>(
+          'POST',
+          '/v1/runtime/profile-health-bundle',
+          { checkTicket: input.checkTicket },
+        );
+        return runProfileHealthCheck(bundle, {
+          ownerId: auth.ownerId,
+          resolveEndpoint: (px) => this.resolveCloudProxyEndpoint(px),
+          onProxyChecked: async (proxyId, health) => {
+            await this.cloudRequest('PUT', `/v1/proxies/${proxyId}/health`, health);
+          },
+        });
+      },
       'profile:listDownloads': (profileId) =>
         this.deps.handlers['profile:listDownloads']({ profileId }),
       'profile:openDownloadsFolder': (profileId) =>
@@ -307,21 +329,50 @@ export class LocalBridgeRuntime {
           '/v1/runtime/probe-proxy',
           { probeTicket: input.probeTicket },
         );
-        const cred: ProxyCredential = {
-          id: px.id,
-          orgId: this.requireAuth().ownerId,
-          label: px.label,
-          protocol: px.protocol,
-          host: px.host,
-          port: px.port,
-          username: px.username,
-          tags: [],
-        };
-        return checkProxyHealth(cred, px.password);
+        const resolved = await this.resolveCloudProxyEndpoint(px);
+        try {
+          const ep = resolved.proxy;
+          const cred: ProxyCredential = {
+            id: ep.id,
+            orgId: this.requireAuth().ownerId,
+            label: ep.label,
+            protocol: ep.protocol,
+            host: ep.host,
+            port: ep.port,
+            username: ep.username,
+            tags: [],
+          };
+          return await checkProxyHealth(cred, ep.password);
+        } finally {
+          await resolved.release?.().catch(() => undefined);
+        }
       },
 
       'proxy:checkDraft': (input) => this.deps.handlers['proxy:checkDraft'](input),
       'clashVerge:listNodes': () => this.deps.handlers['clashVerge:listNodes'](undefined),
+      'clashVerge:syncCloudProxy': async (input) => {
+        const nodeName = input.nodeName.trim();
+        if (!nodeName) {
+          throw new ShadowEdgeError('E_PROXY_INVALID', 'Clash 节点名称不能为空');
+        }
+        if (!this.deps.mihomoRoutes) {
+          throw new ShadowEdgeError('E_PROXY_PROVIDER_UNAVAILABLE', '本地 Mihomo 路由服务未启用');
+        }
+        const nodeConfig = await this.deps.mihomoRoutes.exportNodeConfig(nodeName);
+        const label = input.label?.trim() || `Clash · ${nodeName}`;
+        return this.cloudRequest<CloudProxy>('POST', '/v1/proxies', {
+          id: input.proxyId,
+          label,
+          protocol: 'http',
+          host: '127.0.0.1',
+          port: 0,
+          provider: 'clash-verge',
+          externalRef: nodeName,
+          clashNodeConfig: nodeConfig,
+          tags: ['clash-verge'],
+          source: 'byo',
+        });
+      },
 
       'account:autofill': async (input) => {
         const payload = await this.cloudRequest<{
@@ -417,19 +468,30 @@ export class LocalBridgeRuntime {
 
       'migration:uploadLocal': async (): Promise<LocalMigrationResult> => {
         const groups = this.deps.groupRepo.list();
-        const proxies = this.deps.proxyRepo.list().map((px) => ({
-          id: px.id,
-          label: px.label,
-          protocol: px.protocol,
-          host: px.host,
-          port: px.port,
-          username: px.username,
-          password: this.deps.proxyRepo.reveal(px.id),
-          provider: px.provider,
-          externalRef: px.externalRef,
-          tags: px.tags,
-          source: 'byo' as const,
-        }));
+        const proxies = await Promise.all(
+          this.deps.proxyRepo.list().map(async (px) => {
+            let clashNodeConfig: string | undefined;
+            if (px.provider === 'clash-verge' && px.externalRef && this.deps.mihomoRoutes) {
+              clashNodeConfig = await this.deps.mihomoRoutes
+                .exportNodeConfig(px.externalRef)
+                .catch(() => undefined);
+            }
+            return {
+              id: px.id,
+              label: px.label,
+              protocol: px.protocol,
+              host: px.host,
+              port: px.port,
+              username: px.username,
+              password: this.deps.proxyRepo.reveal(px.id),
+              provider: px.provider,
+              externalRef: px.externalRef,
+              clashNodeConfig,
+              tags: px.tags,
+              source: 'byo' as const,
+            };
+          }),
+        );
         const profiles = this.deps.profileRepo.list({ view: 'active' }).map((p) => ({
           id: p.id,
           name: p.name,
@@ -497,7 +559,39 @@ export class LocalBridgeRuntime {
     const bundle = await this.cloudRequest<CloudLaunchBundle>('POST', '/v1/runtime/launch-bundle', {
       launchTicket: input.launchTicket,
     });
-    this.bundleProxies.set(input.profileId, bundle.resolvedProxies);
+    const resolvedMap: Record<Uuid, ResolvedLaunchProxy> = {};
+    const routeReleases: Array<() => Promise<void>> = [];
+    try {
+      for (const [pid, rawPx] of Object.entries(bundle.resolvedProxies)) {
+        if (rawPx.provider === 'clash-verge') {
+          const ep = await this.resolveCloudProxyEndpoint(rawPx);
+          resolvedMap[pid] = ep.proxy;
+          if (ep.release) routeReleases.push(ep.release);
+        } else {
+          resolvedMap[pid] = rawPx;
+        }
+      }
+    } catch (error) {
+      await Promise.all(routeReleases.map((fn) => fn().catch(() => undefined)));
+      await this.cloudRequest(
+        'DELETE',
+        `/v1/runtime/leases/${input.profileId}`,
+        undefined,
+        { 'X-Lease-Token': bundle.leaseToken },
+      ).catch(() => undefined);
+      this.deps.emitBridgeEvent('runtime:profileStatus', {
+        profileId: input.profileId,
+        status: 'error',
+        stage: 'proxy-gate',
+        stageStatus: 'failed',
+        detail: error instanceof Error ? error.message : String(error),
+      });
+      throw error;
+    }
+    this.bundleProxies.set(input.profileId, resolvedMap);
+    if (routeReleases.length > 0) {
+      this.bundleRouteReleases.set(input.profileId, routeReleases);
+    }
 
     const workspaceProfileDir = join(
       this.deps.dataDir,
@@ -555,7 +649,7 @@ export class LocalBridgeRuntime {
         { profile: runtimeProfile, ignoreProxyCheck: input.ignoreProxyCheck },
         {
           checkProxy: async (proxyId): Promise<ProxyHealth> => {
-            const px = bundle.resolvedProxies[proxyId];
+            const px = resolvedMap[proxyId];
             if (!px) {
               throw new ShadowEdgeError('E_PROXY_NOT_FOUND', '启动包缺少引用的代理凭据');
             }
@@ -644,6 +738,7 @@ export class LocalBridgeRuntime {
       return launchResult;
     } catch (error) {
       this.bundleProxies.delete(input.profileId);
+      this.releaseBundleRoutes(input.profileId);
       await this.cloudRequest(
         'DELETE',
         `/v1/runtime/leases/${input.profileId}`,
@@ -724,6 +819,7 @@ export class LocalBridgeRuntime {
     } finally {
       this.activeSessions.delete(profileId);
       this.bundleProxies.delete(profileId);
+      this.releaseBundleRoutes(profileId);
       if (session) {
         await this.cloudRequest(
           'DELETE',
@@ -736,6 +832,67 @@ export class LocalBridgeRuntime {
         profileId,
         status: 'idle',
       });
+    }
+  }
+
+  private releaseBundleRoutes(profileId: Uuid): void {
+    const releases = this.bundleRouteReleases.get(profileId);
+    if (!releases) return;
+    this.bundleRouteReleases.delete(profileId);
+    for (const fn of releases) {
+      void fn().catch(() => undefined);
+    }
+  }
+
+  /**
+   * 将云端代理（含 clash-verge 跨机同步节点）解析为本地可直连的代理端点。
+   * 优先使用云端加密同步的 clashNodeConfig；若老节点尚未同步配置，则回退查本机 Clash Verge 订阅。
+   */
+  private async resolveCloudProxyEndpoint(
+    px: ResolvedLaunchProxy,
+  ): Promise<{ proxy: ResolvedLaunchProxy; release?: () => Promise<void> }> {
+    if (px.provider !== 'clash-verge') {
+      return { proxy: px };
+    }
+    if (!this.deps.mihomoRoutes) {
+      throw new ShadowEdgeError('E_PROXY_PROVIDER_UNAVAILABLE', '本地 Mihomo 路由服务未启用', { retryable: true });
+    }
+    if (px.clashNodeConfig) {
+      const lease = await this.deps.mihomoRoutes.acquireNodeConfig(px.id, px.clashNodeConfig);
+      return {
+        proxy: {
+          ...px,
+          protocol: lease.endpoint.protocol,
+          host: lease.endpoint.host,
+          port: lease.endpoint.port,
+          username: undefined,
+          password: undefined,
+        },
+        release: lease.release,
+      };
+    }
+    if (!px.externalRef) {
+      throw new ShadowEdgeError('E_PROXY_INVALID', `Clash 节点「${px.label}」缺少节点名引用`);
+    }
+    try {
+      const lease = await this.deps.mihomoRoutes.acquire(px.externalRef);
+      return {
+        proxy: {
+          ...px,
+          protocol: lease.endpoint.protocol,
+          host: lease.endpoint.host,
+          port: lease.endpoint.port,
+          username: undefined,
+          password: undefined,
+        },
+        release: lease.release,
+      };
+    } catch {
+      throw new ShadowEdgeError(
+        'E_PROXY_PROVIDER_UNAVAILABLE',
+        `Clash 节点「${px.externalRef}」尚未同步跨机配置，且本机未找到同名订阅节点；请在原配置电脑的「代理管理」中点击「同步本机配置」`,
+        { retryable: true },
+      );
     }
   }
 

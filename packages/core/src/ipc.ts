@@ -50,6 +50,12 @@ import type {
   ProfileGroupInput,
   ProfileGroup,
   ProfileBackupExportResult,
+  ProfileClearCacheInput,
+  ProfileClearCacheResult,
+  ProfileClearCookiesResult,
+  ProfileCloneInput,
+  ProfileCloneResult,
+  ProfileCookieExportResult,
   ProfileCookieImportInput,
   ProfileCookieImportResult,
   ProfileInventoryExportResult,
@@ -58,6 +64,7 @@ import type {
   ProfileStateVersion,
   ProfileStateVersionList,
   ProfileStateRestoreResult,
+  ProfileTransferInput,
   WorkspaceBackupExportResult,
   WorkspaceBackupPreviewResult,
   WorkspaceBackupRestoreResult,
@@ -303,6 +310,9 @@ export interface IpcApi {
   /** 仅用户编辑单条代理时按需返回明文；列表和事件不包含密码。 */
   'proxy:revealSecret': (id: Uuid) => string | undefined;
   'proxy:delete': (id: Uuid) => void;
+  'proxy:deleteMany': (input: {
+    proxyIds: Uuid[];
+  }) => Array<Result<{ proxyId: Uuid }, ErrorPayload>>;
   'proxy:check': (id: Uuid) => ProxyHealth;
   'proxy:checkMany': (input: ProxyCheckManyInput) => Array<Result<ProxyHealth, ErrorPayload>>;
   'proxy:checkRoute': (input: ProxyRouteCheckInput) => ProxyHealth;
@@ -364,6 +374,11 @@ export interface IpcApi {
   'profile:validateBatchImport': (input: { rows: BatchImportRow[] }) => BatchValidationReport;
   'profile:commitBatchImport': (input: { rows: BatchImportRow[] }) => BatchImportCommitResult;
   'profile:importCookies': (input: ProfileCookieImportInput) => ProfileCookieImportResult;
+  'profile:exportCookies': (profileId: Uuid) => ProfileCookieExportResult;
+  'profile:clearCookies': (profileId: Uuid) => ProfileClearCookiesResult;
+  'profile:clearCache': (input: ProfileClearCacheInput) => ProfileClearCacheResult;
+  'profile:clone': (input: ProfileCloneInput) => ProfileCloneResult;
+  'profile:transfer': (input: ProfileTransferInput) => BrowserProfile;
 
   'securityPolicy:get': () => TeamSecurityPolicy;
   'securityPolicy:save': (input: TeamSecurityPolicy) => TeamSecurityPolicy;
@@ -508,6 +523,7 @@ export const IPC_CHANNELS: IpcChannel[] = [
   'proxy:upsert',
   'proxy:revealSecret',
   'proxy:delete',
+  'proxy:deleteMany',
   'proxy:check',
   'proxy:checkMany',
   'proxy:checkRoute',
@@ -559,6 +575,11 @@ export const IPC_CHANNELS: IpcChannel[] = [
   'profile:validateBatchImport',
   'profile:commitBatchImport',
   'profile:importCookies',
+  'profile:exportCookies',
+  'profile:clearCookies',
+  'profile:clearCache',
+  'profile:clone',
+  'profile:transfer',
   'securityPolicy:get',
   'securityPolicy:save',
   'deviceApproval:list',

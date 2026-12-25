@@ -377,6 +377,7 @@ export async function createHeadlessEngine(
     proxyRepo,
     accountRepo,
     storageStateRepo,
+    mihomoRoutes,
     emitBridgeEvent,
   });
   activeLocalBridge = localBridge;

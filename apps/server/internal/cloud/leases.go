@@ -358,6 +358,66 @@ func (s *Service) RedeemProbeProxy(ctx context.Context, actor ActorScope, probeT
 	return s.resolveDecryptedProxy(ctx, entry.Owner, entry.ResourceID, time.Now().UTC())
 }
 
+func (s *Service) IssueProfileHealthCheckTicket(ctx context.Context, actor ActorScope, profileID string) (ProfileHealthCheckTicketResult, error) {
+	profile, err := s.GetProfile(ctx, actor, profileID)
+	if err != nil {
+		return ProfileHealthCheckTicketResult{}, err
+	}
+	if profile.DeletedAt != nil {
+		return ProfileHealthCheckTicketResult{}, api.NewError("E_PROFILE_NOT_FOUND", "回收站中的设备无法执行体检")
+	}
+	ticket, expiresAt, err := s.tickets.issue(ticketEntry{
+		Kind:       ticketProfileCheck,
+		Owner:      actor.Owner,
+		UserID:     actor.UserID,
+		DeviceID:   actor.DeviceID,
+		ResourceID: profile.ID,
+		ProfileID:  profile.ID,
+	}, ticketTTL)
+	if err != nil {
+		return ProfileHealthCheckTicketResult{}, err
+	}
+	return ProfileHealthCheckTicketResult{
+		ProfileID:   profile.ID,
+		CheckTicket: ticket,
+		ExpiresAt:   formatTime(expiresAt),
+	}, nil
+}
+
+func (s *Service) RedeemProfileHealthCheckBundle(ctx context.Context, actor ActorScope, checkTicket string) (ProfileHealthCheckBundle, error) {
+	entry, err := s.tickets.consume(checkTicket, ticketProfileCheck, actor.UserID)
+	if err != nil {
+		return ProfileHealthCheckBundle{}, err
+	}
+	if entry.Owner != actor.Owner {
+		return ProfileHealthCheckBundle{}, api.NewError("E_PERMISSION_DENIED", "体检票据与当前工作空间不匹配")
+	}
+	profile, err := s.GetProfile(ctx, actor, entry.ProfileID)
+	if err != nil {
+		return ProfileHealthCheckBundle{}, err
+	}
+	proxyIDs := collectProfileProxyIDs(profile)
+	resolvedProxies := make(map[string]ResolvedLaunchProxy, len(proxyIDs))
+	proxyErrors := make(map[string]string)
+	now := time.Now().UTC()
+	for _, proxyID := range proxyIDs {
+		rp, err := s.resolveDecryptedProxy(ctx, actor.Owner, proxyID, now)
+		if err != nil {
+			proxyErrors[proxyID] = err.Error()
+			continue
+		}
+		resolvedProxies[proxyID] = rp
+	}
+	bundle := ProfileHealthCheckBundle{
+		Profile:         profile,
+		ResolvedProxies: resolvedProxies,
+	}
+	if len(proxyErrors) > 0 {
+		bundle.ProxyErrors = proxyErrors
+	}
+	return bundle, nil
+}
+
 func (s *Service) resolveDecryptedProxy(ctx context.Context, owner OwnerScope, proxyID string, now time.Time) (ResolvedLaunchProxy, error) {
 	var rp ResolvedLaunchProxy
 	var username, ct, wk, iv, externalRef sql.NullString
@@ -387,8 +447,12 @@ func (s *Service) resolveDecryptedProxy(ctx context.Context, owner OwnerScope, p
 		if err != nil {
 			return ResolvedLaunchProxy{}, api.NewError("E_CRYPTO_UNSEAL_FAILED", "代理解封失败")
 		}
-		pwd := string(plain)
-		rp.Password = &pwd
+		secret := string(plain)
+		if rp.Provider == "clash-verge" {
+			rp.ClashNodeConfig = &secret
+		} else {
+			rp.Password = &secret
+		}
 	}
 	return rp, nil
 }

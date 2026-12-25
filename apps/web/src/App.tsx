@@ -18,7 +18,6 @@ import {
   PurchaseDeviceModal,
   type CustomDeviceDraftPreset,
 } from './components/PurchaseDeviceModal.js';
-import { EditProfileModal } from './components/EditProfileModal.js';
 import {
   EditProxyModal,
   GroupManagerModal,
@@ -69,7 +68,6 @@ export function App() {
   const [createProfileOpen, setCreateProfileOpen] = useState(false);
   const [customDevicePreset, setCustomDevicePreset] = useState<CustomDeviceDraftPreset>();
   const [purchaseDeviceOpen, setPurchaseDeviceOpen] = useState(false);
-  const [editingProfile, setEditingProfile] = useState<CloudProfile>();
   const [groupsModalOpen, setGroupsModalOpen] = useState(false);
   const [createProxyOpen, setCreateProxyOpen] = useState(false);
   const [editingProxy, setEditingProxy] = useState<CloudProxy>();
@@ -559,13 +557,12 @@ export function App() {
           onStopAll={() => void handleStopAll()}
         />
 
-        {/* Right Slide-Over Inspector Drawer */}
+        {/* Centered Device Detail & Inline Editor Modal */}
         <InspectorDrawer
           onLaunch={(p) => void handleLaunchProfile(p)}
           onStop={(id) => void handleStopProfile(id)}
           onFocus={(id) => void handleFocusProfile(id)}
           onForceTakeover={(id) => void handleForceTakeover(id)}
-          onOpenEditProfile={(p) => setEditingProfile(p)}
           onOpenAddAccount={(profileId) => setAddAccountProfileId(profileId)}
         />
       </div>
@@ -599,9 +596,6 @@ export function App() {
             setCustomDevicePreset(undefined);
           }}
         />
-      )}
-      {editingProfile && (
-        <EditProfileModal profile={editingProfile} onClose={() => setEditingProfile(undefined)} />
       )}
       {groupsModalOpen && <GroupManagerModal onClose={() => setGroupsModalOpen(false)} />}
       {createProxyOpen && <CreateProxyModal onClose={() => setCreateProxyOpen(false)} />}

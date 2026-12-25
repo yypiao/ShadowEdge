@@ -308,17 +308,21 @@ func (s *Service) UpsertProxy(ctx context.Context, actor ActorScope, input Proxy
 	label := strings.TrimSpace(input.Label)
 	host := strings.TrimSpace(input.Host)
 	protocol := strings.ToLower(strings.TrimSpace(input.Protocol))
-	if label == "" || host == "" || input.Port < 1 || input.Port > 65535 {
+	provider := strings.TrimSpace(input.Provider)
+	if provider == "" {
+		provider = "manual"
+	}
+	isClash := provider == "clash-verge"
+	if label == "" || host == "" || input.Port > 65535 || (!isClash && input.Port < 1) || (isClash && input.Port < 0) {
 		return Proxy{}, api.NewError("E_PROXY_INVALID", "代理名称、主机和端口必须有效")
+	}
+	if isClash && (input.ExternalRef == nil || strings.TrimSpace(*input.ExternalRef) == "") {
+		return Proxy{}, api.NewError("E_PROXY_INVALID", "Clash 节点必须包含有效的节点名称引用")
 	}
 	switch protocol {
 	case "http", "https", "socks5", "ssh", "wireguard":
 	default:
 		return Proxy{}, api.NewError("E_PROXY_INVALID", "不支持的代理协议")
-	}
-	provider := strings.TrimSpace(input.Provider)
-	if provider == "" {
-		provider = "manual"
 	}
 	source := strings.TrimSpace(input.Source)
 	if source == "" {
@@ -355,9 +359,15 @@ func (s *Service) UpsertProxy(ctx context.Context, actor ActorScope, input Proxy
 
 	var ct, wk, iv sql.NullString
 	keyVersion := 1
-	if input.Password != nil && *input.Password != "" {
+	secretPlain := ""
+	if isClash && input.ClashNodeConfig != nil && strings.TrimSpace(*input.ClashNodeConfig) != "" {
+		secretPlain = strings.TrimSpace(*input.ClashNodeConfig)
+	} else if input.Password != nil && *input.Password != "" {
+		secretPlain = *input.Password
+	}
+	if secretPlain != "" {
 		aad := resourceAAD(actor.Owner.OwnerID, "proxy", id, "proxy-secret")
-		env, err := s.vault.Seal([]byte(*input.Password), aad)
+		env, err := s.vault.Seal([]byte(secretPlain), aad)
 		if err != nil {
 			return Proxy{}, err
 		}
