@@ -76,10 +76,16 @@ export class CloudApiClient {
         throw new ShadowEdgeError('E_AUTH_REQUIRED', `请先登录${BRAND.displayName}云端账号`);
       }
       headers.Authorization = `Bearer ${tokens.accessToken}`;
+      const ecoWs =
+        (typeof localStorage !== 'undefined' && localStorage.getItem('eco_active_workspace_id')) ||
+        tokens.session?.workspace?.id;
       const scope = this.cfg.getScope();
       if (scope) {
         headers['X-Owner-Type'] = scope.ownerType;
-        headers['X-Owner-ID'] = scope.ownerId;
+        headers['X-Owner-ID'] = scope.ownerType === 'personal' && ecoWs ? ecoWs : scope.ownerId;
+      }
+      if (ecoWs) {
+        headers['X-Workspace-ID'] = ecoWs;
       }
     }
 

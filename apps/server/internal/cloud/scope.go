@@ -27,7 +27,12 @@ func (defaultEntitlementChecker) CheckProfileLaunch(_ context.Context, _ OwnerSc
 func (s *Service) ResolveActor(ctx context.Context, claims api.AuthContext, ownerType, ownerID string) (ActorScope, error) {
 	var displayName string
 	if err := s.db.QueryRowContext(ctx, `SELECT display_name FROM users WHERE id=?`, claims.UserID).Scan(&displayName); err != nil {
-		return ActorScope{}, api.NewError("E_AUTH_SESSION_EXPIRED", "账号信息无效")
+		if errors.Is(err, sql.ErrNoRows) && claims.UserID != "" && claims.WorkspaceID != "" {
+			// Eco Platform federated user without a local ShadowEdge users row yet.
+			displayName = "工作台成员"
+		} else {
+			return ActorScope{}, api.NewError("E_AUTH_SESSION_EXPIRED", "账号信息无效")
+		}
 	}
 	deviceName := "桌面设备"
 	_ = s.db.QueryRowContext(ctx, `SELECT name FROM devices WHERE id=? AND user_id=?`, claims.DeviceID, claims.UserID).Scan(&deviceName)

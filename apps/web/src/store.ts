@@ -59,19 +59,100 @@ const STORAGE_THEME_KEY = 'juejie_theme_mode_v1';
 
 let batchCheckCancelRequested = false;
 
-function loadSavedTokens(): AuthTokenBundle | undefined {
+function parseEcoJwt(token: string): { sub?: string; email?: string } {
   try {
-    const raw = localStorage.getItem(STORAGE_TOKENS_KEY);
-    if (!raw) return undefined;
-    const parsed = JSON.parse(raw) as AuthTokenBundle;
-    return parsed?.accessToken && parsed?.session?.user?.id ? parsed : undefined;
+    const part = token.split('.')[1];
+    if (!part) return {};
+    const json = JSON.parse(atob(part.replace(/-/g, '+').replace(/_/g, '/')));
+    return {
+      sub: typeof json?.sub === 'string' ? json.sub : undefined,
+      email: typeof json?.email === 'string' ? json.email : undefined,
+    };
+  } catch {
+    return {};
+  }
+}
+
+function loadEmbeddedEcoTokens(): AuthTokenBundle | undefined {
+  try {
+    const rawHash = window.location.hash.replace(/^#/, '');
+    if (rawHash && rawHash.includes('eco_token=')) {
+      const hp = new URLSearchParams(rawHash);
+      const token = hp.get('eco_token') || '';
+      const ws = hp.get('eco_ws') || '';
+      const email = hp.get('eco_email') || '';
+      if (token) localStorage.setItem('eco_access_token', token);
+      if (ws) localStorage.setItem('eco_active_workspace_id', ws);
+      if (email) localStorage.setItem('eco_user_email', email);
+      window.history.replaceState(null, '', window.location.pathname + window.location.search);
+    }
+    const isEmbed =
+      new URLSearchParams(window.location.search).get('embed') === '1' ||
+      sessionStorage.getItem('shadowedge_embed_mode') === '1';
+    const ecoToken = localStorage.getItem('eco_access_token') || '';
+    if (!isEmbed && !ecoToken) return undefined;
+    if (!ecoToken && !isEmbed) return undefined;
+    const claims = parseEcoJwt(ecoToken);
+    const userId = claims.sub || 'eco-embedded-user';
+    const email = claims.email || localStorage.getItem('eco_user_email') || 'user@eco.local';
+    const displayName = email.split('@')[0] || '工作台用户';
+    const wsId = localStorage.getItem('eco_active_workspace_id') || userId;
+    const now = new Date().toISOString();
+    return {
+      accessToken: ecoToken || 'eco-embedded-session',
+      refreshToken: '',
+      expiresAt: new Date(Date.now() + 3600_000).toISOString(),
+      session: {
+        user: {
+          id: userId,
+          email,
+          displayName,
+          status: 'active',
+          createdAt: now,
+          updatedAt: now,
+        },
+        workspace: {
+          id: wsId,
+          userId,
+          name: `${displayName} 空间`,
+          createdAt: now,
+          updatedAt: now,
+        },
+      },
+    } as unknown as AuthTokenBundle;
   } catch {
     return undefined;
   }
 }
 
+function loadSavedTokens(): AuthTokenBundle | undefined {
+  // If parent LankunShell passed a fresh #eco_token= in hash, always prefer it over any stale saved token.
+  try {
+    if (window.location.hash && window.location.hash.includes('eco_token=')) {
+      const freshEco = loadEmbeddedEcoTokens();
+      if (freshEco) return freshEco;
+    }
+  } catch {
+    // ignore
+  }
+  try {
+    const raw = localStorage.getItem(STORAGE_TOKENS_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as AuthTokenBundle;
+      if (parsed?.accessToken && parsed?.session?.user?.id) return parsed;
+    }
+  } catch {
+    // ignore
+  }
+  return loadEmbeddedEcoTokens();
+}
+
 function loadSavedTheme(): ThemeMode {
   try {
+    const isEmbed =
+      new URLSearchParams(window.location.search).get('embed') === '1' ||
+      sessionStorage.getItem('shadowedge_embed_mode') === '1';
+    if (isEmbed) return 'daylight';
     const saved = localStorage.getItem(STORAGE_THEME_KEY);
     return saved === 'daylight' ? 'daylight' : 'obsidian';
   } catch {

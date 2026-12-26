@@ -63,7 +63,17 @@ export function App() {
 
   useEffect(() => {
     document.title = `${BRAND.displayName} · ${BRAND.consoleSubtitle}`;
-  }, []);
+    const sp = new URLSearchParams(window.location.search);
+    const reqTab = sp.get('tab');
+    const reqPillar = sp.get('pillar');
+    if (reqPillar === 'manage' || reqPillar === 'plugins' || reqPillar === 'agent') {
+      setPillar(reqPillar);
+    }
+    if (reqTab === 'profiles' || reqTab === 'proxies' || reqTab === 'team' || reqTab === 'audit' || reqTab === 'billing') {
+      setPillar('manage');
+      setManagePage(reqTab);
+    }
+  }, [setPillar, setManagePage]);
 
   const [createProfileOpen, setCreateProfileOpen] = useState(false);
   const [customDevicePreset, setCustomDevicePreset] = useState<CustomDeviceDraftPreset>();
@@ -268,6 +278,32 @@ export function App() {
     }
   };
 
+  const isEmbedMode = (() => {
+    try {
+      const sp = new URLSearchParams(window.location.search);
+      if (sp.get('embed') === '1') {
+        sessionStorage.setItem('shadowedge_embed_mode', '1');
+        return true;
+      }
+      if (sp.get('embed') === '0') {
+        sessionStorage.removeItem('shadowedge_embed_mode');
+        return false;
+      }
+      return sessionStorage.getItem('shadowedge_embed_mode') === '1';
+    } catch {
+      return false;
+    }
+  })();
+
+  useEffect(() => {
+    if (isEmbedMode) {
+      document.documentElement.dataset.embed = '1';
+      document.documentElement.dataset.theme = 'daylight';
+    } else {
+      delete document.documentElement.dataset.embed;
+    }
+  }, [isEmbedMode]);
+
   if (!tokens) {
     return (
       <>
@@ -284,8 +320,9 @@ export function App() {
     .toUpperCase();
 
   return (
-    <div className="console-root">
-      {/* Left 68px Tactical Pillar Rail (管理 / 插件 / AI Agent) */}
+    <div className="console-root" style={isEmbedMode ? { gridTemplateColumns: '1fr' } : undefined}>
+      {/* Left 68px Tactical Pillar Rail (hidden in embed mode inside LankunShell) */}
+      {!isEmbedMode && (
       <aside className="pillar-rail" aria-label="主能力支柱">
         <BrandTip
           title={BRAND.displayName}
@@ -394,10 +431,12 @@ export function App() {
           </BrandTip>
         </div>
       </aside>
+      )}
 
       {/* Main Column */}
       <div className="console-main">
-        {/* Top Command Bar */}
+        {/* Top Command Bar (hidden in embed mode to blend natively with LankunShell) */}
+        {!isEmbedMode && (
         <header className="topbar">
           <div style={{ display: 'flex', alignItems: 'center', gap: 10, flex: 1, minWidth: 0 }}>
             <select
@@ -485,14 +524,17 @@ export function App() {
               </button>
             </BrandTip>
 
-            <button type="button" className="btn btn-sm" onClick={() => void handleLogout()}>
-              退出登录
-            </button>
+            {!isEmbedMode && (
+              <button type="button" className="btn btn-sm" onClick={() => void handleLogout()}>
+                退出登录
+              </button>
+            )}
           </div>
         </header>
+        )}
 
-        {/* Secondary Sub-Nav under 管理 pillar */}
-        {pillar === 'manage' && (
+        {/* Secondary Sub-Nav under 管理 pillar (hidden in embed mode; Lankun sidebar handles navigation) */}
+        {!isEmbedMode && pillar === 'manage' && (
           <nav className="subnav" aria-label="管理模块导航">
             {(
               [

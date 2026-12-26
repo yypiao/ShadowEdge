@@ -936,3 +936,27 @@ html[data-theme='daylight'] .btip-bubble {
 @media (prefers-reduced-motion: reduce) {
   .led-cyan, .led-amber, .inspector-drawer { animation: none !important; }
 }
+
+/* ==================== Embedded Mode inside Lankun Unified Shell ==================== */
+:root[data-embed="1"],
+[data-embed="1"] body {
+  --bg: #f8fafc;
+  --bg-elevated: #ffffff;
+  --surface: #ffffff;
+  --surface-2: #f8fafc;
+  --border: #e2e8f0;
+  --border-subtle: #f1f5f9;
+  background: #f8fafc !important;
+  background-image: none !important;
+}
+
+[data-embed="1"] .console-root,
+[data-embed="1"] .console-main,
+[data-embed="1"] .page-canvas {
+  background: #f8fafc !important;
+  background-image: none !important;
+}
+
+[data-embed="1"] .page-canvas {
+  padding-top: 20px;
+}

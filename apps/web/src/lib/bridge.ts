@@ -37,10 +37,17 @@ export function hasBridgeFeature(
 export function resolveDefaultApiBaseUrl(): string {
   if (typeof window === 'undefined') return 'http://127.0.0.1:18787';
   const queryUrl = new URLSearchParams(window.location.search).get('apiBaseUrl');
-  if (queryUrl && /^https?:\/\//i.test(queryUrl)) {
-    const cleaned = queryUrl.replace(/\/+$/, '');
-    localStorage.setItem('juejie_api_base_url', cleaned);
-    return cleaned;
+  if (queryUrl) {
+    const trimmed = queryUrl.trim().replace(/\/+$/, '');
+    if (/^https?:\/\//i.test(trimmed)) {
+      localStorage.setItem('juejie_api_base_url', trimmed);
+      return trimmed;
+    }
+    if (trimmed.startsWith('/')) {
+      const abs = `${window.location.origin}${trimmed}`;
+      localStorage.setItem('juejie_api_base_url', abs);
+      return abs;
+    }
   }
   const saved = localStorage.getItem('juejie_api_base_url');
   if (saved && /^https?:\/\//i.test(saved)) return saved.replace(/\/+$/, '');
