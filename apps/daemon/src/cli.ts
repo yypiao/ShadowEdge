@@ -108,7 +108,7 @@ async function main(): Promise<void> {
     const daemon = await ensureDaemonRunning(dataDir);
     const consoleUrl =
       process.env.SHADOWEDGE_CONSOLE_URL?.trim() ||
-      'http://127.0.0.1:5178/?apiBaseUrl=http%3A%2F%2F127.0.0.1%3A18787';
+      'https://b.lankun.xyz/';
     const debugPort = Number(process.env.JUEJIE_CONSOLE_DEBUG_PORT || '0');
     const launched = launchConsoleChromium({
       consoleUrl,

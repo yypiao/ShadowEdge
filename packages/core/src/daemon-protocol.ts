@@ -21,8 +21,11 @@ export const JUEJIE_BRIDGE_WINDOW_PROTOCOL = 'juejie.bridge.v1';
 export const MAX_NATIVE_MESSAGE_BYTES = 16 * 1024 * 1024;
 
 export const DEFAULT_CONSOLE_ALLOWED_ORIGINS: readonly string[] = [
+  'https://b.lankun.xyz',
   'https://br.lankun.xyz',
   'https://app.juejie.app',
+  'http://127.0.0.1:5180',
+  'http://localhost:5180',
   'http://127.0.0.1:5178',
   'http://localhost:5178',
 ];

@@ -3,5 +3,34 @@ set -euo pipefail
 
 ROOT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 
-# 双击或无参数执行时，默认走完整的构建并重启流程。
-exec "$ROOT_DIR/restart.sh" "$@"
+# 传 --electron 时才回退旧 Electron 壳（restart.sh）
+if [[ "${1:-}" == "--electron" ]]; then
+  shift
+  exec "$ROOT_DIR/restart.sh" "$@"
+fi
+
+BUILD_FIRST=1
+if [[ "${1:-}" == "--no-build" ]]; then
+  BUILD_FIRST=0
+  shift
+fi
+
+if command -v pnpm >/dev/null 2>&1; then
+  PNPM=(pnpm)
+elif command -v corepack >/dev/null 2>&1; then
+  PNPM=(corepack pnpm)
+else
+  echo "[JueJie] 错误：未找到 pnpm 或 corepack" >&2
+  exit 1
+fi
+
+export SHADOWEDGE_CONSOLE_URL="${SHADOWEDGE_CONSOLE_URL:-https://b.lankun.xyz/}"
+
+cd "$ROOT_DIR"
+if (( BUILD_FIRST )); then
+  echo "[JueJie] 构建新版钧界守护进程与内核桥接…"
+  "${PNPM[@]}" build:daemon
+fi
+
+echo "[JueJie] 启动新版钧界浏览器 (${SHADOWEDGE_CONSOLE_URL})…"
+exec "${PNPM[@]}" --filter @shadowedge/daemon console "$@"
