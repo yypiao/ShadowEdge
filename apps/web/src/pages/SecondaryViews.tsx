@@ -1,8 +1,43 @@
-import { useEffect, useState, type FormEvent } from 'react';
-import type { ClashVergeNode, CloudProxy, OrganizationDirectory } from '@shadowedge/core';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
+import type { ClashVergeNode, CloudProxy, OrganizationDirectory, ProxyHealth } from '@shadowedge/core';
 import { cloudApi, formatError, useConsoleStore } from '../store.js';
 import { getLocalBridge } from '../lib/bridge.js';
 import { BRAND } from '../lib/brand.js';
+
+function formatShortTime(iso?: string): string {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  return d.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
+}
+
+function latencyTone(health?: ProxyHealth): { label: string; bg: string; color: string; border: string } {
+  if (!health) {
+    return { label: '未测速', bg: 'var(--bg-surface-soft)', color: 'var(--ink-3)', border: 'var(--border-subtle)' };
+  }
+  if (!health.reachable) {
+    return { label: '不可达', bg: 'var(--danger-soft)', color: 'var(--danger)', border: 'rgba(244,63,94,0.35)' };
+  }
+  const ms = health.latencyMs;
+  if (ms === undefined) {
+    return { label: '可达', bg: 'var(--ok-soft)', color: 'var(--ok)', border: 'rgba(16,185,129,0.35)' };
+  }
+  if (ms < 180) {
+    return { label: `${ms} ms`, bg: 'var(--ok-soft)', color: 'var(--ok)', border: 'rgba(16,185,129,0.35)' };
+  }
+  if (ms < 450) {
+    return { label: `${ms} ms`, bg: 'var(--warn-soft)', color: 'var(--warn)', border: 'rgba(245,158,11,0.35)' };
+  }
+  return { label: `${ms} ms`, bg: 'var(--danger-soft)', color: 'var(--danger)', border: 'rgba(244,63,94,0.35)' };
+}
+
+function formatLocation(health?: ProxyHealth): string {
+  if (!health?.geo) return '';
+  const parts = [health.geo.country, health.geo.city].filter(Boolean);
+  if (parts.length > 0) return parts.join(' · ');
+  if (health.geo.timezone) return health.geo.timezone;
+  return '';
+}
 
 export function ProxiesView({
   onOpenCreate,
@@ -14,14 +49,24 @@ export function ProxiesView({
   onOpenPurchase: () => void;
 }) {
   const { proxies, profiles, pushToast, refreshCloudData } = useConsoleStore();
-  const [probingId, setProbingId] = useState<string>();
+  const [probingIds, setProbingIds] = useState<Record<string, boolean>>({});
+  const [localHealth, setLocalHealth] = useState<Record<string, ProxyHealth>>({});
+  const [probeErrors, setProbeErrors] = useState<Record<string, string>>({});
+  const [copiedIpId, setCopiedIpId] = useState<string>();
+  const [batchProbing, setBatchProbing] = useState(false);
+  const [batchProgress, setBatchProgress] = useState<{ done: number; total: number } | null>(null);
+  const batchCancelledRef = useRef(false);
   const [syncingClashId, setSyncingClashId] = useState<string>();
   const [clashModalOpen, setClashModalOpen] = useState(false);
   const [clashNodes, setClashNodes] = useState<ClashVergeNode[]>([]);
   const [clashLoading, setClashLoading] = useState(false);
   const [clashSearch, setClashSearch] = useState('');
   const [importingNodeName, setImportingNodeName] = useState<string>();
+  const [keyword, setKeyword] = useState('');
   const [roleFilter, setRoleFilter] = useState<'all' | 'byo' | 'managed' | 'upstream' | 'exit'>('all');
+  const [healthFilter, setHealthFilter] = useState<'all' | 'ok' | 'bad' | 'untested'>('all');
+  const [sortByLatency, setSortByLatency] = useState(false);
+  const [viewMode, setViewMode] = useState<'list' | 'card'>('card');
 
   const openClashImport = async () => {
     const bridge = getLocalBridge();
@@ -56,7 +101,7 @@ export function ProxiesView({
         proxyId: existing?.id,
         label: existing?.label ?? `Clash · ${node.name}`,
       });
-      pushToast('ok', `已加密同步 Clash 节点「${node.name}」至云端，macOS / Windows 均可直接使用`);
+      pushToast('ok', `已加密同步 Clash 节点「${node.name}」至云端，换机可直接测速和启动`);
       await refreshCloudData();
     } catch (err) {
       pushToast('error', formatError(err));
@@ -68,11 +113,11 @@ export function ProxiesView({
   const handleSyncExistingClash = async (px: CloudProxy) => {
     const bridge = getLocalBridge();
     if (!bridge) {
-      pushToast('warn', `同步本机 Clash 节点配置需在${BRAND.browserNameZh}内运行`);
+      setProbeErrors((prev) => ({ ...prev, [px.id]: `需在${BRAND.browserNameZh}客户端内打开才能读取本机 Clash 节点` }));
       return;
     }
     if (!px.externalRef) {
-      pushToast('error', '该代理缺少 Clash 节点名引用');
+      setProbeErrors((prev) => ({ ...prev, [px.id]: '该代理缺少 Clash 节点名引用' }));
       return;
     }
     setSyncingClashId(px.id);
@@ -82,22 +127,34 @@ export function ProxiesView({
         proxyId: px.id,
         label: px.label,
       });
-      pushToast('ok', `已为「${px.label}」同步加密配置，换机可直接检测与启动`);
+      setProbeErrors((prev) => {
+        const next = { ...prev };
+        delete next[px.id];
+        return next;
+      });
       await refreshCloudData();
     } catch (err) {
-      pushToast('error', formatError(err));
+      setProbeErrors((prev) => ({ ...prev, [px.id]: formatError(err) }));
     } finally {
       setSyncingClashId(undefined);
     }
   };
 
-  const handleProbe = async (proxyId: string) => {
+  const probeOne = async (proxyId: string, silentRefresh = false) => {
     const bridge = getLocalBridge();
     if (!bridge) {
-      pushToast('warn', `代理真实出口测速需在${BRAND.browserNameZh}内运行`);
+      setProbeErrors((prev) => ({
+        ...prev,
+        [proxyId]: `纯网页模式无法本地测速，请在${BRAND.browserNameZh}客户端内打开`,
+      }));
       return;
     }
-    setProbingId(proxyId);
+    setProbingIds((prev) => ({ ...prev, [proxyId]: true }));
+    setProbeErrors((prev) => {
+      const next = { ...prev };
+      delete next[proxyId];
+      return next;
+    });
     try {
       const ticket = await cloudApi.issueProbeTicket(proxyId);
       const health = await bridge.invoke('proxy:checkRoute', {
@@ -105,188 +162,561 @@ export function ProxiesView({
         probeTicket: ticket.probeTicket,
         mode: 'full',
       });
-      await cloudApi.updateProxyHealth(proxyId, health);
-      pushToast(
-        health.reachable ? 'ok' : 'error',
-        health.reachable
-          ? `探测可达：出口 ${health.exitIp ?? '未知'} (${health.latencyMs ?? '—'} ms)`
-          : `代理不可达：${health.error ?? '连接失败'}`,
-      );
-      await refreshCloudData();
+      // 结果立即保留在当前卡片/行上，不依赖右下角 Toast
+      setLocalHealth((prev) => ({ ...prev, [proxyId]: health }));
+      if (!health.reachable && health.error) {
+        setProbeErrors((prev) => ({ ...prev, [proxyId]: health.error || '连接失败' }));
+      }
+      await cloudApi.updateProxyHealth(proxyId, health).catch(() => undefined);
+      if (!silentRefresh) {
+        void refreshCloudData();
+      }
     } catch (err) {
-      pushToast('error', formatError(err));
+      const msg = formatError(err);
+      setProbeErrors((prev) => ({ ...prev, [proxyId]: msg }));
+      setLocalHealth((prev) => ({
+        ...prev,
+        [proxyId]: {
+          proxyId,
+          reachable: false,
+          checkedAt: new Date().toISOString(),
+          error: msg,
+        },
+      }));
     } finally {
-      setProbingId(undefined);
+      setProbingIds((prev) => {
+        const next = { ...prev };
+        delete next[proxyId];
+        return next;
+      });
+    }
+  };
+
+  const handleBatchProbe = async (targets: CloudProxy[]) => {
+    if (targets.length === 0) return;
+    const bridge = getLocalBridge();
+    if (!bridge) {
+      pushToast('warn', `批量测速需在${BRAND.browserNameZh}客户端内运行`);
+      return;
+    }
+    batchCancelledRef.current = false;
+    setBatchProbing(true);
+    setBatchProgress({ done: 0, total: targets.length });
+    let cursor = 0;
+    let done = 0;
+    const concurrency = Math.min(3, targets.length);
+    const worker = async () => {
+      while (!batchCancelledRef.current) {
+        const idx = cursor++;
+        if (idx >= targets.length) break;
+        await probeOne(targets[idx].id, true);
+        done += 1;
+        setBatchProgress({ done, total: targets.length });
+      }
+    };
+    await Promise.all(Array.from({ length: concurrency }, () => worker()));
+    setBatchProbing(false);
+    setBatchProgress(null);
+    void refreshCloudData();
+  };
+
+  const copyExitIp = async (proxyId: string, ip: string) => {
+    try {
+      await navigator.clipboard.writeText(ip);
+      setCopiedIpId(proxyId);
+      setTimeout(() => setCopiedIpId((cur) => (cur === proxyId ? undefined : cur)), 1500);
+    } catch {
+      // ignore clipboard errors
     }
   };
 
   const enriched = proxies.map((px) => {
+    const health = localHealth[px.id] ?? px.lastHealth;
+    const errMsg = probeErrors[px.id] ?? (!health?.reachable ? health?.error : undefined);
     const primaryExitCount = profiles.filter((p) => p.proxyId === px.id).length;
     const backupExitCount = profiles.filter((p) => p.backupProxyId === px.id).length;
     const upstreamCount = profiles.filter(
       (p) => p.proxyUpstreamIds.includes(px.id) || p.backupProxyUpstreamIds.includes(px.id),
     ).length;
-    return { px, primaryExitCount, backupExitCount, upstreamCount };
+    return { px, health, errMsg, primaryExitCount, backupExitCount, upstreamCount };
   });
 
-  const visible = enriched.filter(({ px, primaryExitCount, backupExitCount, upstreamCount }) => {
-    if (roleFilter === 'byo') return px.source !== 'managed';
-    if (roleFilter === 'managed') return px.source === 'managed';
-    if (roleFilter === 'upstream') return upstreamCount > 0;
-    if (roleFilter === 'exit') return primaryExitCount > 0 || backupExitCount > 0;
-    return true;
-  });
+  const okCount = enriched.filter((e) => e.health?.reachable).length;
+  const badCount = enriched.filter((e) => e.health && !e.health.reachable).length;
+  const untestedCount = enriched.filter((e) => !e.health).length;
+
+  const q = keyword.trim().toLowerCase();
+  const visible = enriched
+    .filter(({ px, health, primaryExitCount, backupExitCount, upstreamCount }) => {
+      if (roleFilter === 'byo' && px.source === 'managed') return false;
+      if (roleFilter === 'managed' && px.source !== 'managed') return false;
+      if (roleFilter === 'upstream' && upstreamCount === 0) return false;
+      if (roleFilter === 'exit' && primaryExitCount === 0 && backupExitCount === 0) return false;
+      if (healthFilter === 'ok' && !health?.reachable) return false;
+      if (healthFilter === 'bad' && (!health || health.reachable)) return false;
+      if (healthFilter === 'untested' && Boolean(health)) return false;
+      if (q) {
+        const hay = `${px.label} ${px.externalRef ?? ''} ${px.host} ${health?.exitIp ?? ''} ${health?.geo?.country ?? ''} ${health?.geo?.city ?? ''}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    })
+    .sort((a, b) => {
+      if (!sortByLatency) return 0;
+      const la = a.health?.reachable ? (a.health.latencyMs ?? 99998) : 99999;
+      const lb = b.health?.reachable ? (b.health.latencyMs ?? 99998) : 99999;
+      return la - lb;
+    });
 
   return (
     <div className="content-wrap">
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-end', gap: 12, flexWrap: 'wrap' }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
         <div>
-          <div className="mono" style={{ fontSize: 11, color: 'var(--cyan)', letterSpacing: '0.08em' }}>
-            PROXY POOL · MULTI-HOP &amp; FAILOVER NODES
+          <h1 style={{ margin: 0, fontSize: 21, fontWeight: 750 }}>代理管理</h1>
+          <div style={{ fontSize: 12, color: 'var(--ink-3)', marginTop: 3 }}>
+            共 {proxies.length} 条节点 · 可用 <strong style={{ color: 'var(--ok)' }}>{okCount}</strong> · 异常 <strong style={{ color: badCount > 0 ? 'var(--danger)' : 'var(--ink-3)' }}>{badCount}</strong> · 未测 {untestedCount}
           </div>
-          <h1 style={{ margin: '4px 0 0', fontSize: 22, fontWeight: 750 }}>代理管理</h1>
         </div>
-        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+          {batchProbing ? (
+            <button
+              type="button"
+              className="btn btn-warn"
+              onClick={() => {
+                batchCancelledRef.current = true;
+              }}
+            >
+              停止测速 ({batchProgress?.done ?? 0}/{batchProgress?.total ?? 0})
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="btn btn-cyan"
+              disabled={visible.length === 0}
+              onClick={() => void handleBatchProbe(visible.map((v) => v.px))}
+            >
+              一键全部测速 ({visible.length})
+            </button>
+          )}
           <button type="button" className="btn" onClick={() => void openClashImport()}>
             从本机 Clash 导入
           </button>
-          <button type="button" className="btn btn-cyan" onClick={onOpenCreate}>
+          <button type="button" className="btn" onClick={onOpenCreate}>
             ＋ 添加自有代理
           </button>
           <button type="button" className="btn btn-cta" onClick={onOpenPurchase}>
-            ＋ 购买托管设备 IP
+            ＋ 购买托管 IP
           </button>
         </div>
       </div>
 
-      {/* Role Filter Pills */}
-      <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-        {(
-          [
-            ['all', `全部节点 (${proxies.length})`],
-            ['upstream', '用作前置中转'],
-            ['exit', '用作主/备出口'],
-            ['byo', '自有代理 (BYO)'],
-            ['managed', '平台托管节点'],
-          ] as const
-        ).map(([key, label]) => (
-          <button
-            key={key}
-            type="button"
-            className={`btn btn-sm${roleFilter === key ? ' btn-cyan' : ''}`}
-            onClick={() => setRoleFilter(key)}
+      {/* Search + Health Status Filter + Sort + View Mode */}
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' }}>
+        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+          <input
+            type="search"
+            value={keyword}
+            onChange={(e) => setKeyword(e.target.value)}
+            placeholder="搜索节点名、出口 IP 或地区…"
+            style={{
+              height: 30,
+              padding: '0 10px',
+              borderRadius: 8,
+              border: '1px solid var(--border-subtle)',
+              background: 'var(--bg-surface)',
+              color: 'var(--ink-1)',
+              fontSize: 12,
+              minWidth: 200,
+            }}
+          />
+          {(
+            [
+              ['all', `全部 (${proxies.length})`],
+              ['ok', `可用 (${okCount})`],
+              ['bad', `异常 (${badCount})`],
+              ['untested', `未测 (${untestedCount})`],
+            ] as const
+          ).map(([key, label]) => (
+            <button
+              key={key}
+              type="button"
+              className={`btn btn-sm${healthFilter === key ? ' btn-cyan' : ''}`}
+              onClick={() => setHealthFilter(key)}
+            >
+              {label}
+            </button>
+          ))}
+          <select
+            aria-label="按类型筛选"
+            className="btn btn-sm"
+            value={roleFilter}
+            onChange={(e) => setRoleFilter(e.target.value as typeof roleFilter)}
           >
-            {label}
+            <option value="all">全部用途</option>
+            <option value="exit">用作主/备出口</option>
+            <option value="upstream">用作前置中转</option>
+            <option value="byo">自有代理</option>
+            <option value="managed">平台托管</option>
+          </select>
+        </div>
+
+        <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+          <button
+            type="button"
+            className={`btn btn-sm${sortByLatency ? ' btn-cyan' : ''}`}
+            onClick={() => setSortByLatency((v) => !v)}
+            title="按实测延迟从低到高排序"
+          >
+            {sortByLatency ? '✓ 按延迟排序' : '按延迟排序'}
           </button>
-        ))}
+          <div
+            style={{
+              display: 'inline-flex',
+              padding: 3,
+              borderRadius: 9,
+              border: '1px solid var(--border-subtle)',
+              background: 'var(--bg-surface)',
+            }}
+          >
+            <button
+              type="button"
+              className="btn-sm"
+              style={{
+                border: 0,
+                background: viewMode === 'card' ? 'var(--cyan-soft)' : 'transparent',
+                color: viewMode === 'card' ? 'var(--cyan)' : 'var(--ink-3)',
+                fontWeight: 600,
+              }}
+              onClick={() => setViewMode('card')}
+            >
+              卡片
+            </button>
+            <button
+              type="button"
+              className="btn-sm"
+              style={{
+                border: 0,
+                background: viewMode === 'list' ? 'var(--cyan-soft)' : 'transparent',
+                color: viewMode === 'list' ? 'var(--cyan)' : 'var(--ink-3)',
+                fontWeight: 600,
+              }}
+              onClick={() => setViewMode('list')}
+            >
+              列表
+            </button>
+          </div>
+        </div>
       </div>
 
       {visible.length === 0 ? (
         <div className="surface-card" style={{ padding: 48, textAlign: 'center', color: 'var(--ink-3)' }}>
           {proxies.length === 0
-            ? '暂无代理节点。可点击右上角「添加自有代理」（支持用作前置中转、L1 主出口或 L2 备用出口），所有凭据均由云端信封加密托管。'
+            ? '暂无代理节点。可点击右上角「从本机 Clash 导入」或「添加自有代理」。'
             : '当前筛选条件下无匹配代理节点。'}
+        </div>
+      ) : viewMode === 'list' ? (
+        <div className="surface-card tactical-table-wrap">
+          <table className="tactical-table">
+            <thead>
+              <tr>
+                <th>节点名称</th>
+                <th>延迟 / 状态</th>
+                <th>实测出口 IP 与地区</th>
+                <th>设备绑定</th>
+                <th style={{ textAlign: 'right' }}>操作</th>
+              </tr>
+            </thead>
+            <tbody>
+              {visible.map(({ px, health, errMsg, primaryExitCount, backupExitCount, upstreamCount }) => {
+                const isProbing = Boolean(probingIds[px.id]);
+                const tone = latencyTone(health);
+                const loc = formatLocation(health);
+                const totalBound = primaryExitCount + backupExitCount + upstreamCount;
+                return (
+                  <tr key={px.id}>
+                    <td>
+                      <div style={{ fontWeight: 600, fontSize: 13 }}>{px.label}</div>
+                      <div style={{ display: 'flex', gap: 5, marginTop: 3, alignItems: 'center', flexWrap: 'wrap' }}>
+                        <span className="badge badge-muted mono" style={{ fontSize: 10 }}>
+                          {px.source === 'managed' ? '平台托管' : px.provider === 'clash-verge' ? 'Clash' : px.protocol.toUpperCase()}
+                        </span>
+                        {px.provider === 'clash-verge' && (
+                          <span className={`badge mono ${px.hasSecret ? 'badge-ok' : 'badge-warn'}`} style={{ fontSize: 10 }}>
+                            {px.hasSecret ? '跨机可用' : '需同步配置'}
+                          </span>
+                        )}
+                        {px.provider !== 'clash-verge' && (
+                          <span className="mono" style={{ fontSize: 11, color: 'var(--ink-3)' }}>{px.host}:{px.port}</span>
+                        )}
+                      </div>
+                    </td>
+                    <td>
+                      <span
+                        className="mono"
+                        style={{
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: 5,
+                          padding: '3px 9px',
+                          borderRadius: 999,
+                          fontSize: 12,
+                          fontWeight: 700,
+                          background: isProbing ? 'var(--cyan-soft)' : tone.bg,
+                          color: isProbing ? 'var(--cyan)' : tone.color,
+                          border: `1px solid ${isProbing ? 'rgba(14,165,233,0.35)' : tone.border}`,
+                        }}
+                      >
+                        {isProbing ? '测速中…' : tone.label}
+                      </span>
+                      {health?.checkedAt && !isProbing && (
+                        <div className="mono" style={{ fontSize: 10, color: 'var(--ink-3)', marginTop: 3 }}>
+                          {formatShortTime(health.checkedAt)}
+                        </div>
+                      )}
+                    </td>
+                    <td>
+                      {errMsg ? (
+                        <div style={{ fontSize: 12, color: 'var(--danger)', maxWidth: 280 }}>{errMsg}</div>
+                      ) : health?.exitIp ? (
+                        <div>
+                          <button
+                            type="button"
+                            className="mono"
+                            title="点击复制出口 IP"
+                            onClick={() => void copyExitIp(px.id, health.exitIp!)}
+                            style={{
+                              border: 0,
+                              background: 'transparent',
+                              padding: 0,
+                              cursor: 'pointer',
+                              fontWeight: 600,
+                              fontSize: 12,
+                              color: 'var(--ink-1)',
+                            }}
+                          >
+                            {health.exitIp} {copiedIpId === px.id ? '✓ 已复制' : ''}
+                          </button>
+                          {loc && <div style={{ fontSize: 11, color: 'var(--ink-3)', marginTop: 2 }}>{loc}</div>}
+                        </div>
+                      ) : (
+                        <span style={{ fontSize: 12, color: 'var(--ink-3)' }}>点击右侧「测速」获取</span>
+                      )}
+                    </td>
+                    <td>
+                      {totalBound > 0 ? (
+                        <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
+                          {primaryExitCount > 0 && <span className="badge badge-cyan mono">主出口 {primaryExitCount}</span>}
+                          {backupExitCount > 0 && <span className="badge badge-warn mono">备出口 {backupExitCount}</span>}
+                          {upstreamCount > 0 && <span className="badge badge-muted mono">中转 {upstreamCount}</span>}
+                        </div>
+                      ) : (
+                        <span style={{ fontSize: 12, color: 'var(--ink-3)' }}>未绑定</span>
+                      )}
+                    </td>
+                    <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
+                      <div style={{ display: 'inline-flex', gap: 6 }}>
+                        <button
+                          type="button"
+                          disabled={isProbing}
+                          className="btn btn-sm btn-cyan"
+                          onClick={() => void probeOne(px.id)}
+                        >
+                          {isProbing ? '测速中…' : health ? '重测' : '测速'}
+                        </button>
+                        {px.provider === 'clash-verge' && !px.hasSecret && (
+                          <button
+                            type="button"
+                            disabled={syncingClashId === px.id}
+                            className="btn btn-sm btn-warn"
+                            onClick={() => void handleSyncExistingClash(px)}
+                          >
+                            {syncingClashId === px.id ? '同步中…' : '同步'}
+                          </button>
+                        )}
+                        <button type="button" className="btn btn-sm" onClick={() => onOpenEdit(px)}>
+                          编辑
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-danger"
+                          onClick={async () => {
+                            try {
+                              await cloudApi.deleteProxy(px.id);
+                              pushToast('info', `已删除代理「${px.label}」`);
+                              await refreshCloudData();
+                            } catch (err) {
+                              pushToast('error', formatError(err));
+                            }
+                          }}
+                        >
+                          删除
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
         </div>
       ) : (
         <div className="cards-grid">
-          {visible.map(({ px, primaryExitCount, backupExitCount, upstreamCount }) => (
-            <div key={px.id} className="surface-card" style={{ padding: 16, display: 'flex', flexDirection: 'column', gap: 10 }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 8 }}>
-                <div style={{ minWidth: 0 }}>
-                  <div style={{ fontWeight: 650, display: 'flex', alignItems: 'center', gap: 7, flexWrap: 'wrap' }}>
-                    <span>{px.label}</span>
-                    <span className={`badge mono ${px.source === 'managed' ? 'badge-cyan' : 'badge-muted'}`}>
-                      {px.source === 'managed' ? '平台托管' : px.provider === 'clash-verge' ? 'Clash 节点' : '自有代理'}
-                    </span>
-                    {px.provider === 'clash-verge' && (
-                      <span className={`badge mono ${px.hasSecret ? 'badge-ok' : 'badge-warn'}`}>
-                        {px.hasSecret ? '跨机已同步' : '待同步跨机配置'}
+          {visible.map(({ px, health, errMsg, primaryExitCount, backupExitCount, upstreamCount }) => {
+            const isProbing = Boolean(probingIds[px.id]);
+            const tone = latencyTone(health);
+            const loc = formatLocation(health);
+            return (
+              <div key={px.id} className="surface-card" style={{ padding: 15, display: 'flex', flexDirection: 'column', gap: 10 }}>
+                {/* Header: Name + Prominent Latency Pill */}
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 10 }}>
+                  <div style={{ minWidth: 0 }}>
+                    <div style={{ fontWeight: 650, fontSize: 14, lineHeight: 1.35, wordBreak: 'break-word' }}>
+                      {px.label}
+                    </div>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 5, marginTop: 5, flexWrap: 'wrap' }}>
+                      <span className={`badge mono ${px.source === 'managed' ? 'badge-cyan' : 'badge-muted'}`} style={{ fontSize: 10 }}>
+                        {px.source === 'managed' ? '平台托管' : px.provider === 'clash-verge' ? 'Clash 节点' : px.protocol.toUpperCase()}
                       </span>
-                    )}
+                      {px.provider === 'clash-verge' && (
+                        <span className={`badge mono ${px.hasSecret ? 'badge-ok' : 'badge-warn'}`} style={{ fontSize: 10 }}>
+                          {px.hasSecret ? '跨机可用' : '待同步'}
+                        </span>
+                      )}
+                      {primaryExitCount > 0 && <span className="badge badge-cyan mono" style={{ fontSize: 10 }}>主出口 · {primaryExitCount}台</span>}
+                      {backupExitCount > 0 && <span className="badge badge-warn mono" style={{ fontSize: 10 }}>备出口 · {backupExitCount}台</span>}
+                      {upstreamCount > 0 && <span className="badge badge-muted mono" style={{ fontSize: 10 }}>中转 · {upstreamCount}台</span>}
+                    </div>
                   </div>
-                  <div className="mono" style={{ fontSize: 11, color: 'var(--ink-3)', marginTop: 3 }}>
-                    {px.provider === 'clash-verge'
-                      ? `MIHOMO · 节点 ${px.externalRef ?? px.label}`
-                      : `${px.protocol.toUpperCase()} · ${px.host}:${px.port}`}
-                  </div>
+                  <span
+                    className="mono"
+                    style={{
+                      flexShrink: 0,
+                      padding: '4px 10px',
+                      borderRadius: 999,
+                      fontSize: 13,
+                      fontWeight: 750,
+                      background: isProbing ? 'var(--cyan-soft)' : tone.bg,
+                      color: isProbing ? 'var(--cyan)' : tone.color,
+                      border: `1px solid ${isProbing ? 'rgba(14,165,233,0.35)' : tone.border}`,
+                    }}
+                  >
+                    {isProbing ? '测速中…' : tone.label}
+                  </span>
                 </div>
-                <span
-                  className="mono"
+
+                {/* Inline Real-Time Probe Result Box — stays permanently on this card */}
+                <div
                   style={{
-                    fontWeight: 700,
-                    fontSize: 13,
-                    color: px.lastHealth?.reachable ? 'var(--ok)' : 'var(--ink-3)',
-                    flexShrink: 0,
+                    padding: '9px 11px',
+                    borderRadius: 9,
+                    background: errMsg
+                      ? 'var(--danger-soft)'
+                      : health?.reachable
+                        ? 'var(--ok-soft)'
+                        : 'var(--bg-surface-soft)',
+                    border: `1px solid ${
+                      errMsg
+                        ? 'rgba(244,63,94,0.28)'
+                        : health?.reachable
+                          ? 'rgba(16,185,129,0.25)'
+                          : 'var(--border-subtle)'
+                    }`,
+                    fontSize: 12,
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 4,
                   }}
                 >
-                  {px.lastHealth?.latencyMs !== undefined ? `${px.lastHealth.latencyMs} ms` : '尚未检测'}
-                </span>
-              </div>
+                  {isProbing ? (
+                    <div style={{ color: 'var(--cyan)', fontWeight: 600 }}>正在通过本机引擎实测真实出口 IP 与延迟…</div>
+                  ) : errMsg ? (
+                    <div style={{ color: 'var(--danger)', lineHeight: 1.45, wordBreak: 'break-word' }}>
+                      <strong>实测失败：</strong>
+                      {errMsg}
+                    </div>
+                  ) : health?.reachable ? (
+                    <>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+                        <button
+                          type="button"
+                          className="mono"
+                          title="点击复制出口 IP"
+                          onClick={() => health.exitIp && void copyExitIp(px.id, health.exitIp)}
+                          style={{
+                            border: 0,
+                            background: 'transparent',
+                            padding: 0,
+                            cursor: 'pointer',
+                            color: 'var(--ink-1)',
+                            fontWeight: 700,
+                            fontSize: 12.5,
+                          }}
+                        >
+                          ● 出口 {health.exitIp ?? '已连通'}
+                          {copiedIpId === px.id ? '  ✓ 已复制' : ''}
+                        </button>
+                        {health.checkedAt && (
+                          <span className="mono" style={{ fontSize: 10.5, color: 'var(--ink-3)' }}>
+                            {formatShortTime(health.checkedAt)}
+                          </span>
+                        )}
+                      </div>
+                      {loc && (
+                        <div style={{ fontSize: 11.5, color: 'var(--ink-2)' }}>
+                          归属地：{loc}
+                        </div>
+                      )}
+                    </>
+                  ) : (
+                    <div style={{ color: 'var(--ink-3)', display: 'flex', justifyContent: 'space-between' }}>
+                      <span>{px.provider === 'clash-verge' ? '尚未测速，点击下方「测速」查看延迟与出口' : `${px.host}:${px.port} · 尚未测速`}</span>
+                    </div>
+                  )}
+                </div>
 
-              {/* Multi-hop role usage badges */}
-              <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap' }}>
-                {upstreamCount > 0 && (
-                  <span className="badge mono" style={{ background: 'var(--indigo-soft)', color: 'var(--ink-1)' }}>
-                    前置中转 · {upstreamCount} 台设备
-                  </span>
-                )}
-                {primaryExitCount > 0 && (
-                  <span className="badge badge-cyan mono">L1 主出口 · {primaryExitCount} 台</span>
-                )}
-                {backupExitCount > 0 && (
-                  <span className="badge badge-warn mono">L2 备出口 · {backupExitCount} 台</span>
-                )}
-                {upstreamCount === 0 && primaryExitCount === 0 && backupExitCount === 0 && (
-                  <span className="badge badge-muted mono">空闲待绑定（可作前置或出口）</span>
-                )}
-              </div>
-
-              <div className="mono" style={{ fontSize: 11, color: 'var(--ink-2)', display: 'flex', justifyContent: 'space-between', paddingTop: 8, borderTop: '1px solid var(--border-subtle)' }}>
-                <span>{px.lastHealth?.exitIp ? `出口 ${px.lastHealth.exitIp}` : '待实测出口'}</span>
-                <span>{px.secretVisible ? (px.hasSecret ? '密文托管' : '无密码') : '🔒 隐藏密文'}</span>
-              </div>
-
-              <div style={{ display: 'flex', gap: 8, marginTop: 'auto', flexWrap: 'wrap' }}>
-                <button
-                  type="button"
-                  disabled={probingId === px.id}
-                  className="btn btn-sm btn-cyan"
-                  onClick={() => void handleProbe(px.id)}
-                >
-                  {probingId === px.id ? '探测中…' : '本地实测出口'}
-                </button>
-                {px.provider === 'clash-verge' && !px.hasSecret && (
+                {/* Actions */}
+                <div style={{ display: 'flex', gap: 7, marginTop: 'auto', flexWrap: 'wrap' }}>
                   <button
                     type="button"
-                    disabled={syncingClashId === px.id}
-                    className="btn btn-sm btn-warn"
-                    onClick={() => void handleSyncExistingClash(px)}
+                    disabled={isProbing}
+                    className="btn btn-sm btn-cyan"
+                    onClick={() => void probeOne(px.id)}
                   >
-                    {syncingClashId === px.id ? '同步中…' : '同步本机配置'}
+                    {isProbing ? '测速中…' : health ? '重测' : '测速'}
                   </button>
-                )}
-                <button type="button" className="btn btn-sm" onClick={() => onOpenEdit(px)}>
-                  编辑
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-sm btn-danger"
-                  style={{ marginLeft: 'auto' }}
-                  onClick={async () => {
-                    try {
-                      await cloudApi.deleteProxy(px.id);
-                      pushToast('info', `已删除代理「${px.label}」`);
-                      await refreshCloudData();
-                    } catch (err) {
-                      pushToast('error', formatError(err));
-                    }
-                  }}
-                >
-                  删除
-                </button>
+                  {px.provider === 'clash-verge' && !px.hasSecret && (
+                    <button
+                      type="button"
+                      disabled={syncingClashId === px.id}
+                      className="btn btn-sm btn-warn"
+                      onClick={() => void handleSyncExistingClash(px)}
+                    >
+                      {syncingClashId === px.id ? '同步中…' : '同步配置'}
+                    </button>
+                  )}
+                  <button type="button" className="btn btn-sm" onClick={() => onOpenEdit(px)}>
+                    编辑
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-danger"
+                    style={{ marginLeft: 'auto' }}
+                    onClick={async () => {
+                      try {
+                        await cloudApi.deleteProxy(px.id);
+                        pushToast('info', `已删除代理「${px.label}」`);
+                        await refreshCloudData();
+                      } catch (err) {
+                        pushToast('error', formatError(err));
+                      }
+                    }}
+                  >
+                    删除
+                  </button>
+                </div>
               </div>
-            </div>
-          ))}
+            );
+          })}
         </div>
       )}
 

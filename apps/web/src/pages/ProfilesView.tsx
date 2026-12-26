@@ -36,6 +36,8 @@ export function ProfilesView({
   onOpenGroups,
 }: ProfilesViewProps) {
   const [selectedGroupId, setSelectedGroupId] = useState<string>('');
+  const [localSearch, setLocalSearch] = useState('');
+  const [checkErrors, setCheckErrors] = useState<Record<string, string>>({});
   const {
     profiles,
     proxies,
@@ -89,10 +91,10 @@ export function ProfilesView({
   const filtered = profiles.filter((p) => {
     const rt = runtimeByProfile[p.id];
     if (selectedGroupId && p.groupId !== selectedGroupId) return false;
-    const q = searchQuery.trim().toLowerCase();
+    const q = (localSearch || searchQuery).trim().toLowerCase();
     if (q) {
       const proxy = proxies.find((px) => px.id === p.proxyId);
-      const hay = `${p.name} ${p.platformTag ?? ''} ${p.fingerprint.timezone} ${proxy?.label ?? ''} ${proxy?.host ?? ''}`.toLowerCase();
+      const hay = `${p.name} ${p.platformTag ?? ''} ${p.fingerprint.timezone} ${proxy?.label ?? ''} ${proxy?.host ?? ''} ${rt?.exitIp ?? ''} ${proxy?.lastHealth?.exitIp ?? ''}`.toLowerCase();
       if (!hay.includes(q)) return false;
     }
     if (filter === 'running') return rt?.status === 'running' || rt?.status === 'launching';
@@ -157,7 +159,21 @@ export function ProfilesView({
         }
         onClick={(e) => {
           e.stopPropagation();
-          void checkProfileHealth(p.id).catch(() => undefined);
+          setCheckErrors((prev) => {
+            const next = { ...prev };
+            delete next[p.id];
+            return next;
+          });
+          if (!bridgeReady) {
+            setCheckErrors((prev) => ({
+              ...prev,
+              [p.id]: `纯网页模式无法本地实测，请在${BRAND.browserNameZh}客户端内打开`,
+            }));
+            return;
+          }
+          void checkProfileHealth(p.id).catch((err) => {
+            setCheckErrors((prev) => ({ ...prev, [p.id]: formatError(err) }));
+          });
         }}
       >
         {isChecking ? '检测中…' : healthCheckByProfile[p.id] ? '重测' : '检测'}
@@ -252,9 +268,56 @@ export function ProfilesView({
     );
   };
 
-  const renderHealthStrip = (hc: ProfileHealthCheckReport | undefined) => {
-    // 体检通过时延迟与出口已直接体现在 L1/L2 轨道和左下角状态中，不再额外堆叠横条
-    if (!hc || hc.status === 'healthy') return null;
+  const renderHealthStrip = (profileId: string, hc: ProfileHealthCheckReport | undefined) => {
+    const inlineErr = checkErrors[profileId];
+    if (inlineErr) {
+      return (
+        <div
+          style={{
+            padding: '7px 10px',
+            borderRadius: 8,
+            border: '1px solid rgba(244,63,94,0.38)',
+            background: 'var(--danger-soft)',
+            color: 'var(--danger)',
+            fontSize: 11.5,
+            lineHeight: 1.45,
+            wordBreak: 'break-word',
+          }}
+        >
+          ✕ {inlineErr}
+        </div>
+      );
+    }
+    if (!hc) return null;
+    if (hc.status === 'healthy') {
+      const ms = hc.primary?.latencyMs;
+      const ip = hc.primary?.exitIp;
+      const loc = [hc.primary?.geo?.country, hc.primary?.geo?.city].filter(Boolean).join(' · ');
+      return (
+        <div
+          className="mono"
+          style={{
+            padding: '7px 10px',
+            borderRadius: 8,
+            border: '1px solid rgba(16,185,129,0.28)',
+            background: 'var(--ok-soft)',
+            color: 'var(--ok)',
+            fontSize: 11.5,
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            gap: 8,
+            flexWrap: 'wrap',
+          }}
+        >
+          <span>
+            ✓ {ip ? `出口 ${ip}` : '线路正常'}
+            {loc ? ` · ${loc}` : ''}
+          </span>
+          {ms !== undefined && <strong>{ms} ms</strong>}
+        </div>
+      );
+    }
     const isErr = hc.status === 'unhealthy';
     const borderColor = isErr ? 'rgba(244,63,94,0.42)' : 'rgba(245,158,11,0.42)';
     const bg = isErr ? 'var(--danger-soft)' : 'var(--warn-soft)';
@@ -262,18 +325,16 @@ export function ProfilesView({
     const icon = isErr ? '✕' : '!';
     return (
       <div
-        className="mono"
         title={hc.summary}
         style={{
-          padding: '6px 10px',
+          padding: '7px 10px',
           borderRadius: 8,
           border: `1px solid ${borderColor}`,
           background: bg,
           color,
-          fontSize: 11,
-          overflow: 'hidden',
-          textOverflow: 'ellipsis',
-          whiteSpace: 'nowrap',
+          fontSize: 11.5,
+          lineHeight: 1.45,
+          wordBreak: 'break-word',
         }}
       >
         {icon} {hc.summary}
@@ -494,9 +555,25 @@ export function ProfilesView({
         </div>
       </div>
 
-      {/* Filter Pills + Layout Switcher */}
+      {/* Filter Pills + Search + Layout Switcher */}
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' }}>
-        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+          <input
+            type="search"
+            value={localSearch}
+            onChange={(e) => setLocalSearch(e.target.value)}
+            placeholder="搜索设备名、平台、代理或出口 IP…"
+            style={{
+              height: 30,
+              padding: '0 10px',
+              borderRadius: 8,
+              border: '1px solid var(--border-subtle)',
+              background: 'var(--bg-surface)',
+              color: 'var(--ink-1)',
+              fontSize: 12,
+              minWidth: 200,
+            }}
+          />
           {(
             [
               ['all', '全部设备'],
@@ -554,7 +631,7 @@ export function ProfilesView({
             }}
             onClick={() => setLayout('card')}
           >
-            硬件胶囊
+            卡片视图
           </button>
           <button
             type="button"
@@ -567,7 +644,7 @@ export function ProfilesView({
             }}
             onClick={() => setLayout('table')}
           >
-            战术表格
+            列表视图
           </button>
         </div>
       </div>
@@ -667,11 +744,34 @@ export function ProfilesView({
                       </div>
                     </div>
                   </div>
-                  {renderStatusBadge(p)}
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+                    {(() => {
+                      const ms = hc?.primary?.latencyMs ?? proxy?.lastHealth?.latencyMs;
+                      if (ms === undefined) return null;
+                      const color = ms < 180 ? 'var(--ok)' : ms < 450 ? 'var(--warn)' : 'var(--danger)';
+                      const bg = ms < 180 ? 'var(--ok-soft)' : ms < 450 ? 'var(--warn-soft)' : 'var(--danger-soft)';
+                      return (
+                        <span
+                          className="mono"
+                          style={{
+                            fontSize: 11.5,
+                            fontWeight: 700,
+                            padding: '2px 8px',
+                            borderRadius: 999,
+                            background: bg,
+                            color,
+                          }}
+                        >
+                          {ms} ms
+                        </span>
+                      );
+                    })()}
+                    {renderStatusBadge(p)}
+                  </div>
                 </div>
 
                 {renderLaunchTelemetry(p)}
-                {renderHealthStrip(hc)}
+                {renderHealthStrip(p.id, hc)}
 
                 {/* Dual-Layer Multi-Hop Proxy Topology (L1 Primary + L2 Backup) */}
                 <DualLayerRouteDiagram
