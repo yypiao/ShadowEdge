@@ -55,8 +55,46 @@ function toErrorCode(value: string | undefined): ErrorCode {
 
 export class CloudApiClient {
   private refreshInFlight: Promise<AuthTokenBundle> | undefined;
+  private ecoRefreshInFlight: Promise<string | null> | undefined;
 
   constructor(private readonly cfg: CloudClientConfig) {}
+
+  private async refreshEcoAccessToken(): Promise<string | null> {
+    if (typeof localStorage === 'undefined') return null;
+    const refreshToken = localStorage.getItem('eco_refresh_token') || '';
+    if (!refreshToken) return null;
+    if (this.ecoRefreshInFlight) return this.ecoRefreshInFlight;
+    this.ecoRefreshInFlight = (async () => {
+      try {
+        const resp = await fetch('/eco-api/v1/auth/refresh', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ refresh_token: refreshToken }),
+        });
+        if (!resp.ok) return null;
+        const data = (await resp.json().catch(() => ({}))) as {
+          access_token?: string;
+          refresh_token?: string;
+        };
+        if (!data.access_token) return null;
+        localStorage.setItem('eco_access_token', data.access_token);
+        localStorage.setItem('auth_token', data.access_token);
+        if (data.refresh_token) {
+          localStorage.setItem('eco_refresh_token', data.refresh_token);
+        }
+        const cur = this.cfg.getTokens();
+        if (cur) {
+          this.cfg.onTokensUpdated({ ...cur, accessToken: data.access_token });
+        }
+        return data.access_token;
+      } catch {
+        return null;
+      } finally {
+        this.ecoRefreshInFlight = undefined;
+      }
+    })();
+    return this.ecoRefreshInFlight;
+  }
 
   private async request<T>(
     method: string,
@@ -71,14 +109,20 @@ export class CloudApiClient {
     if (body !== undefined) headers['Content-Type'] = 'application/json';
 
     const tokens = this.cfg.getTokens();
+    const liveEcoToken =
+      typeof localStorage !== 'undefined' ? localStorage.getItem('eco_access_token') || '' : '';
+    const effectiveToken = liveEcoToken || tokens?.accessToken || '';
+
     if (authRequired) {
-      if (!tokens?.accessToken) {
+      if (!effectiveToken) {
         throw new ShadowEdgeError('E_AUTH_REQUIRED', `请先登录${BRAND.displayName}云端账号`);
       }
-      headers.Authorization = `Bearer ${tokens.accessToken}`;
+      headers.Authorization = `Bearer ${effectiveToken}`;
       const ecoWs =
-        (typeof localStorage !== 'undefined' && localStorage.getItem('eco_active_workspace_id')) ||
-        tokens.session?.workspace?.id;
+        (typeof localStorage !== 'undefined' &&
+          (localStorage.getItem('eco_active_workspace_id') ||
+            localStorage.getItem('active_workspace_id'))) ||
+        tokens?.session?.workspace?.id;
       const scope = this.cfg.getScope();
       if (scope) {
         headers['X-Owner-Type'] = scope.ownerType;
@@ -103,13 +147,19 @@ export class CloudApiClient {
       });
     }
 
-    if (response.status === 401 && authRequired && retryOn401 && tokens?.refreshToken) {
-      try {
-        await this.refreshTokens(tokens.refreshToken);
+    if (response.status === 401 && authRequired && retryOn401) {
+      const renewedEco = await this.refreshEcoAccessToken();
+      if (renewedEco) {
         return this.request<T>(method, path, body, { auth: true, retryOn401: false });
-      } catch {
-        this.cfg.onSessionExpired();
-        throw new ShadowEdgeError('E_AUTH_SESSION_EXPIRED', '登录状态已过期，请重新登录');
+      }
+      if (tokens?.refreshToken) {
+        try {
+          await this.refreshTokens(tokens.refreshToken);
+          return this.request<T>(method, path, body, { auth: true, retryOn401: false });
+        } catch {
+          this.cfg.onSessionExpired();
+          throw new ShadowEdgeError('E_AUTH_SESSION_EXPIRED', '登录状态已过期，请重新登录');
+        }
       }
     }
 
