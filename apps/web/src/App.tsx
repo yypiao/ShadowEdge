@@ -73,6 +73,27 @@ export function App() {
       setPillar('manage');
       setManagePage(reqTab);
     }
+
+    const onHostMessage = (event: MessageEvent) => {
+      if (event.origin !== window.location.origin) return;
+      const data = event.data as { type?: string; pillar?: string; tab?: string } | null;
+      if (!data || data.type !== 'SHADOWEDGE_NAVIGATE') return;
+      if (data.pillar === 'manage' || data.pillar === 'plugins' || data.pillar === 'agent') {
+        setPillar(data.pillar);
+      }
+      if (
+        data.tab === 'profiles' ||
+        data.tab === 'proxies' ||
+        data.tab === 'team' ||
+        data.tab === 'audit' ||
+        data.tab === 'billing'
+      ) {
+        setPillar('manage');
+        setManagePage(data.tab);
+      }
+    };
+    window.addEventListener('message', onHostMessage);
+    return () => window.removeEventListener('message', onHostMessage);
   }, [setPillar, setManagePage]);
 
   const [createProfileOpen, setCreateProfileOpen] = useState(false);

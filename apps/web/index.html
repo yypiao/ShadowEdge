@@ -3,8 +3,27 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <meta name="theme-color" content="#06080d" />
+  <meta name="theme-color" content="#f8fafc" />
   <meta name="application-name" content="钧界 JueJie" />
+  <script>
+    (function () {
+      try {
+        var isEmbed = location.search.indexOf('embed=1') !== -1 || window.self !== window.top;
+        var saved = localStorage.getItem('juejie_theme');
+        var theme = isEmbed ? 'daylight' : (saved || 'daylight');
+        document.documentElement.dataset.theme = theme;
+        if (theme === 'daylight') {
+          document.documentElement.style.backgroundColor = '#f8fafc';
+        }
+      } catch (e) {}
+    })();
+  </script>
+  <style>
+    html[data-theme="daylight"],
+    html[data-theme="daylight"] body {
+      background-color: #f8fafc;
+    }
+  </style>
   <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
   <link rel="icon" type="image/png" sizes="256x256" href="/brand-mark.png" />
   <link rel="apple-touch-icon" href="/brand-mark.png" />
