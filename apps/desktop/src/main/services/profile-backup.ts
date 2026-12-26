@@ -103,8 +103,9 @@ export async function exportProfileBackup(
   requirePassphrase(passphrase);
   const profile = deps.profileRepo.get(profileId);
   if (!profile) throw new ShadowEdgeError('E_PROFILE_NOT_FOUND', `环境 ${profileId} 不存在`);
-  const context = deps.kernel.getAutomationContext(profileId);
-  const storageState = await captureStorageState(context);
+  const storageState = deps.kernel.isActive(profileId)
+    ? await captureStorageState(deps.kernel.getAutomationContext(profileId))
+    : deps.storageStateRepo.reveal(profileId) ?? { cookies: [], origins: [] };
   const accounts = deps.accountRepo?.list(profileId).map((credential) => {
     const { credential: _credential, ...secrets } = deps.accountRepo!.reveal(credential.id);
     return { ...credential, ...secrets };

@@ -7,9 +7,11 @@ import {
   createConsoleLogger,
   IPC_CHANNELS,
   isShadowEdgeError,
+  LOCAL_BRIDGE_CHANNELS,
+  LOCAL_BRIDGE_IPC_PREFIX,
   ShadowEdgeError,
 } from '@shadowedge/core';
-import type { IpcChannel } from '@shadowedge/core';
+import type { IpcChannel, LocalBridgeChannel, LocalBridgeEventName } from '@shadowedge/core';
 import type { BrowserKernel } from '@shadowedge/kernel';
 import {
   MihomoRouteManager,
@@ -45,6 +47,12 @@ import { ConfigurationTransfer } from './services/configuration-transfer.js';
 import { PersonalSyncService } from './services/personal-sync.js';
 import { normalizeProxyIds } from './services/resource-identity.js';
 import { ProfileStateSyncService } from './services/profile-state-sync.js';
+import {
+  buildOfflineFallbackHtml,
+  isAllowedBridgeSenderUrl,
+  resolveConsoleLoadUrl,
+} from './services/console-origin.js';
+import { LocalBridgeRuntime } from './services/local-bridge-runtime.js';
 
 const logger = createConsoleLogger({ component: 'main' });
 
@@ -82,13 +90,15 @@ let closeActiveProfiles: (() => Promise<void>) | undefined;
 let closeActiveRpaScheduler: (() => Promise<void>) | undefined;
 let closeActiveRpaBridge: (() => Promise<void>) | undefined;
 let closeActiveProxyRecovery: (() => void) | undefined;
-let closeActivePersonalSync: (() => void) | undefined;
-let closeActiveLankunAgent: (() => void) | undefined;
-let shutdownStarted = false;
-
 // file:// 下 ES module 受 CORS 限制无法加载，注册特权自定义协议作为渲染层 origin。
 // 必须在 app ready 之前声明特权，之后才能 protocol.handle。
 const RENDERER_SCHEME = 'seapp';
+let closeActivePersonalSync: (() => void) | undefined;
+let closeActiveLankunAgent: (() => void) | undefined;
+let activeLocalBridge: LocalBridgeRuntime | undefined;
+let allowedBridgeOrigins: ReadonlySet<string> = new Set([`${RENDERER_SCHEME}://app`]);
+let shutdownStarted = false;
+
 protocol.registerSchemesAsPrivileged([
   {
     scheme: RENDERER_SCHEME,
@@ -142,11 +152,26 @@ function createWindow(): void {
     return { action: 'deny' };
   });
 
-  if (process.env.ELECTRON_RENDERER_URL) {
-    void window.loadURL(process.env.ELECTRON_RENDERER_URL);
-  } else {
-    void window.loadURL(`${RENDERER_SCHEME}://app/index.html`);
-  }
+  const target = resolveConsoleLoadUrl(process.env);
+  allowedBridgeOrigins = target.allowedOrigins;
+
+  // 防止持有 LocalBridge 的主窗口被导航到非白名单第三方站点。
+  window.webContents.on('will-navigate', (event, url) => {
+    if (url.startsWith('data:text/html')) return;
+    if (!isAllowedBridgeSenderUrl(url, allowedBridgeOrigins)) {
+      event.preventDefault();
+      void shell.openExternal(url);
+    }
+  });
+
+  // 远程控制台断网兜底：不中断本机已运行的隔离店铺，提供一键重试与运行态提示。
+  window.webContents.on('did-fail-load', (_event, errorCode, _desc, validatedURL, isMainFrame) => {
+    if (!isMainFrame || errorCode === -3 || target.mode !== 'remote-web') return;
+    const activeCount = activeLocalBridge?.getActiveCount() ?? 0;
+    void window.loadURL(buildOfflineFallbackHtml(validatedURL || target.url, activeCount));
+  });
+
+  void window.loadURL(target.url);
 }
 
 function bundledKernelRuntime(): { version: string; executablePath: string } | undefined {
@@ -378,12 +403,70 @@ async function registerIpc(): Promise<void> {
     onProxyRecovery: (monitor) => {
       closeActiveProxyRecovery = () => monitor.close();
     },
+    resolveExternalProxy: (profileId, proxyId) =>
+      activeLocalBridge?.resolveBundleProxy(profileId, proxyId),
+    onExternalProfileExit: (profileId) => {
+      activeLocalBridge?.handleKernelExit(profileId);
+    },
+    onExternalProxyStatus: (status) => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send(`${LOCAL_BRIDGE_IPC_PREFIX}runtime:proxyRouteChanged`, status);
+      }
+    },
   };
   activeKernel = createDesktopKernel(deps);
   activeDatabase = handle;
   activeProfiles = profiles;
   activeSessions = sessions;
   const handlers = createHandlers({ ...deps, kernel: activeKernel });
+
+  const localBridge = new LocalBridgeRuntime({
+    appVersion: app.getVersion(),
+    deviceId: localDeviceId,
+    dataDir,
+    logger: logger.child({ component: 'local-bridge' }),
+    fetchImpl: (url, init) => net.fetch(url, init),
+    kernel: activeKernel,
+    kernelRuntime,
+    getKernelVersion: defaultKernelVersion,
+    handlers,
+    db: handle,
+    profileRepo: profiles,
+    groupRepo,
+    proxyRepo,
+    accountRepo,
+    storageStateRepo,
+    mihomoRoutes,
+    emitBridgeEvent: <E extends LocalBridgeEventName>(event: E, payload: unknown) => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send(`${LOCAL_BRIDGE_IPC_PREFIX}${event}`, payload);
+      }
+    },
+  });
+  activeLocalBridge = localBridge;
+  const bridgeHandlers = localBridge.createHandlers();
+
+  for (const channel of LOCAL_BRIDGE_CHANNELS) {
+    ipcMain.handle(`${LOCAL_BRIDGE_IPC_PREFIX}${channel}`, async (event, payload: unknown) => {
+      const senderUrl = event.senderFrame?.url;
+      if (!isAllowedBridgeSenderUrl(senderUrl, allowedBridgeOrigins)) {
+        throw new ShadowEdgeError(
+          'E_BRIDGE_ORIGIN_DENIED',
+          '拒绝来自非白名单 Origin 的 LocalBridge 调用',
+        );
+      }
+      const handler = bridgeHandlers[channel as LocalBridgeChannel];
+      try {
+        return await (handler as (input: unknown) => unknown)(payload);
+      } catch (error) {
+        logger.error('LocalBridge 调用失败', { channel, error: String(error) });
+        if (isShadowEdgeError(error)) throw error;
+        throw new ShadowEdgeError('E_INTERNAL', (error as Error).message ?? '未知错误', {
+          cause: error,
+        });
+      }
+    });
+  }
   closeActiveProfiles = async () => {
     const kernel = activeKernel;
     if (!kernel) return;
@@ -478,6 +561,7 @@ app.on('before-quit', (event) => {
       logger.error('退出时停止 RPA 定时调度失败', { error: String(error) });
     }
     try {
+      await activeLocalBridge?.shutdown();
       await closeActiveProfiles?.();
     } catch (error) {
       logger.error('退出时回收浏览器失败', { error: String(error) });

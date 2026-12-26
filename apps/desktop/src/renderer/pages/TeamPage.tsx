@@ -14,6 +14,7 @@ import { TeamConfirmDialog } from '../components/TeamConfirmDialog.js';
 import { TeamDirectory } from '../components/TeamDirectory.js';
 import { TeamMemberDialog } from '../components/TeamMemberDialog.js';
 import { TeamRoleMatrix } from '../components/TeamRoleMatrix.js';
+import { EnterpriseSecurityDialog } from '../components/EnterpriseSecurityDialog.js';
 import { errorMessage, toastError, useStore } from '../store.js';
 import { ROLE_LABELS, isManager, scopeSummary } from './team-presentation.js';
 
@@ -37,6 +38,7 @@ export function TeamPage({ onOpenAccountSettings }: { onOpenAccountSettings: () 
   const [tab, setTab] = useState<'members' | 'roles'>('members');
   const [editor, setEditor] = useState<Editor>();
   const [confirm, setConfirm] = useState<Confirm>();
+  const [securityOpen, setSecurityOpen] = useState(false);
   const [online, setOnline] = useState(navigator.onLine);
   const [teamName, setTeamName] = useState('');
   const [creating, setCreating] = useState(false);
@@ -210,8 +212,14 @@ export function TeamPage({ onOpenAccountSettings }: { onOpenAccountSettings: () 
 
   return <div className="content-container team-container">
     <PageHeader eyebrow="TEAM & ACCESS" title={title} description={description}
-      actions={view.status === 'ready' && view.directory && <button type="button" className="button primary" disabled={!online}
-        onClick={() => setEditor({ kind: 'invite' })}><Icon name="plus" size={14} />邀请成员</button>} />
+      actions={view.status === 'ready' && view.directory && <>
+        <button type="button" className="button" disabled={!online} onClick={() => setSecurityOpen(true)}>
+          <Icon name="shield" size={14} />安全策略与公共资源
+        </button>
+        <button type="button" className="button primary" disabled={!online}
+          onClick={() => setEditor({ kind: 'invite' })}><Icon name="plus" size={14} />邀请成员</button>
+      </>} />
+    <EnterpriseSecurityDialog open={securityOpen} onClose={() => setSecurityOpen(false)} />
     {!online && <div className="team-notice warning" role="status"><Icon name="alert" size={16} /><span>当前离线。可以查看已加载内容，但不能创建团队、邀请或修改权限。</span></div>}
 
     {view.status === 'loading' && <section role="status" className="team-state-card"><span className="loading-spinner" /><h3>正在读取团队信息</h3><p>正在验证登录状态和成员权限…</p></section>}

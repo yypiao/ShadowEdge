@@ -3,8 +3,35 @@ import type {
   AccountCredential,
   AccountCredentialInput,
   AccountWorkspaceList,
+  AdditionalAccount,
+  AdditionalAccountInput,
+  BatchImportCommitResult,
+  BatchImportRow,
+  BatchValidationReport,
+  BindProfilesToProxyInput,
+  BindProfilesToProxyResult,
+  BoundProfileBrief,
   BrowserProfile,
   ClashVergeNode,
+  DeviceApprovalItem,
+  DeviceMarketOrder,
+  DeviceMarketSKU,
+  DiagnosticsBundleResult,
+  DiagnosticsUploadInput,
+  DiagnosticsUploadResult,
+  GrantMembersToProfileInput,
+  GrantProfilesToMemberInput,
+  IsoDateTime,
+  MemberHandoverResult,
+  ProfileGovernance,
+  ProfileGovernanceInput,
+  ProfileGrant,
+  ProfileLockState,
+  ProfileTempGrant,
+  ProxyHistoryRecord,
+  TeamBookmark,
+  TeamExtension,
+  TeamSecurityPolicy,
   FingerprintProfile,
   FingerprintEnvironmentOverrides,
   KernelDistributionStatus,
@@ -23,12 +50,21 @@ import type {
   ProfileGroupInput,
   ProfileGroup,
   ProfileBackupExportResult,
+  ProfileClearCacheInput,
+  ProfileClearCacheResult,
+  ProfileClearCookiesResult,
+  ProfileCloneInput,
+  ProfileCloneResult,
+  ProfileCookieExportResult,
+  ProfileCookieImportInput,
+  ProfileCookieImportResult,
   ProfileInventoryExportResult,
   ProfileBackupImportResult,
   ProfileReorderInput,
   ProfileStateVersion,
   ProfileStateVersionList,
   ProfileStateRestoreResult,
+  ProfileTransferInput,
   WorkspaceBackupExportResult,
   WorkspaceBackupPreviewResult,
   WorkspaceBackupRestoreResult,
@@ -274,6 +310,9 @@ export interface IpcApi {
   /** 仅用户编辑单条代理时按需返回明文；列表和事件不包含密码。 */
   'proxy:revealSecret': (id: Uuid) => string | undefined;
   'proxy:delete': (id: Uuid) => void;
+  'proxy:deleteMany': (input: {
+    proxyIds: Uuid[];
+  }) => Array<Result<{ proxyId: Uuid }, ErrorPayload>>;
   'proxy:check': (id: Uuid) => ProxyHealth;
   'proxy:checkMany': (input: ProxyCheckManyInput) => Array<Result<ProxyHealth, ErrorPayload>>;
   'proxy:checkRoute': (input: ProxyRouteCheckInput) => ProxyHealth;
@@ -320,6 +359,52 @@ export interface IpcApi {
   ) => LankunAgentStatus;
   'lankunAgent:unbind': () => LankunAgentStatus;
 
+  'storeGovernance:get': (profileId: Uuid) => ProfileGovernance;
+  'storeGovernance:save': (input: ProfileGovernanceInput) => ProfileGovernance;
+  'additionalAccount:list': (profileId: Uuid) => AdditionalAccount[];
+  'additionalAccount:upsert': (input: AdditionalAccountInput) => AdditionalAccount;
+  'additionalAccount:delete': (input: { profileId: Uuid; accountId: Uuid }) => void;
+  'proxy:listBoundProfiles': (proxyId: Uuid) => { profiles: BoundProfileBrief[]; count: number };
+  'proxy:bindProfiles': (input: BindProfilesToProxyInput) => BindProfilesToProxyResult;
+  'storeGrant:listByProfile': (profileId: Uuid) => ProfileGrant[];
+  'storeGrant:grantMembers': (input: GrantMembersToProfileInput) => ProfileGrant[];
+  'storeGrant:listByMember': (userId: Uuid) => ProfileGrant[];
+  'storeGrant:grantProfiles': (input: GrantProfilesToMemberInput) => ProfileGrant[];
+  'profile:getBatchImportTemplate': () => string;
+  'profile:validateBatchImport': (input: { rows: BatchImportRow[] }) => BatchValidationReport;
+  'profile:commitBatchImport': (input: { rows: BatchImportRow[] }) => BatchImportCommitResult;
+  'profile:importCookies': (input: ProfileCookieImportInput) => ProfileCookieImportResult;
+  'profile:exportCookies': (profileId: Uuid) => ProfileCookieExportResult;
+  'profile:clearCookies': (profileId: Uuid) => ProfileClearCookiesResult;
+  'profile:clearCache': (input: ProfileClearCacheInput) => ProfileClearCacheResult;
+  'profile:clone': (input: ProfileCloneInput) => ProfileCloneResult;
+  'profile:transfer': (input: ProfileTransferInput) => BrowserProfile;
+
+  'securityPolicy:get': () => TeamSecurityPolicy;
+  'securityPolicy:save': (input: TeamSecurityPolicy) => TeamSecurityPolicy;
+  'deviceApproval:list': () => DeviceApprovalItem[];
+  'deviceApproval:decide': (input: { approvalId: Uuid; decision: 'approved' | 'rejected' }) => void;
+  'member:handover': (input: { fromUserId: Uuid; toUserId: Uuid }) => MemberHandoverResult;
+
+  'teamBookmark:list': () => TeamBookmark[];
+  'teamBookmark:save': (input: Omit<TeamBookmark, 'id' | 'updatedAt'> & { id?: Uuid }) => TeamBookmark;
+  'teamBookmark:delete': (bookmarkId: Uuid) => void;
+  'teamExtension:list': () => TeamExtension[];
+  'teamExtension:save': (input: Omit<TeamExtension, 'id' | 'updatedAt'> & { id?: Uuid }) => TeamExtension;
+  'teamExtension:delete': (extensionId: Uuid) => void;
+  'profileLock:get': (profileId: Uuid) => ProfileLockState;
+  'profileLock:set': (input: { profileId: Uuid; locked: boolean; reason: string }) => ProfileLockState;
+  'tempGrant:list': (profileId: Uuid) => ProfileTempGrant[];
+  'tempGrant:create': (input: { profileId: Uuid; userId: Uuid; reason: string; durationMinutes: number }) => ProfileTempGrant;
+  'profile:listProxyHistory': (profileId: Uuid) => ProxyHistoryRecord[];
+
+  'deviceMarket:catalog': (input?: { platform?: string }) => DeviceMarketSKU[];
+  'deviceMarket:listOrders': () => DeviceMarketOrder[];
+  'deviceMarket:purchase': (input: { skuCode: string; months: number; quantity: number; autoRenew: boolean }) => DeviceMarketOrder;
+  'deviceMarket:renewProxy': (input: { proxyId: Uuid; months: number }) => { expiresAt: IsoDateTime };
+
+  'app:exportDiagnostics': () => DiagnosticsBundleResult;
+  'app:uploadDiagnostics': (input?: DiagnosticsUploadInput) => DiagnosticsUploadResult;
   'app:info': () => { version: string; kernelVersion?: string; platform: string };
 }
 
@@ -438,6 +523,7 @@ export const IPC_CHANNELS: IpcChannel[] = [
   'proxy:upsert',
   'proxy:revealSecret',
   'proxy:delete',
+  'proxy:deleteMany',
   'proxy:check',
   'proxy:checkMany',
   'proxy:checkRoute',
@@ -474,6 +560,48 @@ export const IPC_CHANNELS: IpcChannel[] = [
   'lankunAgent:enroll',
   'lankunAgent:setAcceptingJobs',
   'lankunAgent:unbind',
+  'storeGovernance:get',
+  'storeGovernance:save',
+  'additionalAccount:list',
+  'additionalAccount:upsert',
+  'additionalAccount:delete',
+  'proxy:listBoundProfiles',
+  'proxy:bindProfiles',
+  'storeGrant:listByProfile',
+  'storeGrant:grantMembers',
+  'storeGrant:listByMember',
+  'storeGrant:grantProfiles',
+  'profile:getBatchImportTemplate',
+  'profile:validateBatchImport',
+  'profile:commitBatchImport',
+  'profile:importCookies',
+  'profile:exportCookies',
+  'profile:clearCookies',
+  'profile:clearCache',
+  'profile:clone',
+  'profile:transfer',
+  'securityPolicy:get',
+  'securityPolicy:save',
+  'deviceApproval:list',
+  'deviceApproval:decide',
+  'member:handover',
+  'teamBookmark:list',
+  'teamBookmark:save',
+  'teamBookmark:delete',
+  'teamExtension:list',
+  'teamExtension:save',
+  'teamExtension:delete',
+  'profileLock:get',
+  'profileLock:set',
+  'tempGrant:list',
+  'tempGrant:create',
+  'profile:listProxyHistory',
+  'deviceMarket:catalog',
+  'deviceMarket:listOrders',
+  'deviceMarket:purchase',
+  'deviceMarket:renewProxy',
+  'app:exportDiagnostics',
+  'app:uploadDiagnostics',
   'app:info',
 ];
 

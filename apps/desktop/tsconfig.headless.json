@@ -1,0 +1,26 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "composite": false,
+    "declaration": true,
+    "declarationMap": false,
+    "sourceMap": true,
+    "noEmit": false,
+    "outDir": "dist/headless",
+    "rootDir": "src/main",
+    "types": ["node"]
+  },
+  "include": [
+    "src/main/headless-engine.ts",
+    "src/main/handlers.ts",
+    "src/main/services/**/*.ts"
+  ],
+  "exclude": [
+    "src/main/index.ts",
+    "src/main/services/backup-dialog.ts",
+    "src/main/services/inventory-export-dialog.ts",
+    "src/main/services/kernel-distribution-dialog.ts",
+    "src/main/services/main-window.ts",
+    "src/main/services/renderer-events.ts"
+  ]
+}

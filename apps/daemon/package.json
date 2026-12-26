@@ -1,0 +1,17 @@
+{
+  "name": "@shadowedge/daemon",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "钧界 JueJie 无 Electron 本地执行守护进程、Native Messaging Host 与 Chromium 启动器",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "start": "node dist/index.js",
+    "console": "node dist/cli.js launch-console"
+  },
+  "dependencies": {
+    "@shadowedge/core": "workspace:*",
+    "@shadowedge/kernel": "workspace:*"
+  }
+}

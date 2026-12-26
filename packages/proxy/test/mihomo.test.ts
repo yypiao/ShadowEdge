@@ -96,4 +96,27 @@ describe('Clash Verge 节点与独立 Mihomo 路由', () => {
     await expect(manager.acquire('不存在节点')).rejects.toMatchObject({ code: 'E_PROXY_NOT_FOUND' });
     expect(manager.activeRouteCount).toBe(0);
   });
+
+  it('exportNodeConfig 导出单节点 JSON 后，即使本机无订阅文件也能通过 acquireNodeConfig 跨机启动', async () => {
+    const exported = await manager.exportNodeConfig('美国测试节点');
+    const parsed = JSON.parse(exported) as { name: string; type: string; server: string };
+    expect(parsed.name).toBe('美国测试节点');
+    expect(parsed.server).toBe('us.example.com');
+
+    // 模拟另一台电脑：configPath 指向不存在的文件，但使用云端同步下来的节点配置仍能正常启动与释放
+    const remoteManager = new MihomoRouteManager({
+      configPath: join(root, 'missing-clash-verge.yaml'),
+      binaryPath: process.execPath,
+      dataDir: join(root, 'remote-runtime'),
+      startupTimeoutMs: 3000,
+      argumentsFor: () => [fixture],
+    });
+    const lease = await remoteManager.acquireNodeConfig('cloud-proxy-1', exported);
+    expect(lease.endpoint.host).toBe('127.0.0.1');
+    expect(lease.endpoint.port).toBeGreaterThan(0);
+    expect(remoteManager.activeRouteCount).toBe(1);
+    await lease.release();
+    expect(remoteManager.activeRouteCount).toBe(0);
+    await remoteManager.close();
+  });
 });

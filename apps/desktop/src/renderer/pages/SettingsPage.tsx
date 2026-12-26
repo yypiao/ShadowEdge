@@ -18,6 +18,42 @@ export function SettingsPage({ onAuthenticated }: SettingsPageProps = {}) {
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState(false);
   const [packageBusy, setPackageBusy] = useState(false);
+  const [diagBusy, setDiagBusy] = useState(false);
+  const [diagNote, setDiagNote] = useState('');
+  const [diagTicket, setDiagTicket] = useState<string>();
+
+  const uploadDiagnostics = async () => {
+    setDiagBusy(true);
+    try {
+      const res = await window.shadowedge.api['app:uploadDiagnostics']({ userNote: diagNote.trim() });
+      setDiagTicket(res.ticketCode);
+      setDiagNote('');
+      toast('info', `诊断日志已脱敏上传，诊断码：${res.ticketCode}（请发给客服）`);
+    } catch (error) {
+      toastError(error);
+    } finally {
+      setDiagBusy(false);
+    }
+  };
+
+  const exportDiagnostics = async () => {
+    setDiagBusy(true);
+    try {
+      const res = await window.shadowedge.api['app:exportDiagnostics'](undefined);
+      const blob = new Blob([res.jsonContent], { type: 'application/json;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `shadowedge-diagnostics-${res.generatedAt.slice(0, 19).replace(/[:T]/g, '-')}.json`;
+      a.click();
+      URL.revokeObjectURL(url);
+      toast('info', `已导出脱敏诊断包（含 ${res.recentAuditCount} 条脱敏审计日志，无任何密码/Cookie）`);
+    } catch (error) {
+      toastError(error);
+    } finally {
+      setDiagBusy(false);
+    }
+  };
 
   const loadStatus = useCallback(async () => {
     setLoading(true);
@@ -84,6 +120,7 @@ export function SettingsPage({ onAuthenticated }: SettingsPageProps = {}) {
           <a href="#account-sync"><Icon name="shield" size={16} /><span>账号与云同步</span></a>
           <a href="#lankun-assistant"><Icon name="upload" size={16} /><span>Lankun 发布</span></a>
           <a href="#browser-kernel"><Icon name="cpu" size={16} /><span>浏览器内核</span></a>
+          <a href="#diagnostics"><Icon name="activity" size={16} /><span>脱敏诊断包</span></a>
         </nav>
         <div className="settings-content">
           <section id="account-sync"><AccountSyncPanel onAuthenticated={onAuthenticated} /></section>
@@ -118,6 +155,35 @@ export function SettingsPage({ onAuthenticated }: SettingsPageProps = {}) {
                   </div>
                 </details>
               </>
+            )}
+          </section>
+          <section id="diagnostics" className="surface-card settings-card">
+            <div className="section-heading">
+              <div>
+                <h3 className="section-title">技术支持与脱敏诊断日志</h3>
+                <p className="section-description">仅在你主动点击时采集系统/内核/脱敏日志（自动剔除密码、Cookie 与 Token，保留 14 天），上传后生成短诊断码发给客服即可快速定位。</p>
+              </div>
+              <button type="button" className="button" disabled={diagBusy} onClick={() => void exportDiagnostics()}>
+                <Icon name="activity" size={14} />{diagBusy ? '处理中…' : '导出本地 (.json)'}
+              </button>
+            </div>
+            <div style={{ display: 'flex', gap: 8, marginTop: 12, flexWrap: 'wrap' }}>
+              <input
+                className="input"
+                style={{ flex: 1, minWidth: 220 }}
+                value={diagNote}
+                onChange={(e) => setDiagNote(e.target.value)}
+                placeholder="简述遇到的问题（如：英国店启动代理超时）"
+              />
+              <button type="button" className="button primary" disabled={diagBusy} onClick={() => void uploadDiagnostics()}>
+                <Icon name="upload" size={14} />{diagBusy ? '上传中…' : '一键上报诊断日志'}
+              </button>
+            </div>
+            {diagTicket && (
+              <div className="inline-notice" role="status" style={{ marginTop: 10 }}>
+                <Icon name="check" size={14} />
+                <span>上报成功！请将诊断码发给技术支持：<strong><code>{diagTicket}</code></strong></span>
+              </div>
             )}
           </section>
         </div>

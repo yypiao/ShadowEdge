@@ -1,5 +1,7 @@
 import type { ErrorCode } from './errors.js';
 import type { ProfileAppearance } from './profile-appearance.js';
+import type { ProfileProvisioningMode } from './profile-provisioning.js';
+export { FREE_CUSTOM_PROFILE_LIMIT, type ProfileProvisioningMode } from './profile-provisioning.js';
 import type { Permission } from './organization.js';
 import type {
   FingerprintInjectionVersion,
@@ -181,6 +183,15 @@ export interface ProxyCheckManyInput {
 // 浏览器环境（Profile）
 // ---------------------------------------------------------------------------
 
+export interface ManagedDeviceBinding {
+  orderId: Uuid;
+  skuCode: string;
+  /** 面向用户的设备地区/套餐展示名，例如「美国静态住宅」。 */
+  region: string;
+  expiresAt: IsoDateTime;
+  autoRenew: boolean;
+}
+
 export interface BrowserProfile {
   id: Uuid;
   /** 工作区内由用户维护的排列顺序；与环境更新时间和运行状态无关。 */
@@ -209,6 +220,12 @@ export interface BrowserProfile {
   tags: string[];
   /** 用户标记的常用环境；只用于管理视图，不进入浏览器指纹。旧记录缺省为 false。 */
   favorite?: boolean;
+  /** 多开设置：true 允许同环境多开/并发协作，false 禁止多开。旧记录缺省为 true。 */
+  allowMultiOpen?: boolean;
+  /** 环境供应模式：managed 为系统托管设备（独享代理+自动指纹），custom 为用户自定义。旧记录缺省为 custom。 */
+  provisioningMode?: ProfileProvisioningMode;
+  /** 托管模式绑定的云端独享设备元数据；仅 provisioningMode === 'managed' 时存在。 */
+  managedDevice?: ManagedDeviceBinding;
   /** 回收站时间；缺省表示正常环境。永久删除前保留本地数据。 */
   deletedAt?: IsoDateTime;
   kernel: KernelType;
@@ -575,6 +592,11 @@ export interface ProfileCreateInput {
   proxyFailover?: ProxyFailoverPolicy;
   startupUrls?: string[];
   notes?: string;
+  /** 多开设置；缺省为 true。 */
+  allowMultiOpen?: boolean;
+  /** 供应模式；缺省为 custom，托管模式需同时提供 managedDevice。 */
+  provisioningMode?: ProfileProvisioningMode;
+  managedDevice?: ManagedDeviceBinding;
   /** 画像平台；'host' 跟随宿主机（推荐），缺省由主进程按 'host' 处理。 */
   platform?: Platform | 'host';
   fingerprintSeed?: string;
@@ -621,6 +643,11 @@ export interface ProfileUpdateInput {
   groupId?: Uuid | null;
   tags?: string[];
   favorite?: boolean;
+  allowMultiOpen?: boolean;
+  /** 支持将托管环境降级为自定义环境，或将自定义环境升级为托管设备。 */
+  provisioningMode?: ProfileProvisioningMode;
+  /** null 明确解除托管设备绑定；undefined 表示不修改。 */
+  managedDevice?: ManagedDeviceBinding | null;
   /** DIRECT_PROXY_ID、空字符串或 undefined（更新字段时）表示直连；undefined 在创建字段中表示使用默认值。 */
   proxyId?: Uuid;
   /** undefined 表示不修改；空数组明确清除全部前置。 */
@@ -1069,4 +1096,323 @@ export interface AuditEvent {
   prevHash?: string;
   hash: string;
   createdAt: IsoDateTime;
+}
+
+export interface ProfileGovernance {
+  profileId: Uuid;
+  accountProtection: boolean;
+  maxConcurrentUsers: number;
+  updatedAt?: IsoDateTime;
+}
+
+export interface ProfileGovernanceInput {
+  profileId: Uuid;
+  accountProtection: boolean;
+  maxConcurrentUsers: number;
+}
+
+export interface AdditionalAccount {
+  id: Uuid;
+  profileId: Uuid;
+  label: string;
+  platform: string;
+  loginUrl: string;
+  username: string;
+  hasSecret: boolean;
+  hasTotp: boolean;
+  accountProtection: boolean;
+  createdAt: IsoDateTime;
+  updatedAt: IsoDateTime;
+}
+
+export interface AdditionalAccountInput {
+  id?: Uuid;
+  profileId: Uuid;
+  label: string;
+  platform?: string;
+  loginUrl?: string;
+  username?: string;
+  password?: string;
+  totpSecret?: string;
+  accountProtection?: boolean;
+}
+
+export interface BoundProfileBrief {
+  profileId: Uuid;
+  name: string;
+  platformTag: string;
+  platformSiteId: string;
+}
+
+export interface ProxyBindingRisk {
+  proxyId: Uuid;
+  existingCount: number;
+  existingProfiles: BoundProfileBrief[];
+  riskLevel: 'none' | 'multi_site_notice' | 'high_association_risk';
+  warningMessage?: string;
+}
+
+export interface BindProfilesToProxyInput {
+  proxyId: Uuid;
+  profileIds: Uuid[];
+  acknowledgeRisk?: boolean;
+}
+
+export interface BindProfilesToProxyResult {
+  ok: boolean;
+  risk: ProxyBindingRisk;
+}
+
+export interface ProfileGrant {
+  id: Uuid;
+  profileId: Uuid;
+  userId: Uuid;
+  includeAdditionalAccounts: boolean;
+  canLaunch: boolean;
+  canEdit: boolean;
+  grantedBy: Uuid;
+  updatedAt: IsoDateTime;
+}
+
+export interface GrantMembersToProfileInput {
+  profileId: Uuid;
+  userIds: Uuid[];
+  includeAdditionalAccounts: boolean;
+}
+
+export interface GrantProfilesToMemberInput {
+  userId: Uuid;
+  profileIds: Uuid[];
+  includeAdditionalAccounts: boolean;
+}
+
+export interface BatchImportRow {
+  rowNumber?: number;
+  platform: string;
+  site?: string;
+  storeName: string;
+  loginAccount?: string;
+  loginPassword?: string;
+  totpSecret?: string;
+  accountProtection: boolean;
+  proxyId?: string;
+  authorizedUserIds?: string[];
+  maxConcurrentUsers?: number;
+}
+
+export interface BatchRowValidation {
+  rowNumber: number;
+  storeName: string;
+  valid: boolean;
+  errors?: string[];
+  warnings?: string[];
+}
+
+export interface BatchValidationReport {
+  totalRows: number;
+  validRows: number;
+  invalidRows: number;
+  quotaExceeded: boolean;
+  quotaMessage?: string;
+  rows: BatchRowValidation[];
+}
+
+export interface BatchImportCommitResult {
+  created: number;
+  report: BatchValidationReport;
+}
+
+export interface LoginHoursWindow {
+  enabled: boolean;
+  startTime: string;
+  endTime: string;
+  timezone: string;
+  weekdays: number[];
+}
+
+export interface DomBlockRule {
+  id: string;
+  name: string;
+  hostGlob: string;
+  selector: string;
+  action: 'hide' | 'disable';
+}
+
+export interface TeamSecurityPolicy {
+  disableDevTools: boolean;
+  urlBlocklist: string[];
+  urlAllowlist: string[];
+  domBlockRules: DomBlockRule[];
+  allowedLoginHours: LoginHoursWindow;
+  requireDeviceApproval: boolean;
+  updatedAt?: IsoDateTime;
+}
+
+export interface DeviceApprovalItem {
+  id: Uuid;
+  userId: Uuid;
+  deviceId: Uuid;
+  deviceName: string;
+  platform: string;
+  status: 'pending' | 'approved' | 'rejected';
+  decidedBy?: Uuid;
+  decidedAt?: IsoDateTime;
+  createdAt: IsoDateTime;
+}
+
+export interface MemberHandoverResult {
+  fromUserId: Uuid;
+  toUserId: Uuid;
+  transferredGrants: number;
+  revokedActiveLeases: number;
+}
+
+export interface TeamBookmark {
+  id: Uuid;
+  title: string;
+  url: string;
+  folder: string;
+  sortOrder: number;
+  updatedAt?: IsoDateTime;
+}
+
+export interface TeamExtension {
+  id: Uuid;
+  name: string;
+  extensionId: string;
+  version: string;
+  sourceUrl: string;
+  enabled: boolean;
+  updatedAt?: IsoDateTime;
+}
+
+export interface ProfileLockState {
+  profileId: Uuid;
+  locked: boolean;
+  reason: string;
+  lockedBy?: Uuid;
+  updatedAt?: IsoDateTime;
+}
+
+export interface ProfileTempGrant {
+  id: Uuid;
+  profileId: Uuid;
+  userId: Uuid;
+  reason: string;
+  expiresAt: IsoDateTime;
+  revokedAt?: IsoDateTime;
+  grantedBy: Uuid;
+  createdAt: IsoDateTime;
+}
+
+export interface ProxyHistoryRecord {
+  id: Uuid;
+  profileId: Uuid;
+  proxyId: Uuid;
+  proxyLabel: string;
+  exitIp: string;
+  boundBy: Uuid;
+  boundAt: IsoDateTime;
+}
+
+export interface DeviceMarketSKU {
+  skuCode: string;
+  name: string;
+  tier: string;
+  region: string;
+  monthlyPriceCents: number;
+  recommendedFor: string[];
+  description: string;
+}
+
+export interface DeviceMarketOrder {
+  id: Uuid;
+  skuCode: string;
+  tier: string;
+  region: string;
+  months: number;
+  quantity: number;
+  amountCents: number;
+  status: string;
+  autoRenew: boolean;
+  proxyIds: Uuid[];
+  expiresAt: IsoDateTime;
+  createdAt: IsoDateTime;
+}
+
+export interface DiagnosticsBundleResult {
+  generatedAt: IsoDateTime;
+  platform: string;
+  arch: string;
+  appVersion: string;
+  kernelAvailable: boolean;
+  profileCount: number;
+  proxyCount: number;
+  recentAuditCount: number;
+  /** 已递归脱敏的 JSON 诊断文本，不包含密码、Cookie、Token 或代理凭据。 */
+  jsonContent: string;
+}
+
+export interface ProfileCookieImportInput {
+  profileId: Uuid;
+  cookiesJson: string;
+  /** merge 追加合并（默认），replace 整体替换当前 Cookie。 */
+  mode?: 'merge' | 'replace';
+}
+
+export interface ProfileCookieImportResult {
+  importedCount: number;
+  skippedCount: number;
+  totalCookies: number;
+}
+
+export interface ProfileCookieExportResult {
+  profileId: Uuid;
+  cookieCount: number;
+  cookiesJson: string;
+}
+
+export interface ProfileClearCookiesResult {
+  profileId: Uuid;
+  clearedCookies: number;
+}
+
+export type ProfileClearCacheScope = 'all' | 'http' | 'site-data';
+
+export interface ProfileClearCacheInput {
+  profileId: Uuid;
+  scope: ProfileClearCacheScope;
+}
+
+export interface ProfileClearCacheResult {
+  profileId: Uuid;
+  scope: ProfileClearCacheScope;
+  clearedEntries: number;
+}
+
+export interface ProfileCloneInput {
+  profileId: Uuid;
+  /** 克隆数量（1–20），缺省为 1。 */
+  count?: number;
+  /** 单份克隆时的自定义名称，缺省为「原名称-副本」。 */
+  name?: string;
+}
+
+export interface ProfileCloneResult {
+  profiles: BrowserProfile[];
+}
+
+export interface ProfileTransferInput {
+  profileId: Uuid;
+  toUserId: Uuid;
+}
+
+export interface DiagnosticsUploadInput {
+  userNote?: string;
+}
+
+export interface DiagnosticsUploadResult {
+  ticketCode: string;
+  expiresAt: IsoDateTime;
+  sizeBytes: number;
 }

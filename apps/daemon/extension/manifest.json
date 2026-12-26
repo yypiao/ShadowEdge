@@ -1,0 +1,53 @@
+{
+  "manifest_version": 3,
+  "name": "JueJie Local Engine Bridge",
+  "short_name": "JueJie Bridge",
+  "version": "1.0.0",
+  "description": "钧界 JueJie 官方内置引擎桥接扩展，连接云端指挥台与本机隔离守护进程。",
+  "icons": {
+    "16": "icons/16.png",
+    "32": "icons/32.png",
+    "48": "icons/48.png",
+    "128": "icons/128.png"
+  },
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAo5nBitbZAuPMMYdo6ihIfPZwanZba/ttSD0oPmWg2JKMRWR/pSnapHYmu8HGXs38kPfvIkRCt3dXDXctnMpO7lGuRddkPQ3a2XixJu/6lYKYGDX3AOx15pPVvpHfvVNQ435GOpOdT7mQqxVYxY3RWyvIZ5kH27jTEpUzZH+fEtGgLUCwazO8BaJDGDdtzQjJy7JTS+4lZ35y2d0wxIgWqJTj2rKqY4bPPzqaVPNiWRfK4X3Nroo0WaQGx/v8Hb/uqIuoXJ6lQFJVaVL9af7jXsHoojKo7eDFEdrPmjlXL4mfqEipopmGoN+6+c9TdZ2vIc2N/qHjthSERfPlEFd1vQIDAQAB",
+  "permissions": [
+    "nativeMessaging"
+  ],
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://br.lankun.xyz/*",
+        "https://app.juejie.app/*",
+        "http://127.0.0.1:5178/*",
+        "http://localhost:5178/*",
+        "http://192.168.50.118:5178/*",
+        "http://100.75.34.67:5178/*"
+      ],
+      "js": [
+        "content-bridge.js"
+      ],
+      "run_at": "document_start",
+      "world": "ISOLATED"
+    },
+    {
+      "matches": [
+        "https://br.lankun.xyz/*",
+        "https://app.juejie.app/*",
+        "http://127.0.0.1:5178/*",
+        "http://localhost:5178/*",
+        "http://192.168.50.118:5178/*",
+        "http://100.75.34.67:5178/*"
+      ],
+      "js": [
+        "page-bridge.js"
+      ],
+      "run_at": "document_start",
+      "world": "MAIN"
+    }
+  ]
+}

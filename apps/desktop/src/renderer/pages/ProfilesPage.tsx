@@ -1,10 +1,20 @@
 import { useEffect, useRef, useState } from 'react';
 import type { DragEvent, KeyboardEvent } from 'react';
-import type { BrowserProfile, ErrorPayload, PlatformPolicy, ProfileProxyChainStatus, Result } from '@shadowedge/core';
+import { FREE_CUSTOM_PROFILE_LIMIT } from '@shadowedge/core/profile-provisioning';
+import type {
+  BrowserProfile,
+  ErrorPayload,
+  PlatformPolicy,
+  ProfileClearCacheScope,
+  ProfileProxyChainStatus,
+  Result,
+} from '@shadowedge/core';
 import { LOCAL_BACKUP_PROXY_ID } from '@shadowedge/core/proxy';
 import { Icon } from '../components/Icon.js';
 import { ProfileInstanceIcon } from '../components/ProfileAppearanceEditor.js';
 import { CreateProfileDialog } from '../components/CreateProfileDialog.js';
+import { BatchImportStoresDialog } from '../components/BatchImportStoresDialog.js';
+import { StoreGovernanceDialog } from '../components/StoreGovernanceDialog.js';
 import { KernelUpgradeDialog } from '../components/KernelUpgradeDialog.js';
 import { EditProfileDialog } from '../components/EditProfileDialog.js';
 import { BatchEditDialog } from '../components/BatchEditDialog.js';
@@ -20,6 +30,9 @@ import { LoginStateVersionsDialog } from '../components/LoginStateVersionsDialog
 import { ProfileDownloadsDialog } from '../components/ProfileDownloadsDialog.js';
 import { ProxyChainPanel } from '../components/ProxyChainPanel.js';
 import { FingerprintProfileDialog } from '../components/FingerprintProfileDialog.js';
+import { ProfileActionMenu } from '../components/ProfileActionMenu.js';
+import { CloneProfileDialog } from '../components/CloneProfileDialog.js';
+import { TransferProfileDialog } from '../components/TransferProfileDialog.js';
 import { toastError, useStore } from '../store.js';
 import { moveProfile, type ProfileDropPosition } from './profile-order.js';
 import {
@@ -83,6 +96,8 @@ function batchFailures<T>(
 export function ProfilesPage() {
   const { profiles, groups, proxies, proxyHealth, proxyRoutes, setProfiles, setGroups, setProxies } = useStore();
   const [creating, setCreating] = useState(false);
+  const [batchImporting, setBatchImporting] = useState(false);
+  const [governanceTarget, setGovernanceTarget] = useState<BrowserProfile | null>(null);
   const [kernels, setKernels] = useState<Record<string, string | undefined>>({});
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [batchBusy, setBatchBusy] = useState<'launch' | 'close' | 'check' | null>(null);
@@ -90,6 +105,8 @@ export function ProfilesPage() {
   const [checkingIds, setCheckingIds] = useState<Set<string>>(new Set());
   const [pendingLaunches, setPendingLaunches] = useState<Set<string>>(new Set());
   const [editing, setEditing] = useState<{ profile: BrowserProfile; focusFingerprint: boolean } | null>(null);
+  const [cloning, setCloning] = useState<BrowserProfile | null>(null);
+  const [transferring, setTransferring] = useState<BrowserProfile | null>(null);
   const [viewingFingerprint, setViewingFingerprint] = useState<BrowserProfile | null>(null);
   const [batchEditing, setBatchEditing] = useState(false);
   const [batchFeedback, setBatchFeedback] = useState<BatchFeedback | null>(null);
@@ -378,6 +395,70 @@ export function ProfilesPage() {
     try {
       await window.shadowedge.api['profile:openNotificationSettings']({ profileId });
       useStore.getState().toast('info', '已打开网站通知设置，可按站点允许或禁止');
+    } catch (error) {
+      toastError(error);
+    }
+  };
+
+  const exportProfileCookies = async (profile: BrowserProfile) => {
+    try {
+      const result = await window.shadowedge.api['profile:exportCookies'](profile.id);
+      if (result.cookieCount === 0) {
+        useStore.getState().toast('info', `窗口「${profile.name}」当前没有可导出的 Cookie`);
+        return;
+      }
+      const blob = new Blob([result.cookiesJson], { type: 'application/json;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement('a');
+      anchor.href = url;
+      anchor.download = `cookies-${profile.name.replace(/[^\w\u4e00-\u9fa5-]+/g, '_')}.json`;
+      document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+      URL.revokeObjectURL(url);
+      useStore.getState().toast('info', `已导出「${profile.name}」的 ${result.cookieCount} 条 Cookie`);
+    } catch (error) {
+      toastError(error);
+    }
+  };
+
+  const clearProfileCache = async (profile: BrowserProfile, scope: ProfileClearCacheScope) => {
+    const scopeLabel = scope === 'http'
+      ? 'HTTP / GPU 缓存'
+      : scope === 'site-data'
+        ? '站点数据缓存（LocalStorage / IndexedDB / Service Worker）'
+        : '全部缓存（保留 Cookie）';
+    if (!window.confirm(`确定清空窗口「${profile.name}」的${scopeLabel}吗？`)) return;
+    try {
+      const result = await window.shadowedge.api['profile:clearCache']({ profileId: profile.id, scope });
+      useStore.getState().toast(
+        'info',
+        result.clearedEntries > 0
+          ? `已清空「${profile.name}」的${scopeLabel}（清理 ${result.clearedEntries} 处缓存目录）`
+          : `已清空「${profile.name}」的${scopeLabel}`,
+      );
+    } catch (error) {
+      toastError(error);
+    }
+  };
+
+  const clearProfileCookies = async (profile: BrowserProfile) => {
+    if (!window.confirm(`确定清除窗口「${profile.name}」的全部 Cookie 吗？这会退出已登录的网站会话。`)) return;
+    try {
+      const result = await window.shadowedge.api['profile:clearCookies'](profile.id);
+      useStore.getState().toast('info', `已清除「${profile.name}」的 ${result.clearedCookies} 条 Cookie`);
+    } catch (error) {
+      toastError(error);
+    }
+  };
+
+  const deleteActivePermanent = async (profile: BrowserProfile) => {
+    if (!window.confirm(`确定彻底删除窗口「${profile.name}」吗？此操作会立即清除本地数据目录且不可恢复。`)) return;
+    try {
+      await window.shadowedge.api['profile:delete'](profile.id);
+      await window.shadowedge.api['profile:deletePermanent'](profile.id);
+      useStore.getState().toast('info', `已彻底删除窗口「${profile.name}」`);
+      await Promise.all([refresh(), refreshTrash()]);
     } catch (error) {
       toastError(error);
     }
@@ -693,6 +774,8 @@ export function ProfilesPage() {
   const runningCount = profiles.filter((profile) => profile.status === 'running').length;
   const errorCount = profiles.filter((profile) => profile.status === 'error').length;
   const configuredCount = profiles.filter((profile) => profile.proxyId).length;
+  const customProfileCount = profiles.filter((profile) => (profile.provisioningMode ?? 'custom') !== 'managed').length;
+  const managedProfileCount = profiles.length - customProfileCount;
 
   return (
     <div className="content-container">
@@ -703,6 +786,12 @@ export function ProfilesPage() {
           <p className="page-description">集中管理独立浏览器环境，确保每个数字身份安全、稳定地运行。</p>
         </div>
         <div className="page-actions">
+          {view === 'active' && selectedProfiles.length === 1 && (
+            <button type="button" className="button" onClick={() => setGovernanceTarget(selectedProfiles[0] ?? null)}>
+              <Icon name="shield" size={15} />治理与授权
+            </button>
+          )}
+          {view === 'active' && <button type="button" className="button" onClick={() => setBatchImporting(true)}><Icon name="upload" size={15} />批量导入店铺</button>}
           {view === 'active' && <button type="button" className="button" onClick={() => setWorkspaceBackup(true)}><Icon name="shield" size={15} />工作区备份</button>}
           {view === 'active' && <button type="button" className="button" onClick={() => setBackup({ mode: 'import' })}><Icon name="upload" size={15} />导入环境</button>}
           {view === 'active' && <button type="button" className="button primary" aria-label="+ 新建 / 批量创建" onClick={() => setCreating(true)}>
@@ -727,6 +816,9 @@ export function ProfilesPage() {
         <div className="profile-view-tabs" aria-label="环境视图">
           <button type="button" className={view === 'active' ? 'active' : ''} onClick={() => { setView('active'); setSelectedIds(new Set()); setPage(1); }}>正常环境</button>
           <button type="button" className={view === 'trash' ? 'active' : ''} onClick={() => { setView('trash'); setSelectedIds(new Set()); setPage(1); void refreshTrash(); }}>回收站 ({trashProfiles.length})</button>
+          <span className="bit-quota-pill" style={{ marginLeft: 'auto' }} data-exhausted={customProfileCount >= FREE_CUSTOM_PROFILE_LIMIT}>
+            托管 {managedProfileCount} · 自定义 {customProfileCount}/{FREE_CUSTOM_PROFILE_LIMIT}
+          </span>
         </div>
         <div className="profile-toolbar">
           <div className="search-field"><Icon name="search" size={15} /><input className="input" aria-label="搜索环境" maxLength={200} placeholder="搜索名称、平台或标签…" value={keyword} onChange={(event) => { setKeyword(event.target.value); setPage(1); setSelectedIds(new Set()); }} /></div>
@@ -896,12 +988,20 @@ export function ProfilesPage() {
                   onLaunch={launch}
                   onClose={close}
                   onEdit={(profile) => setEditing({ profile, focusFingerprint: false })}
+                  onClone={setCloning}
+                  onExportCookies={(profile) => void exportProfileCookies(profile)}
+                  onShare={setGovernanceTarget}
+                  onTransfer={setTransferring}
+                  onClearCache={(profile, scope) => void clearProfileCache(profile, scope)}
+                  onClearCookies={(profile) => void clearProfileCookies(profile)}
                   onViewFingerprint={setViewingFingerprint}
                   onUpgrade={setUpgrading}
                   onShowVersions={setStateVersions}
                   onShowDownloads={setDownloadsProfile}
+                  onOpenNotifications={(profile) => void openNotificationSettings(profile.id)}
                   onBackup={(profile) => setBackup({ mode: 'export', profileId: profile.id })}
                   onDelete={(profile) => void remove(profile)}
+                  onDeletePermanent={(profile) => void deleteActivePermanent(profile)}
                   onSwitchSite={switchSite}
                 />
               ) : (
@@ -955,6 +1055,11 @@ export function ProfilesPage() {
                       </div>
 
                       <div className="profile-tags">
+                        {profile.provisioningMode === 'managed' ? (
+                          <span className="profile-tag managed">托管设备 · {profile.managedDevice?.region ?? '独享IP'}</span>
+                        ) : (
+                          <span className="profile-tag">自定义</span>
+                        )}
                         <span className="profile-tag accent">{profile.platformTag ?? '通用环境'}</span>
                         <span className="profile-tag"><Icon name="globe" size={10} />{proxyLabel(profile.proxyId) ?? '直连'}</span>
                         {profile.backupProxyId && <span className="profile-tag">备用：{proxyLabel(profile.backupProxyId)}</span>}
@@ -1008,14 +1113,27 @@ export function ProfilesPage() {
                           </button>
                         )}
                         <div className="card-more">
-                          {!profile.kernelUpgradeSourceId && profile.status === 'idle' && <button type="button" className="button small" disabled={batchBusy !== null} onClick={() => setUpgrading(profile)}>内核升级</button>}
-                          <button type="button" className="icon-button" aria-label="编辑" title="编辑环境" disabled={batchBusy !== null || pendingLaunches.has(profile.id)} onClick={() => setEditing({ profile, focusFingerprint: false })}><Icon name="pencil" size={14} /></button>
-                          <button type="button" className="icon-button" aria-label={`查看指纹 ${profile.name}`} title="查看 / 更换指纹" disabled={batchBusy !== null} onClick={() => setViewingFingerprint(profile)}><Icon name="shield" size={14} /></button>
-                          <button type="button" className="icon-button" aria-label={`登录态版本 ${profile.name}`} title="登录态版本" disabled={batchBusy !== null} onClick={() => setStateVersions(profile)}><Icon name="scroll" size={14} /></button>
-                          <button type="button" className="icon-button" aria-label={`下载记录 ${profile.name}`} title="下载记录与文件定位" disabled={batchBusy !== null} onClick={() => setDownloadsProfile(profile)}><Icon name="history" size={14} /></button>
-                          {profile.status === 'running' && <button type="button" className="icon-button" aria-label={`网站通知权限 ${profile.name}`} title="按网站管理通知权限" disabled={batchBusy !== null} onClick={() => void openNotificationSettings(profile.id)}><Icon name="bell" size={14} /></button>}
-                          {profile.status === 'running' && <button type="button" className="icon-button" aria-label="加密备份" title="加密备份" disabled={batchBusy !== null} onClick={() => setBackup({ mode: 'export', profileId: profile.id })}><Icon name="download" size={14} /></button>}
-                          {profile.status !== 'running' && profile.status !== 'launching' && <button type="button" className="icon-button danger" aria-label="移入回收站" title="移入回收站" disabled={batchBusy !== null || pendingLaunches.has(profile.id)} onClick={() => void remove(profile)}><Icon name="trash" size={14} /></button>}
+                          <button type="button" className="icon-button" aria-label="编辑" title="修改窗口配置" disabled={batchBusy !== null || pendingLaunches.has(profile.id)} onClick={() => setEditing({ profile, focusFingerprint: false })}><Icon name="pencil" size={14} /></button>
+                          <ProfileActionMenu
+                            profile={profile}
+                            disabled={batchBusy !== null}
+                            launchPending={pendingLaunches.has(profile.id)}
+                            onEdit={(item) => setEditing({ profile: item, focusFingerprint: false })}
+                            onClone={setCloning}
+                            onExportProfile={(item) => setBackup({ mode: 'export', profileId: item.id })}
+                            onExportCookies={(item) => void exportProfileCookies(item)}
+                            onShare={setGovernanceTarget}
+                            onTransfer={setTransferring}
+                            onClearCache={(item, scope) => void clearProfileCache(item, scope)}
+                            onClearCookies={(item) => void clearProfileCookies(item)}
+                            onDelete={(item) => void remove(item)}
+                            onDeletePermanent={(item) => void deleteActivePermanent(item)}
+                            onViewFingerprint={setViewingFingerprint}
+                            onShowVersions={setStateVersions}
+                            onShowDownloads={setDownloadsProfile}
+                            onUpgrade={setUpgrading}
+                            onOpenNotifications={(item) => void openNotificationSettings(item.id)}
+                          />
                         </div>
                       </div>
                     </article>
@@ -1040,6 +1158,21 @@ export function ProfilesPage() {
       </section>
 
       {creating && <CreateProfileDialog onClose={() => setCreating(false)} onCreated={() => { setCreating(false); void refresh(); }} />}
+      <BatchImportStoresDialog
+        open={batchImporting}
+        onClose={() => setBatchImporting(false)}
+        onImported={(count) => {
+          useStore.getState().toast('info', `已批量导入 ${count} 家店铺`);
+          void refresh();
+        }}
+      />
+      {governanceTarget && (
+        <StoreGovernanceDialog
+          profileId={governanceTarget.id}
+          profileName={governanceTarget.name}
+          onClose={() => setGovernanceTarget(null)}
+        />
+      )}
       {columnSettingsOpen && (
         <ProfileColumnSettingsDialog
           columns={columns}
@@ -1059,6 +1192,8 @@ export function ProfilesPage() {
         />
       )}
       {editing && <EditProfileDialog profile={editing.profile} focusFingerprint={editing.focusFingerprint} onClose={() => setEditing(null)} onSaved={() => void refresh()} />}
+      {cloning && <CloneProfileDialog profile={cloning} onClose={() => setCloning(null)} onCloned={() => void refresh()} />}
+      {transferring && <TransferProfileDialog profile={transferring} onClose={() => setTransferring(null)} onTransferred={() => void refresh()} />}
       {viewingFingerprint && (
         <FingerprintProfileDialog
           profile={viewingFingerprint}

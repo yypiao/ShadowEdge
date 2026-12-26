@@ -27,8 +27,41 @@ func (s *Server) requireAuth(w http.ResponseWriter, r *http.Request) (api.AuthCo
 		api.WriteError(w, api.NewError("E_AUTH_SESSION_EXPIRED", "登录凭证无效或已过期"))
 		return api.AuthContext{}, false
 	}
+	rawToken := strings.TrimPrefix(header, "Bearer ")
+
+	// When Eco Platform is enabled and the caller supplies an ES256 token + X-Workspace-ID,
+	// authenticate via central control plane JWKS + shadowedge entitlement check.
+	if s.ecoClient != nil {
+		if ecoClaims, err := s.ecoClient.VerifyAccessToken(r.Context(), rawToken); err == nil {
+			wsID := strings.TrimSpace(r.Header.Get("X-Workspace-ID"))
+			if wsID == "" {
+				wsID = strings.TrimSpace(r.Header.Get("X-Owner-ID"))
+			}
+			if wsID == "" {
+				api.WriteError(w, api.NewError("E_VALIDATION", "缺少 X-Workspace-ID 请求头"))
+				return api.AuthContext{}, false
+			}
+			dec, err := s.ecoClient.ResolveAuthz(r.Context(), ecoClaims.Subject, ecoClaims.SessionID, wsID)
+			if err != nil {
+				api.WriteError(w, api.RetryableError("E_INTERNAL", "统一鉴权服务暂不可用"))
+				return api.AuthContext{}, false
+			}
+			if !dec.Allowed {
+				api.WriteError(w, api.NewError("E_PERMISSION_DENIED", "当前工作区未开通 ShadowEdge 或无权访问: "+dec.DenyReason))
+				return api.AuthContext{}, false
+			}
+			deviceID := strings.TrimSpace(r.Header.Get("X-Device-ID"))
+			return api.AuthContext{
+				UserID:      ecoClaims.Subject,
+				SessionID:   ecoClaims.SessionID,
+				WorkspaceID: wsID,
+				DeviceID:    deviceID,
+			}, true
+		}
+	}
+
 	claims := &authClaims{}
-	token, err := jwt.ParseWithClaims(strings.TrimPrefix(header, "Bearer "), claims,
+	token, err := jwt.ParseWithClaims(rawToken, claims,
 		func(token *jwt.Token) (any, error) { return []byte(s.config.JWTSecret), nil },
 		jwt.WithValidMethods([]string{jwt.SigningMethodHS256.Alg()}))
 	if err != nil || !token.Valid || !validUUID(claims.Subject) || !validUUID(claims.SessionID) ||
@@ -122,8 +155,8 @@ func (s *Server) baseMiddleware(next http.Handler) http.Handler {
 		for _, allowed := range s.config.CORSOrigins {
 			if origin == allowed {
 				w.Header().Set("Access-Control-Allow-Origin", origin)
-				w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type")
-				w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
+				w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Workspace-ID, X-Device-ID, X-Owner-Type, X-Owner-ID, X-Lease-Token")
+				w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
 				w.Header().Add("Vary", "Origin")
 				break
 			}

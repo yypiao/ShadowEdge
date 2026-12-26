@@ -15,9 +15,33 @@
       "types": "./dist/ipc.d.ts",
       "import": "./dist/ipc.js"
     },
+    "./local-bridge": {
+      "types": "./dist/local-bridge.d.ts",
+      "import": "./dist/local-bridge.js"
+    },
+    "./daemon-protocol": {
+      "types": "./dist/daemon-protocol.d.ts",
+      "import": "./dist/daemon-protocol.js"
+    },
+    "./brand": {
+      "types": "./dist/brand.d.ts",
+      "import": "./dist/brand.js"
+    },
+    "./errors": {
+      "types": "./dist/errors.d.ts",
+      "import": "./dist/errors.js"
+    },
+    "./cloud-console": {
+      "types": "./dist/cloud-console.d.ts",
+      "import": "./dist/cloud-console.js"
+    },
     "./profile-appearance": {
       "types": "./dist/profile-appearance.d.ts",
       "import": "./dist/profile-appearance.js"
+    },
+    "./profile-provisioning": {
+      "types": "./dist/profile-provisioning.d.ts",
+      "import": "./dist/profile-provisioning.js"
     },
     "./proxy": {
       "types": "./dist/proxy.d.ts",

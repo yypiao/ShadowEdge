@@ -1,6 +1,6 @@
 import { randomBytes, randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync } from 'node:fs';
-import { join, resolve, sep } from 'node:path';
+import { existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { dirname, join, resolve, sep } from 'node:path';
 import type {
   BrowserProfile,
   BrowserStorageState,
@@ -26,6 +26,7 @@ import type {
   ProxyHealth,
   ProxyResourceRoute,
   ProfileBatchPlatformUpdate,
+  ProfileProxyStatus,
   ProfileUpdateInput,
   RpaRun,
   RpaWorkflow,
@@ -35,6 +36,7 @@ import {
   CURRENT_FINGERPRINT_INJECTION_VERSION,
   CURRENT_FINGERPRINT_PORTRAIT_VERSION,
   CURRENT_PLATFORM_POLICY_CATALOG_VERSION,
+  FREE_CUSTOM_PROFILE_LIMIT,
   compatUpstreamSelection,
   DIRECT_PROXY_ID,
   getBackupUpstreamIds,
@@ -88,12 +90,29 @@ import { runLaunchGate } from './services/launch-gate.js';
 import type { GroupRepository } from './services/group-repository.js';
 import { deleteProfileWithDirectory, managedProfilePath, removeProfileDirectory } from './services/profile-directory.js';
 import {
+  assertManagedProfileDir,
+  buildEmptyCookieState,
+  clearProfileCacheDirectories,
+  clearProfileLocalCookieFiles,
+  replaceStorageCookies,
+  resolveCloneName,
+  serializeProfileCookies,
+} from './services/profile-maintenance.js';
+import {
   mergeProfileTags, normalizeCreateInput, normalizePlatformTag, normalizeStartupUrls, normalizeTags,
   normalizeUpdateInput,
 } from './services/profile-input.js';
 import { checkPlatformRegion, findPlatformSite, listPlatformPolicyCatalog } from './services/platform-policies.js';
 import { captureStorageState, openStartupPages, resolveStartupUrls, restoreOrCheckpointState, restoreSessionStorage, storageStateFailure, trackOpenTabs, trackSessionCookies } from './services/profile-state.js';
 import { captureProfileHistory, restoreProfileHistory } from './services/profile-history.js';
+import {
+  injectTeamBookmarks,
+  mergeStorageCookies,
+  normalizeImportedCookies,
+  prepareSecurityGuardExtension,
+  redactDiagnosticText,
+  type RuntimeSecurityPolicy,
+} from './services/runtime-policy-injector.js';
 import { readDownloadHistory } from './services/download-history.js';
 import { commitKernelUpgrade, prepareKernelUpgrade } from './services/kernel-upgrade.js';
 import { RpaRecorder } from './services/rpa-recorder.js';
@@ -156,6 +175,15 @@ export interface HandlerDeps {
   openArtifact?: (path: string) => Promise<void>;
   /** 日常下载统一保存到系统下载目录下的独立子目录。 */
   downloadsDir?: string;
+  /** 云端启动包临时代理回退解析（LocalBridge 启动云端店铺时由主进程提供）。 */
+  resolveExternalProxy?: (
+    profileId: Uuid,
+    proxyId: Uuid,
+  ) => ResolvedUpstreamProxy | undefined;
+  /** 云端启动实例手动关窗或异常退出时通知 LocalBridge 释放租约。 */
+  onExternalProfileExit?: (profileId: Uuid) => void;
+  /** 将内核代理路由变更同步转发给 LocalBridge。 */
+  onExternalProxyStatus?: (status: ProfileProxyStatus) => void;
   /** 在 Finder/资源管理器中选中具体下载文件；路径由主进程从 History 读取。 */
   revealDownload?: (filePath: string) => Promise<void> | void;
   /** 打开下载目录；测试注入 spy，避免真的弹出系统文件管理器。 */
@@ -310,10 +338,14 @@ export function createDesktopKernel(
       deps.profileRepo.saveProxyResourceRoute(route);
       deps.audit.record('profile:learnProxyResourceRoute', 'profile', route.profileId);
     },
-    onProxyStatus: (status) => deps.emit('proxy:routeChanged', status),
+    onProxyStatus: (status) => {
+      deps.emit('proxy:routeChanged', status);
+      deps.onExternalProxyStatus?.(status);
+    },
     drivers: [new ChromiumCdpDriver(deps.kernelRuntime.driverOptions())],
     onExit: ({ profileId, ...exit }) => {
       onBrowserExit?.(profileId);
+      deps.onExternalProfileExit?.(profileId);
       const profile = deps.profileRepo.get(profileId);
       if (!profile) return;
       deps.profileRepo.save({ ...profile, status: 'idle' });
@@ -321,7 +353,11 @@ export function createDesktopKernel(
       deps.audit.record('profile:exit', 'profile', profileId, exit);
       deps.emit('profile:status', { profileId, status: 'idle' });
     },
-    resolveProxy: async (_profileId, proxyId, upstreamId) => resolveDesktopProxy(deps, proxyId, upstreamId),
+    resolveProxy: async (profileId, proxyId, upstreamId) => {
+      const external = deps.resolveExternalProxy?.(profileId, proxyId);
+      if (external) return external;
+      return resolveDesktopProxy(deps, proxyId, upstreamId);
+    },
   });
 }
 
@@ -629,6 +665,17 @@ export function createHandlers(deps: HandlerDeps): Handlers {
     return profile;
   };
 
+  const assertCustomProfileQuota = (additionalCount = 1): void => {
+    const activeCustomCount = deps.profileRepo.countActiveCustomProfiles();
+    if (activeCustomCount + additionalCount > FREE_CUSTOM_PROFILE_LIMIT) {
+      throw new ShadowEdgeError(
+        'E_CUSTOM_PROFILE_LIMIT_REACHED',
+        `免费版最多支持 ${FREE_CUSTOM_PROFILE_LIMIT} 个自定义环境（当前已用 ${activeCustomCount}/${FREE_CUSTOM_PROFILE_LIMIT}），请购买托管设备（不占额度）或清理闲置自定义环境`,
+        { details: { activeCustomCount, limit: FREE_CUSTOM_PROFILE_LIMIT } },
+      );
+    }
+  };
+
   const requireProfileProxy = (id: Uuid): void => {
     if (id === LOCAL_BACKUP_PROXY_ID) return;
     if (!deps.proxyRepo.get(id)) throw new ShadowEdgeError('E_PROXY_NOT_FOUND', `代理 ${id} 不存在`);
@@ -827,6 +874,7 @@ export function createHandlers(deps: HandlerDeps): Handlers {
       : [];
     const {
       fingerprintOverrides,
+      managedDevice: patchManagedDevice,
       lankunProfileId: patchLankunProfileId,
       tiktokShopId: patchTiktokShopId,
       shopId: patchShopId,
@@ -890,9 +938,20 @@ export function createHandlers(deps: HandlerDeps): Handlers {
     const detachesSite = platformChange === undefined &&
       (hasPlatformTagChange || normalized.startupUrls !== undefined) &&
       !(options.preserveSiteSelection === true && !hasPlatformTagChange);
+    const nextProvisioningMode = normalized.provisioningMode ?? profile.provisioningMode ?? 'custom';
+    if ((profile.provisioningMode ?? 'custom') === 'managed' && nextProvisioningMode === 'custom') {
+      assertCustomProfileQuota(1);
+    }
+    const nextManagedDevice = nextProvisioningMode === 'custom'
+      ? undefined
+      : Object.prototype.hasOwnProperty.call(normalized, 'managedDevice')
+        ? patchManagedDevice ?? undefined
+        : profile.managedDevice;
     const updated: BrowserProfile = {
       ...profile,
       ...profilePatch,
+      provisioningMode: nextProvisioningMode,
+      managedDevice: nextManagedDevice,
       platformTag: platformChange
         ? nextPlatformTag
         : hasPlatformTagChange ? normalized.platformTag ?? undefined : profile.platformTag,
@@ -1041,6 +1100,12 @@ export function createHandlers(deps: HandlerDeps): Handlers {
 
     'profile:create': async (rawInput) => {
       const input = normalizeCreateInput(rawInput);
+      const provisioningMode = input.provisioningMode === 'managed' ? 'managed' : 'custom';
+      if (provisioningMode === 'custom') {
+        assertCustomProfileQuota(1);
+      } else if (!input.managedDevice) {
+        throw new ShadowEdgeError('E_PROFILE_INVALID', '托管模式必须绑定有效的云端托管设备');
+      }
       requireGroup(input.groupId);
       const primaryUpstreamIds = requireProfileRoute(input.proxyId, input.proxyUpstreamIds, '主线路');
       const backupUpstreamIds = requireProfileRoute(
@@ -1080,6 +1145,9 @@ export function createHandlers(deps: HandlerDeps): Handlers {
         groupId: input.groupId,
         tags: input.tags ?? [],
         favorite: false,
+        allowMultiOpen: input.allowMultiOpen ?? true,
+        provisioningMode,
+        managedDevice: provisioningMode === 'managed' ? input.managedDevice : undefined,
         kernel: 'chromium-patched',
         kernelVersion,
         injectionVersion: CURRENT_FINGERPRINT_INJECTION_VERSION,
@@ -1268,6 +1336,9 @@ export function createHandlers(deps: HandlerDeps): Handlers {
       const profile = deps.profileRepo.getIncludingDeleted(id);
       if (!profile) throw new ShadowEdgeError('E_PROFILE_NOT_FOUND', `环境 ${id} 不存在`);
       if (profile.deletedAt) {
+        if ((profile.provisioningMode ?? 'custom') !== 'managed') {
+          assertCustomProfileQuota(1);
+        }
         const now = new Date().toISOString();
         deps.profileRepo.restore(id, now);
         deps.audit.record('profile:restore', 'profile', id);
@@ -1425,6 +1496,58 @@ export function createHandlers(deps: HandlerDeps): Handlers {
         if (kernel.isActive(profile.id)) {
           throw new ShadowEdgeError('E_PROFILE_BUSY', `环境 ${profile.id} 已在运行或启动中`);
         }
+        if (
+          profile.provisioningMode === 'managed' &&
+          profile.managedDevice &&
+          Number.isFinite(Date.parse(profile.managedDevice.expiresAt)) &&
+          Date.parse(profile.managedDevice.expiresAt) <= Date.now()
+        ) {
+          throw new ShadowEdgeError(
+            'E_MANAGED_DEVICE_EXPIRED',
+            '该窗口绑定的托管设备已到期，请续费或更换设备后再启动（为防关联不会回退直连）',
+          );
+        }
+        // 在线状态下校验云端安全启动闸门（店铺锁 / 登录时段 / 新终端审批）；离线时不阻断本地容灾。
+        let runtimePolicy: RuntimeSecurityPolicy | undefined;
+        let teamBookmarks: Array<{ id: string; title: string; url: string; folder: string; sortOrder: number }> = [];
+        let teamExtensionPaths: string[] = [];
+        if (deps.authClient?.getSession()) {
+          try {
+            const gate = await deps.authClient.authorized<{
+              allowed: boolean;
+              disableDevTools?: boolean;
+              urlBlocklist?: string[];
+              urlAllowlist?: string[];
+              domBlockRules?: RuntimeSecurityPolicy['domBlockRules'];
+            }>(`/v1/profiles/${encodeURIComponent(profile.id)}/launch-check`, {
+              method: 'POST',
+            });
+            runtimePolicy = {
+              disableDevTools: Boolean(gate.disableDevTools),
+              urlBlocklist: gate.urlBlocklist ?? [],
+              urlAllowlist: gate.urlAllowlist ?? [],
+              domBlockRules: gate.domBlockRules ?? [],
+            };
+          } catch (gateErr) {
+            if (gateErr instanceof ShadowEdgeError && gateErr.code === 'E_PERMISSION_DENIED') {
+              throw gateErr;
+            }
+          }
+          try {
+            const bmRes = await deps.authClient.authorized<{ bookmarks: typeof teamBookmarks }>('/v1/team/bookmarks');
+            teamBookmarks = bmRes.bookmarks ?? [];
+          } catch {
+            // 离线或未配置时静默跳过
+          }
+          try {
+            const extRes = await deps.authClient.authorized<{ extensions: Array<{ sourceUrl: string; enabled: boolean }> }>('/v1/team/extensions');
+            teamExtensionPaths = (extRes.extensions ?? [])
+              .filter((e) => e.enabled && e.sourceUrl && existsSync(e.sourceUrl))
+              .map((e) => e.sourceUrl);
+          } catch {
+            // 离线或无本地路径时静默跳过
+          }
+        }
         let primaryExitIp: string | undefined;
         await runLaunchGate(
           { profile, ignoreProxyCheck: options.ignoreProxyCheck },
@@ -1455,7 +1578,20 @@ export function createHandlers(deps: HandlerDeps): Handlers {
             await restoreProfileHistory(managedProfilePath(profilesDir, profile.id), pendingState?.history);
             restoredHistoryDirectory = pendingState?.history !== undefined;
           }
-          const result = await kernel.launch(profile, { ...options, primaryExitIp });
+          const profileDir = managedProfilePath(profilesDir, profile.id);
+          const extraArgs = [...(options.extraArgs ?? [])];
+          const extensionDirs = [...teamExtensionPaths];
+          if (runtimePolicy) {
+            const guardDir = prepareSecurityGuardExtension(profileDir, runtimePolicy);
+            if (guardDir) extensionDirs.unshift(guardDir);
+          }
+          if (teamBookmarks.length > 0) {
+            injectTeamBookmarks(profileDir, teamBookmarks);
+          }
+          if (extensionDirs.length > 0) {
+            extraArgs.push(`--load-extension=${extensionDirs.join(',')}`);
+          }
+          const result = await kernel.launch(profile, { ...options, primaryExitIp, extraArgs });
           launchCompleted = true;
           // 同步检查避免在 await 间隙浏览器退出后，又被这里写回 running。
           if (!kernel.isActive(profile.id)) {
@@ -2090,6 +2226,16 @@ export function createHandlers(deps: HandlerDeps): Handlers {
         removedResourceRouteCount: removedRouteCount,
       });
     },
+    'proxy:deleteMany': async ({ proxyIds }) => {
+      if (!Array.isArray(proxyIds) || proxyIds.some((id) => typeof id !== 'string' || !id)) {
+        throw new ShadowEdgeError('E_PROXY_INVALID', '批量删除的代理列表无效');
+      }
+      const ids = [...new Set(proxyIds)];
+      return settleSequential(ids, async (proxyId) => {
+        await handlers['proxy:delete'](proxyId);
+        return { proxyId };
+      });
+    },
     'proxy:check': async (id) => {
       // 手动点检查强制重探；同代理的并发调用仍共享一个在途请求。
       const health = await checkSavedProxy(id);
@@ -2386,6 +2532,401 @@ export function createHandlers(deps: HandlerDeps): Handlers {
     },
     'lankunAgent:unbind': async () => lankunAgent.unbind(),
 
+    'storeGovernance:get': async (profileId) =>
+      authClient().authorized(`/v1/profiles/${encodeURIComponent(profileId)}/governance`),
+    'storeGovernance:save': async (input) =>
+      authClient().authorized(`/v1/profiles/${encodeURIComponent(input.profileId)}/governance`, {
+        method: 'PUT',
+        body: {
+          accountProtection: input.accountProtection,
+          maxConcurrentUsers: input.maxConcurrentUsers,
+        },
+      }),
+    'additionalAccount:list': async (profileId) => {
+      const res = await authClient().authorized<{ accounts: Awaited<ReturnType<Handlers['additionalAccount:list']>> }>(
+        `/v1/profiles/${encodeURIComponent(profileId)}/additional-accounts`,
+      );
+      return res.accounts ?? [];
+    },
+    'additionalAccount:upsert': async (input) =>
+      authClient().authorized(`/v1/profiles/${encodeURIComponent(input.profileId)}/additional-accounts`, {
+        method: 'POST',
+        body: input,
+      }),
+    'additionalAccount:delete': async (input) => {
+      await authClient().authorized(
+        `/v1/profiles/${encodeURIComponent(input.profileId)}/additional-accounts/${encodeURIComponent(input.accountId)}`,
+        { method: 'DELETE' },
+      );
+    },
+    'proxy:listBoundProfiles': async (proxyId) =>
+      authClient().authorized(`/v1/proxies/${encodeURIComponent(proxyId)}/profiles`),
+    'proxy:bindProfiles': async (input) =>
+      authClient().authorized(`/v1/proxies/${encodeURIComponent(input.proxyId)}/bind-profiles`, {
+        method: 'POST',
+        body: {
+          profileIds: input.profileIds,
+          acknowledgeRisk: Boolean(input.acknowledgeRisk),
+        },
+      }),
+    'storeGrant:listByProfile': async (profileId) => {
+      const res = await authClient().authorized<{ grants: Awaited<ReturnType<Handlers['storeGrant:listByProfile']>> }>(
+        `/v1/profiles/${encodeURIComponent(profileId)}/grants`,
+      );
+      return res.grants ?? [];
+    },
+    'storeGrant:grantMembers': async (input) => {
+      const res = await authClient().authorized<{ grants: Awaited<ReturnType<Handlers['storeGrant:grantMembers']>> }>(
+        `/v1/profiles/${encodeURIComponent(input.profileId)}/grants`,
+        {
+          method: 'POST',
+          body: {
+            userIds: input.userIds,
+            includeAdditionalAccounts: input.includeAdditionalAccounts,
+          },
+        },
+      );
+      return res.grants ?? [];
+    },
+    'storeGrant:listByMember': async (userId) => {
+      const res = await authClient().authorized<{ grants: Awaited<ReturnType<Handlers['storeGrant:listByMember']>> }>(
+        `/v1/members/${encodeURIComponent(userId)}/grants`,
+      );
+      return res.grants ?? [];
+    },
+    'storeGrant:grantProfiles': async (input) => {
+      const res = await authClient().authorized<{ grants: Awaited<ReturnType<Handlers['storeGrant:grantProfiles']>> }>(
+        `/v1/members/${encodeURIComponent(input.userId)}/grants`,
+        {
+          method: 'POST',
+          body: {
+            profileIds: input.profileIds,
+            includeAdditionalAccounts: input.includeAdditionalAccounts,
+          },
+        },
+      );
+      return res.grants ?? [];
+    },
+    'profile:getBatchImportTemplate': async () =>
+      '\ufeff所属平台(必填),站点(如US/UK),店铺名称(必填),登录账号,登录密码,二步验证密钥(TOTP),账号保护(true/false),绑定代理ID,授权成员UserID(分号分隔),同时访问人数限制\n'
+      + 'tiktok,UK,英国POP-1号店,seller@example.com,,JBSWY3DPEHPK3PXP,true,,,1\n',
+    'profile:validateBatchImport': async (input) =>
+      authClient().authorized('/v1/profiles/batch-import/validate', {
+        method: 'POST',
+        body: { rows: input.rows },
+      }),
+    'profile:commitBatchImport': async (input) =>
+      authClient().authorized('/v1/profiles/batch-import/commit', {
+        method: 'POST',
+        body: { rows: input.rows },
+      }),
+    'profile:importCookies': async (input) => {
+      const profile = requireProfile(input.profileId);
+      const { cookies, skipped } = normalizeImportedCookies(input.cookiesJson);
+      const existing = deps.storageStateRepo.reveal(profile.id);
+      const mode = input.mode === 'replace' ? 'replace' : 'merge';
+      const nextState = mode === 'replace'
+        ? replaceStorageCookies(existing, cookies)
+        : mergeStorageCookies(existing, cookies);
+      if (kernel.isActive(profile.id) && kernel.supportsAutomationContext(profile.id)) {
+        const context = kernel.getAutomationContext(profile.id);
+        if (mode === 'replace') await context.clearCookies();
+        if (cookies.length > 0) await context.addCookies(cookies);
+      }
+      deps.storageStateRepo.save(profile.id, nextState);
+      deps.storageStateRepo.checkpoint(profile.id, nextState, 'manual');
+      deps.audit.record('profile:import-cookies', 'profile', profile.id, {
+        mode,
+        importedCount: cookies.length,
+        skippedCount: skipped,
+      });
+      return {
+        importedCount: cookies.length,
+        skippedCount: skipped,
+        totalCookies: nextState.cookies.length,
+      };
+    },
+    'profile:exportCookies': async (profileId) => {
+      const profile = requireProfile(profileId);
+      const cookies = kernel.isActive(profileId) && kernel.supportsAutomationContext(profileId)
+        ? await kernel.getAutomationContext(profileId).cookies()
+        : deps.storageStateRepo.reveal(profile.id)?.cookies ?? [];
+      deps.audit.record('profile:export-cookies', 'profile', profile.id, {
+        cookieCount: cookies.length,
+      });
+      return {
+        profileId: profile.id,
+        cookieCount: cookies.length,
+        cookiesJson: serializeProfileCookies(cookies),
+      };
+    },
+    'profile:clearCookies': async (profileId) => {
+      const profile = requireProfile(profileId);
+      const existing = deps.storageStateRepo.reveal(profile.id);
+      let clearedCookies = existing?.cookies.length ?? 0;
+      if (kernel.isActive(profileId) && kernel.supportsAutomationContext(profileId)) {
+        const context = kernel.getAutomationContext(profileId);
+        const liveCookies = await context.cookies();
+        clearedCookies = Math.max(clearedCookies, liveCookies.length);
+        await context.clearCookies();
+      } else {
+        clearProfileLocalCookieFiles(
+          assertManagedProfileDir(profilesDir, profile.storage.userDataDir, profile.id),
+        );
+      }
+      const nextState = buildEmptyCookieState(existing);
+      deps.storageStateRepo.save(profile.id, nextState);
+      deps.storageStateRepo.checkpoint(profile.id, nextState, 'manual');
+      deps.audit.record('profile:clear-cookies', 'profile', profile.id, {
+        clearedCookies,
+      });
+      return { profileId: profile.id, clearedCookies };
+    },
+    'profile:clearCache': async (input) => {
+      const profile = requireProfile(input.profileId);
+      if (input.scope !== 'all' && input.scope !== 'http' && input.scope !== 'site-data') {
+        throw new ShadowEdgeError('E_PROFILE_INVALID', '无效的缓存清理范围');
+      }
+      if (kernel.isActive(profile.id)) {
+        throw new ShadowEdgeError('E_PROFILE_BUSY', '请先停止环境，再清空窗口缓存');
+      }
+      const clearedEntries = clearProfileCacheDirectories(
+        assertManagedProfileDir(profilesDir, profile.storage.userDataDir, profile.id),
+        input.scope,
+      );
+      if (input.scope === 'all' || input.scope === 'site-data') {
+        const existing = deps.storageStateRepo.reveal(profile.id);
+        if (existing) {
+          const preserved = {
+            cookies: existing.cookies,
+            origins: [],
+            ...(existing.openTabs ? { openTabs: existing.openTabs } : {}),
+            ...(existing.history ? { history: existing.history } : {}),
+          };
+          deps.storageStateRepo.save(profile.id, preserved);
+        }
+      }
+      deps.audit.record('profile:clear-cache', 'profile', profile.id, {
+        scope: input.scope,
+        clearedEntries,
+      });
+      return { profileId: profile.id, scope: input.scope, clearedEntries };
+    },
+    'profile:clone': async (input) => {
+      const source = requireProfile(input.profileId);
+      const count = input.count ?? 1;
+      if (!Number.isInteger(count) || count < 1 || count > 20) {
+        throw new ShadowEdgeError('E_PROFILE_INVALID', '克隆数量必须为 1–20 的整数');
+      }
+      // 克隆环境不复用托管独享 IP，按自定义环境创建并校验自定义额度。
+      assertCustomProfileQuota(count);
+      const cloned: BrowserProfile[] = [];
+      for (let index = 0; index < count; index += 1) {
+        const created = await handlers['profile:create']({
+          name: resolveCloneName(source.name, index, count, input.name),
+          appearance: source.appearance,
+          platformTag: source.platformTag,
+          platformSiteId: source.platformSiteId,
+          groupId: source.groupId,
+          tags: [...source.tags],
+          proxyId: source.provisioningMode === 'managed' ? DIRECT_PROXY_ID : (source.proxyId ?? DIRECT_PROXY_ID),
+          proxyUpstreamIds: source.provisioningMode === 'managed' ? [] : getProfileUpstreamIds(source),
+          backupProxyId: source.provisioningMode === 'managed' ? '' : (source.backupProxyId ?? ''),
+          backupProxyUpstreamIds: source.provisioningMode === 'managed' ? [] : getBackupUpstreamIds(source),
+          proxyFailover: source.provisioningMode === 'managed' ? undefined : source.proxyFailover,
+          startupUrls: [...source.startupUrls],
+          notes: source.notes,
+          allowMultiOpen: source.allowMultiOpen ?? true,
+          provisioningMode: 'custom',
+          platform: source.fingerprint.platform,
+          fingerprintSeed: randomUUID(),
+        });
+        cloned.push(created);
+      }
+      deps.audit.record('profile:clone', 'profile', source.id, {
+        count,
+        clonedIds: cloned.map((item) => item.id),
+      });
+      return { profiles: cloned };
+    },
+    'profile:transfer': async (input) => {
+      const profile = requireProfile(input.profileId);
+      const toUserId = input.toUserId.trim();
+      if (!toUserId || toUserId.length > 120) {
+        throw new ShadowEdgeError('E_PROFILE_INVALID', '请提供有效的目标成员 ID');
+      }
+      if (kernel.isActive(profile.id)) {
+        throw new ShadowEdgeError('E_PROFILE_BUSY', '环境仍在运行，请先停止后再转移');
+      }
+      const updated = deps.profileRepo.transferOwner(profile.id, toUserId, new Date().toISOString());
+      if (!updated) {
+        throw new ShadowEdgeError('E_PROFILE_NOT_FOUND', `环境 ${profile.id} 不存在`);
+      }
+      deps.audit.record('profile:transfer', 'profile', profile.id, {
+        fromUserId: profile.ownerId,
+        toUserId,
+      });
+      return updated;
+    },
+
+    'securityPolicy:get': async () => authClient().authorized('/v1/security/policy'),
+    'securityPolicy:save': async (input) =>
+      authClient().authorized('/v1/security/policy', { method: 'PUT', body: input }),
+    'deviceApproval:list': async () => {
+      const res = await authClient().authorized<{ approvals: Awaited<ReturnType<Handlers['deviceApproval:list']>> }>('/v1/security/device-approvals');
+      return res.approvals ?? [];
+    },
+    'deviceApproval:decide': async (input) => {
+      await authClient().authorized(`/v1/security/device-approvals/${encodeURIComponent(input.approvalId)}/decide`, {
+        method: 'POST',
+        body: { decision: input.decision },
+      });
+    },
+    'member:handover': async (input) =>
+      authClient().authorized(`/v1/members/${encodeURIComponent(input.fromUserId)}/handover`, {
+        method: 'POST',
+        body: { toUserId: input.toUserId },
+      }),
+    'teamBookmark:list': async () => {
+      const res = await authClient().authorized<{ bookmarks: Awaited<ReturnType<Handlers['teamBookmark:list']>> }>('/v1/team/bookmarks');
+      return res.bookmarks ?? [];
+    },
+    'teamBookmark:save': async (input) =>
+      authClient().authorized('/v1/team/bookmarks', { method: 'POST', body: input }),
+    'teamBookmark:delete': async (bookmarkId) => {
+      await authClient().authorized(`/v1/team/bookmarks/${encodeURIComponent(bookmarkId)}`, { method: 'DELETE' });
+    },
+    'teamExtension:list': async () => {
+      const res = await authClient().authorized<{ extensions: Awaited<ReturnType<Handlers['teamExtension:list']>> }>('/v1/team/extensions');
+      return res.extensions ?? [];
+    },
+    'teamExtension:save': async (input) =>
+      authClient().authorized('/v1/team/extensions', { method: 'POST', body: input }),
+    'teamExtension:delete': async (extensionId) => {
+      await authClient().authorized(`/v1/team/extensions/${encodeURIComponent(extensionId)}`, { method: 'DELETE' });
+    },
+    'profileLock:get': async (profileId) =>
+      authClient().authorized(`/v1/profiles/${encodeURIComponent(profileId)}/lock`),
+    'profileLock:set': async (input) =>
+      authClient().authorized(`/v1/profiles/${encodeURIComponent(input.profileId)}/lock`, {
+        method: 'PUT',
+        body: { locked: input.locked, reason: input.reason },
+      }),
+    'tempGrant:list': async (profileId) => {
+      const res = await authClient().authorized<{ tempGrants: Awaited<ReturnType<Handlers['tempGrant:list']>> }>(
+        `/v1/profiles/${encodeURIComponent(profileId)}/temp-grants`,
+      );
+      return res.tempGrants ?? [];
+    },
+    'tempGrant:create': async (input) =>
+      authClient().authorized(`/v1/profiles/${encodeURIComponent(input.profileId)}/temp-grants`, {
+        method: 'POST',
+        body: { userId: input.userId, reason: input.reason, durationMinutes: input.durationMinutes },
+      }),
+    'profile:listProxyHistory': async (profileId) => {
+      const res = await authClient().authorized<{ history: Awaited<ReturnType<Handlers['profile:listProxyHistory']>> }>(
+        `/v1/profiles/${encodeURIComponent(profileId)}/proxy-history`,
+      );
+      return res.history ?? [];
+    },
+    'deviceMarket:catalog': async (input) => {
+      const query = input?.platform ? { platform: input.platform } : undefined;
+      const res = await authClient().authorized<{ catalog: Awaited<ReturnType<Handlers['deviceMarket:catalog']>> }>(
+        '/v1/device-market/catalog',
+        { query },
+      );
+      return res.catalog ?? [];
+    },
+    'deviceMarket:listOrders': async () => {
+      const res = await authClient().authorized<{ orders: Awaited<ReturnType<Handlers['deviceMarket:listOrders']>> }>('/v1/device-market/orders');
+      return res.orders ?? [];
+    },
+    'deviceMarket:purchase': async (input) =>
+      authClient().authorized('/v1/device-market/orders', { method: 'POST', body: input }),
+    'deviceMarket:renewProxy': async (input) =>
+      authClient().authorized(`/v1/device-market/proxies/${encodeURIComponent(input.proxyId)}/renew`, {
+        method: 'POST',
+        body: { months: input.months },
+      }),
+
+    'app:exportDiagnostics': async () => {
+      const generatedAt = new Date().toISOString();
+      const kernelStatus = deps.kernelRuntime.getStatus();
+      const profiles = deps.profileRepo.list();
+      const proxies = deps.proxyRepo.list();
+      const recentAudit = deps.audit.list({ limit: 50 });
+      const payload = {
+        generatedAt,
+        appVersion: '0.1.0',
+        platform: process.platform,
+        arch: process.arch,
+        nodeVersion: process.version,
+        kernel: {
+          available: kernelStatus.available,
+          source: kernelStatus.source,
+          executablePath: undefined,
+        },
+        counts: {
+          profiles: profiles.length,
+          proxies: proxies.length,
+          recentAuditEvents: recentAudit.length,
+        },
+        proxies: proxies.map((px) => ({
+          id: px.id,
+          label: px.label,
+          protocol: px.protocol,
+          port: px.port,
+          hasUsername: Boolean(px.username),
+        })),
+        recentAudit,
+      };
+      return {
+        generatedAt,
+        platform: process.platform,
+        arch: process.arch,
+        appVersion: '0.1.0',
+        kernelAvailable: kernelStatus.available,
+        profileCount: profiles.length,
+        proxyCount: proxies.length,
+        recentAuditCount: recentAudit.length,
+        jsonContent: JSON.stringify(payload, null, 2),
+      };
+    },
+    'app:uploadDiagnostics': async (input) => {
+      const diag = await handlers['app:exportDiagnostics'](undefined);
+      const parsedPayload = JSON.parse(diag.jsonContent) as Record<string, unknown>;
+      const logCandidate = join(dirname(profilesDir), 'logs', 'electron.log');
+      let redactedLogTail = '';
+      if (existsSync(logCandidate)) {
+        try {
+          redactedLogTail = redactDiagnosticText(readFileSync(logCandidate, 'utf8'), 200);
+        } catch {
+          redactedLogTail = '';
+        }
+      }
+      const uploadPayload = {
+        ...parsedPayload,
+        redactedLogTail,
+      };
+      const res = await authClient().authorized<{ ticketCode: string; expiresAt: string; sizeBytes: number }>(
+        '/v1/diagnostics/reports',
+        {
+          method: 'POST',
+          body: {
+            appVersion: diag.appVersion,
+            platform: diag.platform,
+            userNote: (input?.userNote ?? '').trim(),
+            payload: uploadPayload,
+          },
+        },
+      );
+      return {
+        ticketCode: res.ticketCode,
+        expiresAt: res.expiresAt,
+        sizeBytes: res.sizeBytes,
+      };
+    },
+
     'app:info': async () => ({ version: '0.1.0', platform: process.platform }),
   };
   // 重启恢复的到期任务必须等 handlers 完整可调用后再启动调度器。
@@ -2401,7 +2942,7 @@ const SYNCED_MUTATION_CHANNELS: ReadonlySet<IpcChannel> = new Set<IpcChannel>([
   'profile:delete', 'profile:restore', 'profile:deletePermanent', 'profile:switchSite', 'profile:import',
   'profile:upsertProxyResourceRoute', 'profile:deleteProxyResourceRoute',
   'workspace:restoreBackup',
-  'proxy:upsert', 'proxy:delete', 'proxy:importBulk', 'clashVerge:selectNode',
+  'proxy:upsert', 'proxy:delete', 'proxy:deleteMany', 'proxy:importBulk', 'clashVerge:selectNode',
   'account:upsert', 'account:delete', 'account:restore', 'account:deletePermanently',
   'rpa:save', 'rpa:delete', 'rpa:setSchedule',
 ]);

@@ -27,6 +27,9 @@ interface ProfileRow {
   group_id: string | null;
   tags: string;
   favorite: number;
+  allow_multi_open: number | null;
+  provisioning_mode: string | null;
+  managed_device: string | null;
   deleted_at: string | null;
   kernel: string;
   fingerprint: string;
@@ -109,6 +112,11 @@ function rowToProfile(row: ProfileRow): BrowserProfile {
     groupId: row.group_id ?? undefined,
     tags: JSON.parse(row.tags || '[]') as string[],
     favorite: row.favorite === 1,
+    allowMultiOpen: row.allow_multi_open === null ? true : row.allow_multi_open !== 0,
+    provisioningMode: row.provisioning_mode === 'managed' ? 'managed' : 'custom',
+    managedDevice: row.managed_device
+      ? JSON.parse(row.managed_device) as BrowserProfile['managedDevice']
+      : undefined,
     deletedAt: row.deleted_at ?? undefined,
     kernel: row.kernel as BrowserProfile['kernel'],
     fingerprint: rowToFingerprint(row),
@@ -292,9 +300,9 @@ export class ProfileRepository {
     };
     this.handle.db
       .prepare(
-        `INSERT INTO profiles (id, display_order, workspace_id, org_id, name, appearance, platform_tag, platform_site_id, lankun_profile_id, tiktok_shop_id, shop_region, platform_policy_version, kernel_version, kernel_upgrade_source_id, injection_version, group_id, tags, favorite, deleted_at, kernel, fingerprint, catalog_version, proxy_id, proxy_upstream_id, proxy_upstream_ids, backup_proxy_id, backup_proxy_upstream_id, backup_proxy_upstream_ids, proxy_failover_enabled,
+        `INSERT INTO profiles (id, display_order, workspace_id, org_id, name, appearance, platform_tag, platform_site_id, lankun_profile_id, tiktok_shop_id, shop_region, platform_policy_version, kernel_version, kernel_upgrade_source_id, injection_version, group_id, tags, favorite, allow_multi_open, provisioning_mode, managed_device, deleted_at, kernel, fingerprint, catalog_version, proxy_id, proxy_upstream_id, proxy_upstream_ids, backup_proxy_id, backup_proxy_upstream_id, backup_proxy_upstream_ids, proxy_failover_enabled,
            owner_id, shared_with, storage, startup_urls, notes, status, last_used_at, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(id) DO UPDATE SET
            display_order=excluded.display_order,
            workspace_id=excluded.workspace_id, org_id=excluded.org_id, name=excluded.name, appearance=excluded.appearance,
@@ -305,7 +313,7 @@ export class ProfileRepository {
            kernel_version=excluded.kernel_version,
            kernel_upgrade_source_id=excluded.kernel_upgrade_source_id,
            injection_version=excluded.injection_version,
-           group_id=excluded.group_id, tags=excluded.tags, favorite=excluded.favorite, deleted_at=excluded.deleted_at, kernel=excluded.kernel, fingerprint=excluded.fingerprint,
+           group_id=excluded.group_id, tags=excluded.tags, favorite=excluded.favorite, allow_multi_open=excluded.allow_multi_open, provisioning_mode=excluded.provisioning_mode, managed_device=excluded.managed_device, deleted_at=excluded.deleted_at, kernel=excluded.kernel, fingerprint=excluded.fingerprint,
            catalog_version=excluded.catalog_version, proxy_id=excluded.proxy_id,
            proxy_upstream_id=excluded.proxy_upstream_id, proxy_upstream_ids=excluded.proxy_upstream_ids,
            backup_proxy_id=excluded.backup_proxy_id, backup_proxy_upstream_id=excluded.backup_proxy_upstream_id,
@@ -334,6 +342,9 @@ export class ProfileRepository {
         profile.groupId ?? null,
         JSON.stringify(profile.tags ?? []),
         profile.favorite ? 1 : 0,
+        profile.allowMultiOpen === false ? 0 : 1,
+        profile.provisioningMode === 'managed' ? 'managed' : 'custom',
+        profile.managedDevice ? JSON.stringify(profile.managedDevice) : null,
         profile.deletedAt ?? null,
         profile.kernel,
         JSON.stringify(profile.fingerprint),
@@ -387,6 +398,21 @@ export class ProfileRepository {
     this.handle.db.prepare(
       "UPDATE profiles SET deleted_at = ?, status = 'idle', updated_at = ? WHERE id = ? AND workspace_id = ? AND deleted_at IS NULL",
     ).run(at, at, id, this.workspaceId);
+  }
+
+  transferOwner(id: Uuid, toUserId: Uuid, at: string): BrowserProfile | undefined {
+    this.handle.db.prepare(
+      'UPDATE profiles SET owner_id = ?, updated_at = ? WHERE id = ? AND workspace_id = ? AND deleted_at IS NULL',
+    ).run(toUserId, at, id, this.workspaceId);
+    return this.get(id);
+  }
+
+  countActiveCustomProfiles(): number {
+    return getRow<{ count: number }>(
+      this.handle.db,
+      "SELECT COUNT(*) AS count FROM profiles WHERE workspace_id = ? AND deleted_at IS NULL AND COALESCE(provisioning_mode, 'custom') != 'managed'",
+      this.workspaceId,
+    )?.count ?? 0;
   }
 
   restore(id: Uuid, at: string): void {

@@ -26,8 +26,12 @@ type Config struct {
 	KernelS3Endpoint         string
 	KernelS3Region           string
 	KernelS3Bucket           string
-	KernelS3AccessKeyID      string
-	KernelS3SecretAccessKey  string
+	KernelS3AccessKeyID       string
+	KernelS3SecretAccessKey   string
+	EcoPlatformEnabled        bool
+	EcoPlatformBaseURL        string
+	EcoPlatformIssuer         string
+	EcoPlatformInternalSecret string
 }
 
 func Load() (Config, error) {
@@ -45,6 +49,10 @@ func Load() (Config, error) {
 		KernelS3Endpoint: os.Getenv("KERNEL_S3_ENDPOINT"), KernelS3Region: os.Getenv("KERNEL_S3_REGION"),
 		KernelS3Bucket: os.Getenv("KERNEL_S3_BUCKET"), KernelS3AccessKeyID: os.Getenv("KERNEL_S3_ACCESS_KEY"),
 		KernelS3SecretAccessKey: os.Getenv("KERNEL_S3_SECRET_KEY"),
+		EcoPlatformEnabled:      boolEnv("ECO_PLATFORM_ENABLED"),
+		EcoPlatformBaseURL:      strings.TrimRight(os.Getenv("ECO_PLATFORM_BASE_URL"), "/"),
+		EcoPlatformIssuer:       strings.TrimRight(os.Getenv("ECO_PLATFORM_ISSUER"), "/"),
+		EcoPlatformInternalSecret: os.Getenv("ECO_PLATFORM_INTERNAL_SECRET"),
 	}
 	if cfg.KernelPublishToken != "" && len(cfg.KernelPublishToken) < 32 {
 		return Config{}, errors.New("KERNEL_PUBLISH_TOKEN 至少需要 32 位；留空则禁用内核发布接口")

@@ -12,11 +12,14 @@ import (
 	"time"
 
 	"github.com/yypiao/ShadowEdge/apps/server/internal/auth"
+	"github.com/yypiao/ShadowEdge/apps/server/internal/cloud"
 	"github.com/yypiao/ShadowEdge/apps/server/internal/config"
+	"github.com/yypiao/ShadowEdge/apps/server/internal/ecoauth"
 	"github.com/yypiao/ShadowEdge/apps/server/internal/httpapi"
 	"github.com/yypiao/ShadowEdge/apps/server/internal/kernelrelease"
 	"github.com/yypiao/ShadowEdge/apps/server/internal/mail"
 	"github.com/yypiao/ShadowEdge/apps/server/internal/organization"
+	"github.com/yypiao/ShadowEdge/apps/server/internal/publish"
 	"github.com/yypiao/ShadowEdge/apps/server/internal/store"
 	syncservice "github.com/yypiao/ShadowEdge/apps/server/internal/sync"
 )
@@ -46,9 +49,14 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	cloudVault, err := cloud.NewSecretVault(cfg.SyncMasterKey, cfg.JWTSecret)
+	if err != nil {
+		return err
+	}
 	authService := auth.NewService(db, mail.NewSMTP(cfg.SMTPURL, cfg.MailFrom), cfg)
 	syncService := syncservice.NewService(db, keyVault)
 	organizationService := organization.NewService(db)
+	cloudService := cloud.NewService(db, cloudVault).WithLegacyKeyOpener(keyVault)
 	s3Signer, err := kernelrelease.NewS3Signer(kernelrelease.S3Config{
 		Endpoint: cfg.KernelS3Endpoint, Region: cfg.KernelS3Region, Bucket: cfg.KernelS3Bucket,
 		AccessKeyID: cfg.KernelS3AccessKeyID, SecretAccessKey: cfg.KernelS3SecretAccessKey,
@@ -61,9 +69,16 @@ func run() error {
 		kernelSigner = s3Signer
 	}
 	kernelReleaseService := kernelrelease.NewService(kernelrelease.NewSQLStore(db), cfg.KernelInternalUserIDs, kernelSigner)
+	publishService := publish.NewService(db)
+	apiServer := httpapi.NewServer(cfg, authService, syncService, organizationService, kernelReleaseService).
+		WithCloudService(cloudService).
+		WithPublishService(publishService)
+	if cfg.EcoPlatformEnabled && cfg.EcoPlatformBaseURL != "" {
+		apiServer.WithEcoClient(ecoauth.NewClient(cfg.EcoPlatformBaseURL, cfg.EcoPlatformIssuer, cfg.EcoPlatformInternalSecret))
+	}
 	server := &http.Server{
 		Addr:              fmt.Sprintf("0.0.0.0:%d", cfg.Port),
-		Handler:           httpapi.NewServer(cfg, authService, syncService, organizationService, kernelReleaseService).Handler(),
+		Handler:           apiServer.Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       60 * time.Second,
 		WriteTimeout:      60 * time.Second,

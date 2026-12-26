@@ -1,10 +1,10 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { connect } from 'node:net';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { delimiter, join } from 'node:path';
 import { createServer } from 'node:net';
 import { dump, load } from 'js-yaml';
 import type { ClashVergeNode, ProxyCredential } from '@shadowedge/core';
@@ -89,6 +89,29 @@ export async function listClashVergeNodes(configPath: string): Promise<ClashVerg
     name: node.name as string,
     type: node.type as string,
   }));
+}
+
+/** 读取本机 Clash Verge 中指定单节点的完整配置 JSON（不含整份订阅），供加密上云跨机复用。 */
+export async function readClashVergeNodeConfig(configPath: string, nodeName: string): Promise<string> {
+  const config = await readConfiguration(configPath);
+  const node = nodesFromConfiguration(config).find((item) => item.name === nodeName);
+  if (!node) {
+    throw new ShadowEdgeError('E_PROXY_NOT_FOUND', `Clash Verge 节点「${nodeName}」已不存在，请重新选择`);
+  }
+  return JSON.stringify(node);
+}
+
+function parseNodeConfigJson(nodeConfigJson: string): UnknownRecord {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(nodeConfigJson);
+  } catch (error) {
+    throw providerError('云端 Clash 节点配置格式无效', error);
+  }
+  if (!isRecord(parsed) || typeof parsed.name !== 'string' || typeof parsed.type !== 'string' || !parsed.name.trim()) {
+    throw providerError('云端 Clash 节点配置缺少有效的 name 或 type 字段');
+  }
+  return parsed;
 }
 
 /** ID 只由节点名派生；服务器、UUID、密码和订阅地址均不进入 ShadowEdge 数据库。 */
@@ -180,30 +203,57 @@ export class MihomoRouteManager {
     return listClashVergeNodes(this.options.configPath);
   }
 
+  exportNodeConfig(nodeName: string): Promise<string> {
+    return readClashVergeNodeConfig(this.options.configPath, nodeName);
+  }
+
   async acquire(nodeName: string): Promise<MihomoRouteLease> {
+    return this.acquireWithKey(nodeName, async () => {
+      const config = await readConfiguration(this.options.configPath);
+      const node = nodesFromConfiguration(config).find((item) => item.name === nodeName);
+      if (!node) throw new ShadowEdgeError('E_PROXY_NOT_FOUND', `Clash Verge 节点「${nodeName}」已不存在，请重新选择`);
+      return node;
+    });
+  }
+
+  /**
+   * 直接按云端加密同步下来的单节点 JSON 配置启动独立 Mihomo 路由，
+   * 不依赖当前电脑是否安装 Clash Verge 或同步订阅。
+   */
+  async acquireNodeConfig(routeKey: string, nodeConfigJson: string): Promise<MihomoRouteLease> {
+    const node = parseNodeConfigJson(nodeConfigJson);
+    const digest = createHash('sha256').update(nodeConfigJson).digest('hex').slice(0, 12);
+    const cacheKey = `cloud:${routeKey}:${digest}`;
+    return this.acquireWithKey(cacheKey, async () => node);
+  }
+
+  private async acquireWithKey(
+    cacheKey: string,
+    loadNode: () => Promise<UnknownRecord>,
+  ): Promise<MihomoRouteLease> {
     if (this.closed) throw providerError('Clash Verge 路由管理器已关闭');
-    const existing = this.routes.get(nodeName);
+    const existing = this.routes.get(cacheKey);
     if (existing) {
-      if (!existing.alive) throw providerError(`Clash 节点「${nodeName}」路由已退出，请重启环境`);
+      if (!existing.alive) throw providerError(`Clash 节点路由已退出，请重启环境`);
       existing.refs += 1;
       return this.lease(existing);
     }
-    let starting = this.pending.get(nodeName);
+    let starting = this.pending.get(cacheKey);
     if (!starting) {
-      starting = this.start(nodeName);
-      this.pending.set(nodeName, starting);
+      starting = this.startNode(cacheKey, loadNode);
+      this.pending.set(cacheKey, starting);
     }
     let entry: RouteEntry;
     try {
       entry = await starting;
     } finally {
-      if (this.pending.get(nodeName) === starting) this.pending.delete(nodeName);
+      if (this.pending.get(cacheKey) === starting) this.pending.delete(cacheKey);
     }
     if (this.closed) {
       await stopEntry(entry);
       throw providerError('Clash Verge 路由管理器已关闭');
     }
-    const current = this.routes.get(nodeName);
+    const current = this.routes.get(cacheKey);
     if (current) {
       current.refs += 1;
       // 并发启动只保留先登记的实例，多余实例立即回收。
@@ -211,7 +261,7 @@ export class MihomoRouteManager {
       return this.lease(current);
     }
     entry.refs = 1;
-    this.routes.set(nodeName, entry);
+    this.routes.set(cacheKey, entry);
     return this.lease(entry);
   }
 
@@ -246,21 +296,53 @@ export class MihomoRouteManager {
     };
   }
 
-  private async start(nodeName: string): Promise<RouteEntry> {
-    const config = await readConfiguration(this.options.configPath);
-    const node = nodesFromConfiguration(config).find((item) => item.name === nodeName);
-    if (!node) throw new ShadowEdgeError('E_PROXY_NOT_FOUND', `Clash Verge 节点「${nodeName}」已不存在，请重新选择`);
-    if (!existsSync(this.options.binaryPath)) {
-      throw providerError('未找到 Mihomo 可执行文件，请确认 Clash Verge 已安装');
+  private async startNode(
+    label: string,
+    loadNode: () => Promise<UnknownRecord>,
+  ): Promise<RouteEntry> {
+    const node = await loadNode();
+    const nodeName = String(node.name);
+    const binaryPath = resolveMihomoBinaryPath({
+      binaryPath: this.options.binaryPath,
+      dataDir: this.options.dataDir,
+    });
+    if (!binaryPath) {
+      throw providerError(
+        '未找到 Mihomo 内核可执行文件（可内置到客户端 bin 目录、配置 SHADOWEDGE_MIHOMO_BINARY 或安装 Clash Verge）',
+      );
     }
     const port = await reservePort();
     const routesDir = join(this.options.dataDir, 'mihomo-routes');
     await mkdir(routesDir, { recursive: true, mode: 0o700 });
     const home = await mkdtemp(join(routesDir, 'route-'));
-    const child = spawn(this.options.binaryPath,
-      this.options.argumentsFor?.(home) ?? ['-d', home, '-f', '/dev/stdin'], {
-        stdio: ['pipe', 'pipe', 'pipe'],
-      });
+    const generated = dump({
+      'mixed-port': port,
+      'allow-lan': false,
+      'bind-address': '127.0.0.1',
+      mode: 'rule',
+      'log-level': 'warning',
+      ipv6: false,
+      proxies: [node],
+      // 固定内部策略名，避免节点名中的逗号或规则语法字符改变路由含义。
+      'proxy-groups': [{ name: 'ShadowEdge', type: 'select', proxies: [nodeName] }],
+      rules: ['MATCH,ShadowEdge'],
+    }, { noRefs: true, lineWidth: -1 });
+
+    const useTempConfigFile = process.platform === 'win32' && !this.options.argumentsFor;
+    const tempConfigPath = useTempConfigFile ? join(home, 'config.yaml') : undefined;
+    if (tempConfigPath) {
+      await writeFile(tempConfigPath, generated, { encoding: 'utf8', mode: 0o600 });
+    }
+
+    const args = this.options.argumentsFor
+      ? this.options.argumentsFor(home)
+      : tempConfigPath
+        ? ['-d', home, '-f', tempConfigPath]
+        : ['-d', home, '-f', '/dev/stdin'];
+
+    const child = spawn(binaryPath, args, {
+      stdio: ['pipe', 'pipe', 'pipe'],
+    });
     const entry: RouteEntry = {
       endpoint: { protocol: 'http', host: '127.0.0.1', port }, child, home, refs: 0, alive: true,
     };
@@ -270,35 +352,77 @@ export class MihomoRouteManager {
     child.stdout?.resume();
     child.stderr?.resume();
     try {
-      const generated = dump({
-        'mixed-port': port,
-        'allow-lan': false,
-        'bind-address': '127.0.0.1',
-        mode: 'rule',
-        'log-level': 'warning',
-        ipv6: false,
-        proxies: [node],
-        // 固定内部策略名，避免节点名中的逗号或规则语法字符改变路由含义。
-        'proxy-groups': [{ name: 'ShadowEdge', type: 'select', proxies: [nodeName] }],
-        rules: ['MATCH,ShadowEdge'],
-      }, { noRefs: true, lineWidth: -1 });
-      if (!child.stdin) throw new Error('Mihomo 配置输入通道不可用');
-      child.stdin.on('error', () => undefined);
-      child.stdin.end(generated);
+      if (!tempConfigPath) {
+        if (!child.stdin) throw new Error('Mihomo 配置输入通道不可用');
+        child.stdin.on('error', () => undefined);
+        child.stdin.end(generated);
+      }
       await waitForPort(child, port, this.options.startupTimeoutMs ?? 10_000);
       return entry;
     } catch (error) {
       await stopEntry(entry).catch(() => undefined);
-      throw providerError(`Clash 节点「${nodeName}」独立路由启动失败`, error);
+      throw providerError(`Clash 节点「${nodeName || label}」独立路由启动失败`, error);
     }
   }
 }
 
 export function defaultClashVergeConfigPath(): string {
+  if (process.platform === 'win32') {
+    const appData = process.env.APPDATA ?? join(homedir(), 'AppData', 'Roaming');
+    return join(appData, 'io.github.clash-verge-rev.clash-verge-rev', 'clash-verge.yaml');
+  }
+  if (process.platform === 'linux') {
+    const xdg = process.env.XDG_CONFIG_HOME ?? join(homedir(), '.config');
+    return join(xdg, 'io.github.clash-verge-rev.clash-verge-rev', 'clash-verge.yaml');
+  }
   return join(homedir(), 'Library', 'Application Support',
     'io.github.clash-verge-rev.clash-verge-rev', 'clash-verge.yaml');
 }
 
+export function resolveMihomoBinaryPath(options?: {
+  binaryPath?: string;
+  dataDir?: string;
+  env?: NodeJS.ProcessEnv;
+  platform?: NodeJS.Platform;
+}): string | undefined {
+  const env = options?.env ?? process.env;
+  const platform = options?.platform ?? process.platform;
+  const exeName = platform === 'win32' ? 'mihomo.exe' : 'mihomo';
+  const candidates: string[] = [];
+
+  if (options?.binaryPath?.trim()) candidates.push(options.binaryPath.trim());
+  if (env.SHADOWEDGE_MIHOMO_BINARY?.trim()) candidates.push(env.SHADOWEDGE_MIHOMO_BINARY.trim());
+  if (options?.dataDir) {
+    candidates.push(join(options.dataDir, 'bin', exeName));
+  }
+  const resourcesPath = (process as NodeJS.Process & { resourcesPath?: string }).resourcesPath;
+  if (resourcesPath) {
+    candidates.push(join(resourcesPath, 'bin', exeName));
+  }
+  const pathDirs = (env.PATH ?? '').split(delimiter).filter(Boolean);
+  for (const dir of pathDirs) {
+    candidates.push(join(dir, exeName));
+  }
+  if (platform === 'darwin') {
+    candidates.push('/Applications/Clash Verge.app/Contents/MacOS/verge-mihomo');
+  } else if (platform === 'win32') {
+    const programFiles = env.ProgramFiles ?? 'C:\\Program Files';
+    const localAppData = env.LOCALAPPDATA ?? join(homedir(), 'AppData', 'Local');
+    candidates.push(join(programFiles, 'Clash Verge', 'verge-mihomo.exe'));
+    candidates.push(join(localAppData, 'Programs', 'Clash Verge', 'verge-mihomo.exe'));
+  } else {
+    candidates.push('/usr/bin/verge-mihomo', '/usr/local/bin/mihomo');
+  }
+
+  for (const candidate of candidates) {
+    if (candidate && existsSync(candidate)) return candidate;
+  }
+  return undefined;
+}
+
 export function defaultMihomoBinaryPath(): string {
-  return '/Applications/Clash Verge.app/Contents/MacOS/verge-mihomo';
+  return resolveMihomoBinaryPath()
+    ?? (process.platform === 'win32'
+      ? join(process.env.ProgramFiles ?? 'C:\\Program Files', 'Clash Verge', 'verge-mihomo.exe')
+      : '/Applications/Clash Verge.app/Contents/MacOS/verge-mihomo');
 }
