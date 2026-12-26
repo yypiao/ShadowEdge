@@ -12,7 +12,18 @@ import { BRAND } from './brand.js';
  * 在普通浏览器直接打开时优雅降级为纯云端管理模式。
  */
 export function getLocalBridge(): JueJieBridge | undefined {
-  return typeof window !== 'undefined' ? window.juejieBridge : undefined;
+  if (typeof window === 'undefined') return undefined;
+  if (window.juejieBridge) return window.juejieBridge;
+  // 当以同源 iframe 嵌入在统一工作台（https://b.lankun.xyz/browser/*）且宿主为桌面端壳时，
+  // 自动复用顶层窗口注入的 window.parent.juejieBridge。
+  try {
+    if (window.parent && window.parent !== window && window.parent.juejieBridge) {
+      return window.parent.juejieBridge;
+    }
+  } catch {
+    // 跨域宿主时忽略，优雅降级为纯网页模式
+  }
+  return undefined;
 }
 
 export function requireLocalBridge(): JueJieBridge {

@@ -4,6 +4,14 @@
 
 ## 0. 铁律
 
+0. **桌面端极薄外壳边界（禁止再往应用端写业务管理功能）**：
+   - `apps/desktop` 仅定位为**「极薄单窗口外壳 + 本机反检测浏览器内核 / 代理链 / LocalBridge 引擎」**，启动默认直接加载统一云端首页 `https://b.lankun.xyz/`（见 `apps/desktop/src/main/services/console-origin.ts`）。
+   - **严禁在 `apps/desktop/src/renderer` 新增或扩展任何业务管理 UI**（包括但不限于：登录/注册页、工作区/团队成员管理、套餐/权益/兑换码、算力/账单、反馈工单、代理/设备列表的新管理页或通用 SaaS 菜单）。
+   - 所有新增功能的正确归属：
+     - **客户侧统一工作台 / 导航壳 / 业务管理页面** → `lankun` 仓库（`apps/lankun/web`，线上 `https://b.lankun.xyz/`）
+     - **统一账号 / 工作区 / 团队成员 / 权益 / 算力 / 运营后台** → `eco-platform` 仓库
+     - **指纹浏览器 Web 控制台（以同源子路径 `/shadowedge-console/` 嵌入 `b.lankun.xyz/browser/*`）** → `apps/web`（仅限设备、代理、租约、风控审计等浏览器垂直视图）
+     - **本机内核启动、指纹防检测、多跳代理、LocalBridge IPC、RPA 执行** → `packages/*` 与 `apps/desktop/src/main`
 1. **`packages/core` 是唯一事实来源。** 任何跨模块的数据结构、错误码、IPC 通道，必须先在 `core` 中定义，再被其他包引用。禁止在 app 层就地定义领域类型。
 2. **禁止绕过类型系统。** 不允许 `any`、`as unknown as X`、`@ts-ignore`。确实需要逃逸时，写 `// SAFETY: <原因>` 并说明为什么类型系统无法表达。
 3. **渲染进程零特权。** React 层不得引入 `node:*`、`electron` 主进程模块或直接发起网络请求。所有能力经 `IpcApi` 白名单通道。

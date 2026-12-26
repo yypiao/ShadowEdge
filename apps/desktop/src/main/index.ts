@@ -152,7 +152,8 @@ function createWindow(): void {
     return { action: 'deny' };
   });
 
-  const target = resolveConsoleLoadUrl(process.env);
+  // 桌面端默认直接打开统一云端首页（https://b.lankun.xyz/），本地调试旧渲染层可设 SHADOWEDGE_USE_BUNDLED_UI=1。
+  const target = resolveConsoleLoadUrl(process.env, { defaultRemote: true });
   allowedBridgeOrigins = target.allowedOrigins;
 
   // 防止持有 LocalBridge 的主窗口被导航到非白名单第三方站点。

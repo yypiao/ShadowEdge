@@ -1,13 +1,20 @@
 import { DEFAULT_BRAND, ShadowEdgeError } from '@shadowedge/core';
 
 export const DEFAULT_LOCAL_RENDERER_SCHEME = 'seapp';
+/** 桌面端极薄外壳默认加载的统一云端首页（蓝鲲 AI + 指纹浏览器一体化工作台）。 */
+export const DEFAULT_UNIFIED_CONSOLE_URL = 'https://b.lankun.xyz/';
 
 /**
  * 解析并校验控制台加载目标。
- * - 当设置 SHADOWEDGE_CONSOLE_URL 时，Electron 作为极薄单窗口外壳直接加载远程 Web 控制台；
- * - 未设置时回退内置渲染层，确保存量开发流程与单测继续兼容。
+ * - 优先使用 SHADOWEDGE_CONSOLE_URL 指定的远程控制台；
+ * - 若显式设置了 SHADOWEDGE_USE_BUNDLED_UI=1 或本地 Vite 开发地址 ELECTRON_RENDERER_URL，则回退本地渲染层；
+ * - 正式打包版（或开启 defaultRemote）默认直接加载统一云端首页 DEFAULT_UNIFIED_CONSOLE_URL；
+ * - 未传 options 且无环境变量时保持回退内置渲染层，确保历史单测兼容。
  */
-export function resolveConsoleLoadUrl(env: NodeJS.ProcessEnv): {
+export function resolveConsoleLoadUrl(
+  env: NodeJS.ProcessEnv,
+  options?: { defaultRemote?: boolean },
+): {
   mode: 'remote-web' | 'bundled-local';
   url: string;
   allowedOrigins: ReadonlySet<string>;
@@ -25,6 +32,17 @@ export function resolveConsoleLoadUrl(env: NodeJS.ProcessEnv): {
   const remoteRaw = env.SHADOWEDGE_CONSOLE_URL?.trim();
   if (remoteRaw) {
     const parsed = parseTrustedConsoleUrl(remoteRaw);
+    allowed.add(parsed.origin);
+    return {
+      mode: 'remote-web',
+      url: parsed.toString(),
+      allowedOrigins: allowed,
+    };
+  }
+
+  const forceBundled = env.SHADOWEDGE_USE_BUNDLED_UI?.trim() === '1';
+  if (!forceBundled && !devRenderer && options?.defaultRemote) {
+    const parsed = parseTrustedConsoleUrl(DEFAULT_UNIFIED_CONSOLE_URL);
     allowed.add(parsed.origin);
     return {
       mode: 'remote-web',

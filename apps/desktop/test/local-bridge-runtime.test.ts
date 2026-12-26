@@ -37,6 +37,17 @@ describe('console-origin 白名单与极薄外壳安全校验', () => {
     expect(isAllowedBridgeSenderUrl('seapp://app/index.html', res.allowedOrigins)).toBe(true);
   });
 
+  it('开启 defaultRemote 时默认加载统一云端首页 https://b.lankun.xyz/', () => {
+    const res = resolveConsoleLoadUrl({}, { defaultRemote: true });
+    expect(res.mode).toBe('remote-web');
+    expect(res.url).toBe('https://b.lankun.xyz/');
+    expect(isAllowedBridgeSenderUrl('https://b.lankun.xyz/browser/profiles', res.allowedOrigins)).toBe(
+      true,
+    );
+    const bundled = resolveConsoleLoadUrl({ SHADOWEDGE_USE_BUNDLED_UI: '1' }, { defaultRemote: true });
+    expect(bundled.mode).toBe('bundled-local');
+  });
+
   it('断网兜底页包含安全转义后的重连地址与运行中设备数', () => {
     const dataUrl = buildOfflineFallbackHtml('https://app.juejie.cloud/?a=1&b=2', 3);
     expect(dataUrl.startsWith('data:text/html')).toBe(true);
