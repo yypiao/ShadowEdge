@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "JueJie Local Engine Bridge",
   "short_name": "JueJie Bridge",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "钧界 JueJie 官方内置引擎桥接扩展，连接云端指挥台与本机隔离守护进程。",
   "icons": {
     "16": "icons/16.png",
