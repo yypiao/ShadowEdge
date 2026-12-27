@@ -124,13 +124,28 @@ function ensureNativePort() {
   return host;
 }
 
+function resolveSenderOrigin(sender) {
+  if (sender && typeof sender.origin === 'string' && sender.origin && sender.origin !== 'null') {
+    return sender.origin;
+  }
+  const candidateUrl = (sender && sender.url) || (sender && sender.tab && sender.tab.url) || '';
+  if (candidateUrl) {
+    try {
+      return new URL(candidateUrl).origin;
+    } catch {
+      return '';
+    }
+  }
+  return '';
+}
+
 chrome.runtime.onConnect.addListener((port) => {
   if (port.name !== 'juejie-console') {
     port.disconnect();
     return;
   }
 
-  const origin = port.sender?.origin;
+  const origin = resolveSenderOrigin(port.sender);
   if (!origin || !ALLOWED_ORIGINS.has(origin)) {
     port.disconnect();
     return;
