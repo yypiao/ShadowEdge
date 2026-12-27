@@ -960,3 +960,13 @@ html[data-theme='daylight'] .btip-bubble {
 [data-embed="1"] .page-canvas {
   padding-top: 20px;
 }
+
+[data-embed="1"] .content-scroll {
+  padding: 18px 22px 64px !important;
+}
+
+[data-embed="1"] .content-wrap {
+  max-width: none !important;
+  width: 100% !important;
+  margin: 0 !important;
+}

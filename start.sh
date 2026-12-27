@@ -26,7 +26,13 @@ fi
 
 export SHADOWEDGE_CONSOLE_URL="${SHADOWEDGE_CONSOLE_URL:-https://b.lankun.xyz/}"
 
+# 关闭旧的 JueJie 主控浏览器与守护进程，确保 Chromium 重新加载最新的桥接扩展 manifest.json
+pkill -f "\.juejie-console-app/JueJie\.app/Contents/MacOS/Chromium" 2>/dev/null || true
+sleep 0.5
+
 cd "$ROOT_DIR"
+"${PNPM[@]}" --filter @shadowedge/daemon exec node dist/cli.js stop-daemon >/dev/null 2>&1 || true
+
 if (( BUILD_FIRST )); then
   echo "[JueJie] 构建新版钧界守护进程与内核桥接…"
   "${PNPM[@]}" build:daemon
