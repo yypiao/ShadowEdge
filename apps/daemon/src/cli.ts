@@ -4,7 +4,10 @@ import { dirname, join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { probeDaemonSocket, readDaemonToken } from './daemon-server.js';
-import { launchConsoleChromium } from './chromium-launcher.js';
+import {
+  launchConsoleChromium,
+  resolveConsoleChromiumExecutable,
+} from './chromium-launcher.js';
 import { installNativeMessagingHost } from './native-manifest.js';
 import { resolveDaemonDataDir, resolveDaemonPaths } from './paths.js';
 
@@ -72,6 +75,7 @@ async function main(): Promise<void> {
       nativeHostScriptPath: nativeHostEntry,
       daemonEntryScriptPath: daemonEntry,
       allowedOriginsEnv: process.env.SHADOWEDGE_BRIDGE_ALLOWED_ORIGINS,
+      kernelExecutableEnv: process.env.SHADOWEDGE_KERNEL_EXECUTABLE,
     });
     console.log(JSON.stringify(installed, null, 2));
     return;
@@ -99,11 +103,13 @@ async function main(): Promise<void> {
   }
 
   if (cmd === 'launch-console') {
+    const executablePath = resolveConsoleChromiumExecutable(dataDir, undefined, process.env);
     const installed = installNativeMessagingHost({
       paths,
       nativeHostScriptPath: nativeHostEntry,
       daemonEntryScriptPath: daemonEntry,
       allowedOriginsEnv: process.env.SHADOWEDGE_BRIDGE_ALLOWED_ORIGINS,
+      kernelExecutableEnv: process.env.SHADOWEDGE_KERNEL_EXECUTABLE,
     });
     const daemon = await ensureDaemonRunning(dataDir);
     const consoleUrl =
@@ -114,6 +120,7 @@ async function main(): Promise<void> {
       consoleUrl,
       extensionDir,
       paths,
+      executablePath,
       remoteDebuggingPort: Number.isFinite(debugPort) && debugPort > 0 ? debugPort : undefined,
       detached: true,
     });

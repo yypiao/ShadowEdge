@@ -149,11 +149,27 @@ function ensureBrandedConsoleApp(executablePath: string, consoleUserDataDir: str
   }
 }
 
-export function resolveConsoleChromiumExecutable(
+export function defaultWorkspaceKernelCandidates(): string[] {
+  const currentDir = dirname(fileURLToPath(import.meta.url));
+  if (process.platform === 'darwin') {
+    return [
+      '/Volumes/ChromiumBuild/chromium/src/out/ShadowEdge/Chromium.app/Contents/MacOS/Chromium',
+      resolve(currentDir, '../../desktop/build/kernel/Chromium.app/Contents/MacOS/Chromium'),
+      resolve(currentDir, '../../../apps/desktop/build/kernel/Chromium.app/Contents/MacOS/Chromium'),
+    ];
+  }
+  const bin = process.platform === 'win32' ? 'chrome.exe' : 'chrome';
+  return [
+    resolve(currentDir, '../../desktop/build/kernel', bin),
+    resolve(currentDir, '../../../apps/desktop/build/kernel', bin),
+  ];
+}
+
+function resolveConfiguredOrManagedKernelExecutable(
   dataDir: string,
   explicit?: string,
   env: NodeJS.ProcessEnv = process.env,
-): string {
+): string | undefined {
   if (isUsableExecutable(explicit)) return resolve(explicit);
   if (isUsableExecutable(env.SHADOWEDGE_KERNEL_EXECUTABLE)) {
     return resolve(env.SHADOWEDGE_KERNEL_EXECUTABLE);
@@ -183,6 +199,40 @@ export function resolveConsoleChromiumExecutable(
           process.platform === 'win32' ? 'chrome.exe' : 'chrome',
         );
   if (isUsableExecutable(currentKernel)) return currentKernel;
+
+  return undefined;
+}
+
+/**
+ * 仅当未配置显式环境变量、kernel-runtime.json 与受管 kernels/current 时，
+ * 回退发现仓库内暂存或外置构建盘的本地内核，避免覆盖已安装的受管版本。
+ */
+export function resolveFallbackWorkspaceKernelExecutable(
+  dataDir: string,
+  env: NodeJS.ProcessEnv = process.env,
+  fallbackCandidates: readonly string[] = defaultWorkspaceKernelCandidates(),
+): string | undefined {
+  if (resolveConfiguredOrManagedKernelExecutable(dataDir, undefined, env)) {
+    return undefined;
+  }
+  for (const candidate of fallbackCandidates) {
+    if (isUsableExecutable(candidate)) return resolve(candidate);
+  }
+  return undefined;
+}
+
+export function resolveConsoleChromiumExecutable(
+  dataDir: string,
+  explicit?: string,
+  env: NodeJS.ProcessEnv = process.env,
+  fallbackCandidates: readonly string[] = defaultWorkspaceKernelCandidates(),
+): string {
+  const configured = resolveConfiguredOrManagedKernelExecutable(dataDir, explicit, env);
+  if (configured) return configured;
+
+  for (const candidate of fallbackCandidates) {
+    if (isUsableExecutable(candidate)) return resolve(candidate);
+  }
 
   throw new ShadowEdgeError(
     'E_KERNEL_NOT_INSTALLED',

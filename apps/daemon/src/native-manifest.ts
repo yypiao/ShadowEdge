@@ -15,6 +15,7 @@ export interface NativeManifestInstallOptions {
   daemonEntryScriptPath?: string;
   nodeExecutablePath?: string;
   allowedOriginsEnv?: string;
+  kernelExecutableEnv?: string;
   extraManifestDirs?: string[];
   includeSystemDirs?: boolean;
   extensionId?: string;
@@ -69,6 +70,9 @@ export function installNativeMessagingHost(
       ...(options.allowedOriginsEnv
         ? [`set SHADOWEDGE_BRIDGE_ALLOWED_ORIGINS=${options.allowedOriginsEnv}`]
         : []),
+      ...(options.kernelExecutableEnv
+        ? [`set SHADOWEDGE_KERNEL_EXECUTABLE=${options.kernelExecutableEnv}`]
+        : []),
       `"${nodeBin}" "${hostScript}" %*`,
     ];
     writeFileSync(paths.nativeHostBinPath, `${lines.join('\r\n')}\r\n`, 'utf8');
@@ -78,6 +82,9 @@ export function installNativeMessagingHost(
       ...(daemonScript ? [`export JUEJIE_DAEMON_ENTRY=${shellEscape(daemonScript)}`] : []),
       ...(options.allowedOriginsEnv
         ? [`export SHADOWEDGE_BRIDGE_ALLOWED_ORIGINS=${shellEscape(options.allowedOriginsEnv)}`]
+        : []),
+      ...(options.kernelExecutableEnv
+        ? [`export SHADOWEDGE_KERNEL_EXECUTABLE=${shellEscape(options.kernelExecutableEnv)}`]
         : []),
     ];
     const script = [

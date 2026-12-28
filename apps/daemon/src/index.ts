@@ -10,6 +10,7 @@ import {
   type LocalBridgeShellKind,
   type Logger,
 } from '@shadowedge/core';
+import { resolveFallbackWorkspaceKernelExecutable } from './chromium-launcher.js';
 import { LocalDaemonServer, type DaemonBridgeHandlers } from './daemon-server.js';
 import { resolveDaemonDataDir, resolveDaemonPaths } from './paths.js';
 
@@ -61,11 +62,20 @@ export async function startStandaloneDaemon(): Promise<{
   const engineEntry = resolveHeadlessEngineEntry();
   const mod = (await import(pathToFileURL(engineEntry).href)) as HeadlessEngineModule;
 
+  const daemonEnv: NodeJS.ProcessEnv = { ...process.env };
+  const fallbackKernel = resolveFallbackWorkspaceKernelExecutable(dataDir, daemonEnv);
+  if (fallbackKernel) {
+    daemonEnv.SHADOWEDGE_KERNEL_EXECUTABLE = fallbackKernel;
+    logger.info('未找到已安装受管内核，自动回退使用工作区本地内核', {
+      executablePath: fallbackKernel,
+    });
+  }
+
   const engine = await mod.createHeadlessEngine({
     dataDir,
     shellKind: 'chromium-daemon',
     logger: logger.child({ component: 'engine' }),
-    env: process.env,
+    env: daemonEnv,
   });
 
   const server = new LocalDaemonServer({
