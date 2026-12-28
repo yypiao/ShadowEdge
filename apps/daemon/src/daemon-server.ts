@@ -36,6 +36,8 @@ export interface LocalDaemonServerOptions {
   allowedOrigins?: ReadonlySet<string>;
   bridgeVersion?: string;
   logger?: Logger;
+  /** 当非 probe 的真实客户端连接数变化时触发（用于空闲自动退出守卫）。 */
+  onClientsChange?: (count: number) => void;
 }
 
 const allowedChannels = new Set<string>(LOCAL_BRIDGE_CHANNELS);
@@ -135,7 +137,12 @@ export class LocalDaemonServer {
   private readonly bridgeVersion: string;
   private server: Server | undefined;
   private readonly clients = new Set<Socket>();
+  private readonly sessionClients = new Set<Socket>();
   private unsubscribeEvents: (() => void) | undefined;
+
+  getClientCount(): number {
+    return this.sessionClients.size;
+  }
 
   constructor(private readonly options: LocalDaemonServerOptions) {
     this.paths = options.paths ?? resolveDaemonPaths(options.dataDir);
@@ -203,6 +210,7 @@ export class LocalDaemonServer {
       client.destroy();
     }
     this.clients.clear();
+    this.sessionClients.clear();
 
     const server = this.server;
     this.server = undefined;
@@ -219,12 +227,15 @@ export class LocalDaemonServer {
     let authenticated = false;
     let buffer = '';
 
-    socket.on('close', () => {
+    const removeClient = () => {
       this.clients.delete(socket);
-    });
-    socket.on('error', () => {
-      this.clients.delete(socket);
-    });
+      if (this.sessionClients.delete(socket)) {
+        this.options.onClientsChange?.(this.sessionClients.size);
+      }
+    };
+
+    socket.on('close', removeClient);
+    socket.on('error', removeClient);
 
     socket.on('data', (chunk) => {
       buffer += chunk.toString('utf8');
@@ -257,6 +268,10 @@ export class LocalDaemonServer {
           }
           authenticated = true;
           this.clients.add(socket);
+          if (req.clientId !== 'probe') {
+            this.sessionClients.add(socket);
+            this.options.onClientsChange?.(this.sessionClients.size);
+          }
           writeWire(socket, {
             kind: 'hello_ack',
             ok: true,

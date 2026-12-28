@@ -12,6 +12,7 @@ import {
 } from '@shadowedge/core';
 import { resolveFallbackWorkspaceKernelExecutable } from './chromium-launcher.js';
 import { LocalDaemonServer, type DaemonBridgeHandlers } from './daemon-server.js';
+import { IdleExitGuard, resolveDaemonIdleExitMs } from './idle-exit-guard.js';
 import { resolveDaemonDataDir, resolveDaemonPaths } from './paths.js';
 
 interface LoadedHeadlessEngine {
@@ -78,25 +79,46 @@ export async function startStandaloneDaemon(): Promise<{
     env: daemonEnv,
   });
 
+  let idleGuard: IdleExitGuard | undefined;
+  let unsubscribeGuard: (() => void) | undefined;
+  let stopping = false;
+
   const server = new LocalDaemonServer({
     paths,
     bridgeHandlers: engine.bridgeHandlers,
     subscribeBridgeEvent: (listener) => engine.subscribeBridgeEvent(listener),
     allowedOrigins: parseAllowedConsoleOrigins(process.env.SHADOWEDGE_BRIDGE_ALLOWED_ORIGINS),
     logger,
+    onClientsChange: (count) => idleGuard?.notifyClientCount(count),
   });
 
   await server.start();
 
-  let stopping = false;
   const gracefulStop = async (signal: string) => {
     if (stopping) return;
     stopping = true;
+    idleGuard?.stop();
+    unsubscribeGuard?.();
+    unsubscribeGuard = undefined;
     logger.info('收到停止信号，正在安全回收隔离店铺并退出 Daemon', { signal });
     await server.stop().catch(() => undefined);
     await engine.shutdown().catch(() => undefined);
     process.exit(0);
   };
+
+  const idleExitMs = resolveDaemonIdleExitMs(process.env);
+  if (idleExitMs > 0) {
+    idleGuard = new IdleExitGuard({
+      idleExitMs,
+      getClientCount: () => server.getClientCount(),
+      getActiveProfileCount: () => engine.getActiveCount(),
+      onIdleExit: () => void gracefulStop('IDLE_EXIT'),
+      logger,
+    });
+    unsubscribeGuard = engine.subscribeBridgeEvent(() => {
+      idleGuard?.notifyActivityChanged();
+    });
+  }
 
   process.once('SIGINT', () => void gracefulStop('SIGINT'));
   process.once('SIGTERM', () => void gracefulStop('SIGTERM'));
