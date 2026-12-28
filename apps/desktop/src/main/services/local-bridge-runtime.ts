@@ -4,6 +4,7 @@ import {
   LOCAL_BACKUP_PROXY_ID,
   LOCAL_BRIDGE_CHANNELS,
   STARTUP_IP_CHECK_URL,
+  SYSTEM_UPSTREAM_PROXY_ID,
   ShadowEdgeError,
   normalizeUpstreamIds,
   toErrorPayload,
@@ -32,6 +33,7 @@ import {
 } from '@shadowedge/core';
 import {
   checkProxyHealth,
+  detectSystemProxy,
   resolveLocalUpstream,
   type MihomoRouteManager,
   type UpstreamHop,
@@ -219,6 +221,7 @@ export class LocalBridgeRuntime {
             'proxy.chain.v1',
             'proxy.failover.v1',
             'proxy.clashVerge.v1',
+            'proxy.systemUpstream.v1',
             'account.autofill.v1',
             'passkey.v1',
             'rpa.local.v1',
@@ -227,6 +230,8 @@ export class LocalBridgeRuntime {
           ],
         };
       },
+
+      'runtime:detectSystemProxy': () => detectSystemProxy(),
 
       'runtime:syncAuthSession': (input: SyncAuthSessionInput) => {
         const previousOwner = this.authBinding?.ownerId;
@@ -343,10 +348,17 @@ export class LocalBridgeRuntime {
           '/v1/runtime/profile-health-bundle',
           { checkTicket: input.checkTicket },
         );
+        if (
+          bundle.profile.proxyUpstreamIds.includes(SYSTEM_UPSTREAM_PROXY_ID) ||
+          bundle.profile.backupProxyUpstreamIds.includes(SYSTEM_UPSTREAM_PROXY_ID)
+        ) {
+          bundle.resolvedProxies[SYSTEM_UPSTREAM_PROXY_ID] = await this.resolveSystemUpstreamOrThrow();
+        }
         return runProfileHealthCheck(bundle, {
           ownerId: auth.ownerId,
           resolveEndpoint: (px) => this.resolveCloudProxyEndpoint(px),
           onProxyChecked: async (proxyId, health) => {
+            if (proxyId === SYSTEM_UPSTREAM_PROXY_ID) return;
             await this.cloudRequest('PUT', `/v1/proxies/${proxyId}/health`, health);
           },
         });
@@ -597,6 +609,12 @@ export class LocalBridgeRuntime {
     const resolvedMap: Record<Uuid, ResolvedLaunchProxy> = {};
     const routeReleases: Array<() => Promise<void>> = [];
     try {
+      if (
+        bundle.profile.proxyUpstreamIds.includes(SYSTEM_UPSTREAM_PROXY_ID) ||
+        bundle.profile.backupProxyUpstreamIds.includes(SYSTEM_UPSTREAM_PROXY_ID)
+      ) {
+        resolvedMap[SYSTEM_UPSTREAM_PROXY_ID] = await this.resolveSystemUpstreamOrThrow();
+      }
       for (const [pid, rawPx] of Object.entries(bundle.resolvedProxies)) {
         if (rawPx.provider === 'clash-verge') {
           const ep = await this.resolveCloudProxyEndpoint(rawPx);
@@ -911,6 +929,29 @@ export class LocalBridgeRuntime {
     for (const fn of releases) {
       void fn().catch(() => undefined);
     }
+  }
+
+  /** 将「跟随本机代理」哨兵解析为当前电脑实时可达的系统代理端点；不可达时严格阻断，绝不静默直连。 */
+  private async resolveSystemUpstreamOrThrow(): Promise<ResolvedLaunchProxy> {
+    const sys = await detectSystemProxy();
+    if (!sys.detected || !sys.reachable || !sys.host || !sys.port) {
+      throw new ShadowEdgeError(
+        'E_PROXY_UNREACHABLE',
+        sys.detected && sys.host && sys.port
+          ? `本机系统代理 (${sys.host}:${sys.port}) 不可达：${sys.error ?? '请检查代理软件是否正在运行'}`
+          : (sys.error ?? '未检测到本机系统代理，请先开启本机代理软件后再启动店铺'),
+        { retryable: true },
+      );
+    }
+    return {
+      id: SYSTEM_UPSTREAM_PROXY_ID,
+      label: `本机系统代理 (${sys.host}:${sys.port})`,
+      protocol: sys.protocol ?? 'http',
+      host: sys.host,
+      port: sys.port,
+      provider: 'manual',
+      source: 'byo',
+    };
   }
 
   /**

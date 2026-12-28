@@ -4,6 +4,7 @@
   const PROTOCOL = 'juejie.bridge.v1';
   const ALLOWED_CHANNELS = new Set([
     'runtime:getCapabilities',
+    'runtime:detectSystemProxy',
     'runtime:syncAuthSession',
     'runtime:clearAuthSession',
     'runtime:listActive',

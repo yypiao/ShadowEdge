@@ -466,7 +466,8 @@ func isBuiltinOrEmptyProxyID(id string) bool {
 		id == "__direct__" ||
 		id == "__local_backup__" ||
 		id == "builtin:direct" ||
-		id == "builtin:local-proxy"
+		id == "builtin:local-proxy" ||
+		id == "__system_proxy__"
 }
 
 func collectProfileProxyIDs(p Profile) []string {

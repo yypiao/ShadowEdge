@@ -74,8 +74,19 @@ export function App() {
       setManagePage(reqTab);
     }
 
+    const isAllowedHostOrigin = (origin: string): boolean => {
+      if (origin === window.location.origin) return true;
+      if (!import.meta.env.DEV) return false;
+      try {
+        const u = new URL(origin);
+        return u.hostname === '127.0.0.1' || u.hostname === 'localhost';
+      } catch {
+        return false;
+      }
+    };
+
     const onHostMessage = (event: MessageEvent) => {
-      if (event.origin !== window.location.origin) return;
+      if (!isAllowedHostOrigin(event.origin)) return;
       const data = event.data as { type?: string; pillar?: string; tab?: string } | null;
       if (!data || data.type !== 'SHADOWEDGE_NAVIGATE') return;
       if (data.pillar === 'manage' || data.pillar === 'plugins' || data.pillar === 'agent') {
@@ -559,8 +570,8 @@ export function App() {
           <nav className="subnav" aria-label="管理模块导航">
             {(
               [
-                ['profiles', '设备管理', profiles.length],
-                ['proxies', '代理管理', proxies.length],
+                ['profiles', '店铺管理', profiles.length],
+                ['proxies', '设备管理', proxies.length],
                 ['team', '团队与租约', leases.length],
                 ['audit', '风控审计', undefined],
                 ['billing', '费用管理', undefined],

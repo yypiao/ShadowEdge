@@ -3,6 +3,14 @@ import { checkProxyHealth, type HealthCheckOptions } from './health.js';
 
 export { checkProxyHealth } from './health.js';
 export type { HealthCheckOptions } from './health.js';
+export {
+  detectSystemProxy,
+  parseEnvSystemProxy,
+  parseMacOsScutilProxy,
+  parseWindowsRegistryProxy,
+  probeTcpPort,
+  type DetectedSystemProxyEndpoint,
+} from './system-proxy.js';
 export { inspectIpBlacklist } from './risk.js';
 export type { BlacklistCheckOptions } from './risk.js';
 export { ProxyHealthCache } from './health-cache.js';

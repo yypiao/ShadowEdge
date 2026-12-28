@@ -337,9 +337,26 @@ func (s *Service) UpsertProxy(ctx context.Context, actor ActorScope, input Proxy
 
 	id := strings.TrimSpace(input.ID)
 	isUpdate := false
+	if id == "" && isClash {
+		// 同一归属下同名 Clash 节点自动按 external_ref 去重并原位更新，避免并发或重复导入产生冗余记录。
+		extRef := strings.TrimSpace(*input.ExternalRef)
+		var existingID string
+		err := s.db.QueryRowContext(ctx,
+			`SELECT id FROM cloud_proxies
+			 WHERE owner_type=? AND owner_id=? AND provider='clash-verge' AND external_ref=? AND deleted_at IS NULL
+			 ORDER BY (secret_ciphertext IS NOT NULL) DESC, updated_at DESC
+			 LIMIT 1`,
+			actor.Owner.OwnerType, actor.Owner.OwnerID, extRef).Scan(&existingID)
+		if err == nil && existingID != "" {
+			id = existingID
+			isUpdate = true
+		} else if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return Proxy{}, err
+		}
+	}
 	if id == "" {
 		id = uuid.NewString()
-	} else {
+	} else if !isUpdate {
 		if _, err := uuid.Parse(id); err != nil {
 			return Proxy{}, api.NewError("E_INVALID_INPUT", "代理 ID 无效")
 		}

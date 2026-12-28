@@ -8,6 +8,7 @@ import { MigrationBanner } from '../components/CreateModals.js';
 import { BrandLogo, PlatformChip } from '../components/BrandMark.js';
 import { BrandTip, BrandTipBanner } from '../components/BrandTip.js';
 import { DualLayerRouteDiagram } from '../components/RouteTopology.js';
+import { ProfilesEmptyGuide } from '../components/ProfilesEmptyGuide.js';
 
 interface ProfilesViewProps {
   onLaunch: (profile: CloudProfile) => void;
@@ -404,7 +405,7 @@ export function ProfilesView({
       {/* Header */}
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 14, flexWrap: 'wrap' }}>
         <h1 style={{ margin: 0, fontSize: 22, fontWeight: 750, letterSpacing: '-0.02em' }}>
-          设备管理
+          店铺管理
         </h1>
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
           {batchHealthCheck?.running ? (
@@ -437,7 +438,7 @@ export function ProfilesView({
             刷新
           </button>
           <button type="button" className="btn btn-cyan" onClick={onOpenCreate}>
-            ＋ 自定义设备
+            ＋ 添加店铺
           </button>
           <button type="button" className="btn btn-cta" onClick={onOpenPurchase}>
             ＋ 购买设备
@@ -625,19 +626,6 @@ export function ProfilesView({
             className="btn-sm"
             style={{
               border: 0,
-              background: layout === 'card' ? 'var(--cyan-soft)' : 'transparent',
-              color: layout === 'card' ? 'var(--cyan)' : 'var(--ink-3)',
-              fontWeight: 600,
-            }}
-            onClick={() => setLayout('card')}
-          >
-            卡片视图
-          </button>
-          <button
-            type="button"
-            className="btn-sm"
-            style={{
-              border: 0,
               background: layout === 'table' ? 'var(--cyan-soft)' : 'transparent',
               color: layout === 'table' ? 'var(--cyan)' : 'var(--ink-3)',
               fontWeight: 600,
@@ -645,6 +633,19 @@ export function ProfilesView({
             onClick={() => setLayout('table')}
           >
             列表视图
+          </button>
+          <button
+            type="button"
+            className="btn-sm"
+            style={{
+              border: 0,
+              background: layout === 'card' ? 'var(--cyan-soft)' : 'transparent',
+              color: layout === 'card' ? 'var(--cyan)' : 'var(--ink-3)',
+              fontWeight: 600,
+            }}
+            onClick={() => setLayout('card')}
+          >
+            卡片视图
           </button>
         </div>
       </div>
@@ -665,25 +666,19 @@ export function ProfilesView({
           正在安全同步云端店铺隔离设备与租约状态…
         </div>
       ) : filtered.length === 0 ? (
-        <div className="surface-card" style={{ padding: 48, textAlign: 'center', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 12 }}>
-          <BrandLogo size={46} />
-          <div style={{ fontSize: 15, fontWeight: 700 }}>
-            {filter === 'trash' ? '回收站为空' : `尚未匹配到${BRAND.nameZh}隔离设备`}
-          </div>
-          <div style={{ fontSize: 12, color: 'var(--ink-3)', maxWidth: 420 }}>
-            {filter === 'all' ? '你可以直接「购买设备」一键开通平台托管双跳专线，或创建「自定义设备」自由组合前置代理与主/备两层线路。' : '尝试切换筛选条件或清除搜索关键词。'}
-          </div>
-          {filter === 'all' && (
-            <div style={{ display: 'flex', gap: 8, marginTop: 4 }}>
-              <button type="button" className="btn btn-cta" onClick={onOpenPurchase}>
-                ＋ 购买平台设备
-              </button>
-              <button type="button" className="btn btn-cyan" onClick={onOpenCreate}>
-                ＋ 创建自定义设备
-              </button>
+        filter === 'all' && profiles.length === 0 && !localSearch.trim() && !searchQuery.trim() && !selectedGroupId ? (
+          <ProfilesEmptyGuide onOpenCreate={onOpenCreate} onOpenPurchase={onOpenPurchase} />
+        ) : (
+          <div className="surface-card" style={{ padding: 48, textAlign: 'center', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 12 }}>
+            <BrandLogo size={46} />
+            <div style={{ fontSize: 15, fontWeight: 700 }}>
+              {filter === 'trash' ? '回收站为空' : `尚未匹配到${BRAND.nameZh}隔离设备`}
             </div>
-          )}
-        </div>
+            <div style={{ fontSize: 12, color: 'var(--ink-3)', maxWidth: 420 }}>
+              尝试切换筛选条件或清除搜索关键词。
+            </div>
+          </div>
+        )
       ) : layout === 'card' ? (
         <div className="cards-grid">
           {filtered.map((p) => {

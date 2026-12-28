@@ -2,6 +2,13 @@ import type { BrowserProfile, Uuid } from './types.js';
 import { ShadowEdgeError } from './errors.js';
 import { DIRECT_PROXY_ID, MAX_PROXY_CHAIN_NODES } from './proxy.js';
 
+/** 哨兵 ID：表示前置代理动态跟随当前电脑的系统代理（不落云端固定凭据，跨机自动读取本机系统代理）。 */
+export const SYSTEM_UPSTREAM_PROXY_ID = '__system_proxy__';
+
+export function isSystemUpstreamProxyId(id: string | undefined): boolean {
+  return id === SYSTEM_UPSTREAM_PROXY_ID;
+}
+
 /**
  * 前置链统一按“流量入口 → 靠近出口的前一跳”排序，出口单独存放在 proxyId。
  * 旧记录只有 proxyUpstreamId；读取时把它视为唯一前置，避免升级后断链。

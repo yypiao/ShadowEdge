@@ -45,14 +45,22 @@ export function buildInitialFingerprint(input: {
   platform: Platform;
   timezone: string;
   languages: string[];
+  webrtcMode?: 'disable' | 'real';
+  webglNoise?: 'noise' | 'off';
+  canvasNoise?: 'noise' | 'off';
+  audioNoise?: 'noise' | 'off';
+  clientRectsNoise?: 'noise' | 'off';
+  hardwareConcurrency?: number;
+  deviceMemoryGb?: number;
 }): FingerprintProfile {
   const pick = createDeterministicPicker(input.seed);
   const isMac = input.platform === 'macos';
   const screen = isMac
     ? { width: 1440, height: 900, availWidth: 1440, availHeight: 875, colorDepth: 24, pixelRatio: 2 }
     : { width: 1920, height: 1080, availWidth: 1920, availHeight: 1040, colorDepth: 24, pixelRatio: 1 };
-  const cores = pick([4, 8, 10, 12] as const);
-  const mem = pick([8, 16] as const);
+  const cores = input.hardwareConcurrency ?? pick([4, 8, 10, 12] as const);
+  const mem = input.deviceMemoryGb ?? pick([8, 16] as const);
+  const webglNoise = input.webglNoise ?? 'noise';
   return {
     catalogVersion: '2026-11',
     portraitVersion: 3,
@@ -84,20 +92,20 @@ export function buildInitialFingerprint(input: {
       maxTouchPoints: 0,
     },
     webgl: isMac
-      ? { vendor: 'Apple Inc.', renderer: 'Apple M3', noise: 'noise' }
+      ? { vendor: 'Apple Inc.', renderer: 'Apple M3', noise: webglNoise }
       : {
           vendor: 'Google Inc. (NVIDIA)',
           renderer: 'ANGLE (NVIDIA, NVIDIA GeForce RTX 4060 Direct3D11 vs_5_0 ps_5_0)',
-          noise: 'noise',
+          noise: webglNoise,
         },
-    canvas: 'noise',
-    audio: 'noise',
-    clientRects: 'noise',
+    canvas: input.canvasNoise ?? 'noise',
+    audio: input.audioNoise ?? 'noise',
+    clientRects: input.clientRectsNoise ?? 'noise',
     fonts: {
       mode: 'whitelist',
       families: isMac ? ['Helvetica', 'SF Pro Text', 'Arial'] : ['Segoe UI', 'Arial', 'Calibri'],
     },
-    webrtc: { mode: 'disable' },
+    webrtc: { mode: input.webrtcMode ?? 'disable' },
     media: { audioInputs: 1, videoInputs: 1, audioOutputs: 1 },
     disabledFeatures: ['AutomationControlled'],
   };

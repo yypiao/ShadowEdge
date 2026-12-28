@@ -36,11 +36,24 @@ export type LocalBridgeFeature =
   | 'proxy.chain.v1'
   | 'proxy.failover.v1'
   | 'proxy.clashVerge.v1'
+  | 'proxy.systemUpstream.v1'
   | 'account.autofill.v1'
   | 'passkey.v1'
   | 'rpa.local.v1'
   | 'kernel.update.v1'
   | 'migration.localWorkspace.v1';
+
+export interface SystemProxyStatus {
+  detected: boolean;
+  reachable: boolean;
+  protocol?: 'http' | 'https' | 'socks5';
+  host?: string;
+  port?: number;
+  source?: 'macos-scutil' | 'windows-registry' | 'env';
+  latencyMs?: number;
+  error?: string;
+  checkedAt: IsoDateTime;
+}
 
 export interface LocalBridgeCapabilities {
   bridgeVersion: string;
@@ -92,6 +105,7 @@ export interface SyncAuthSessionResult {
  */
 export interface LocalBridgeApi {
   'runtime:getCapabilities': () => LocalBridgeCapabilities;
+  'runtime:detectSystemProxy': () => SystemProxyStatus;
   'runtime:syncAuthSession': (input: SyncAuthSessionInput) => SyncAuthSessionResult;
   'runtime:clearAuthSession': (input?: { forceCloseActive?: boolean }) => void;
   'runtime:listActive': () => ActiveProfileRuntimeView[];
@@ -208,6 +222,7 @@ export const LOCAL_BRIDGE_IPC_PREFIX = 'bridge:';
 
 export const LOCAL_BRIDGE_CHANNELS: LocalBridgeChannel[] = [
   'runtime:getCapabilities',
+  'runtime:detectSystemProxy',
   'runtime:syncAuthSession',
   'runtime:clearAuthSession',
   'runtime:listActive',

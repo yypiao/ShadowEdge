@@ -2,7 +2,10 @@ package cloud
 
 import (
 	"context"
+	"strings"
 	"time"
+
+	"github.com/google/uuid"
 )
 
 // ImportLocalWorkspace 幂等导入旧本地 SQLite 的分组、代理、环境与凭据，保留原 UUID 与指纹 Seed。
@@ -18,11 +21,60 @@ func (s *Service) ImportLocalWorkspace(ctx context.Context, actor ActorScope, in
 		}
 		res.ImportedGroups++
 	}
+	proxyIDMap := make(map[string]string, len(input.Proxies))
 	for _, px := range input.Proxies {
-		if _, err := s.UpsertProxy(ctx, actor, px); err != nil {
+		origID := strings.TrimSpace(px.ID)
+		if origID != "" {
+			if _, err := uuid.Parse(origID); err != nil {
+				// 旧版 clash-verge-<hash> 等非 UUID 代理交由云端生成/复用标准 UUID，并记录映射
+				px.ID = ""
+			}
+		}
+		saved, err := s.UpsertProxy(ctx, actor, px)
+		if err != nil {
 			return res, err
 		}
+		if origID != "" {
+			proxyIDMap[origID] = saved.ID
+		}
+		proxyIDMap[saved.ID] = saved.ID
 		res.ImportedProxies++
+	}
+	remapProxyPtr := func(ref *string) *string {
+		if ref == nil {
+			return nil
+		}
+		raw := strings.TrimSpace(*ref)
+		if raw == "" || strings.HasPrefix(raw, "builtin:") {
+			return nil
+		}
+		if mapped, ok := proxyIDMap[raw]; ok {
+			return &mapped
+		}
+		if _, err := uuid.Parse(raw); err != nil {
+			return nil
+		}
+		return &raw
+	}
+	remapProxyList := func(list []string) []string {
+		if len(list) == 0 {
+			return nil
+		}
+		out := make([]string, 0, len(list))
+		for _, item := range list {
+			raw := strings.TrimSpace(item)
+			if raw == "" || strings.HasPrefix(raw, "builtin:") {
+				continue
+			}
+			if mapped, ok := proxyIDMap[raw]; ok {
+				out = append(out, mapped)
+				continue
+			}
+			if _, err := uuid.Parse(raw); err == nil {
+				out = append(out, raw)
+			}
+		}
+		return out
 	}
 	for _, p := range input.Profiles {
 		if p.ID != "" {
@@ -31,6 +83,10 @@ func (s *Service) ImportLocalWorkspace(ctx context.Context, actor ActorScope, in
 				continue
 			}
 		}
+		p.ProxyID = remapProxyPtr(p.ProxyID)
+		p.BackupProxyID = remapProxyPtr(p.BackupProxyID)
+		p.ProxyUpstreamIDs = remapProxyList(p.ProxyUpstreamIDs)
+		p.BackupProxyUpstreamIDs = remapProxyList(p.BackupProxyUpstreamIDs)
 		if _, err := s.CreateProfile(ctx, actor, p); err != nil {
 			return res, err
 		}

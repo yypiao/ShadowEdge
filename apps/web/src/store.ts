@@ -240,7 +240,7 @@ export const useConsoleStore = create<ConsoleStore>((set, get) => ({
   scope: initialScope,
   pillar: 'manage',
   managePage: 'profiles',
-  layout: 'card',
+  layout: 'table',
   filter: 'all',
   searchQuery: '',
   commandPaletteOpen: false,
