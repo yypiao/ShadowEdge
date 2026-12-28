@@ -111,37 +111,6 @@ importers:
 
   apps/server: {}
 
-  apps/web:
-    dependencies:
-      '@shadowedge/core':
-        specifier: workspace:*
-        version: link:../../packages/core
-      react:
-        specifier: ^19.0.0
-        version: 19.2.8
-      react-dom:
-        specifier: ^19.0.0
-        version: 19.2.8(react@19.2.8)
-      zustand:
-        specifier: ^5.0.2
-        version: 5.0.15(@types/react@19.2.18)(react@19.2.8)
-    devDependencies:
-      '@types/react':
-        specifier: ^19.0.1
-        version: 19.2.18
-      '@types/react-dom':
-        specifier: ^19.0.1
-        version: 19.2.7(@types/react@19.2.18)
-      '@vitejs/plugin-react':
-        specifier: ^4.3.4
-        version: 4.3.4(supports-color@7.1.0)(vite@5.0.0(@types/node@22.20.1)(lightningcss@1.33.0))
-      typescript:
-        specifier: ^5.7.2
-        version: 5.7.2
-      vite:
-        specifier: 5.0.0
-        version: 5.0.0(@types/node@22.20.1)(lightningcss@1.33.0)
-
   packages/core: {}
 
   packages/crypto:

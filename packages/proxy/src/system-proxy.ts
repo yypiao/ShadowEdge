@@ -110,7 +110,8 @@ export function parseWindowsRegistryProxy(stdout: string): DetectedSystemProxyEn
 async function detectEndpoint(): Promise<DetectedSystemProxyEndpoint | undefined> {
   if (process.platform === 'darwin') {
     try {
-      const { stdout } = await execFileAsync('scutil', ['--proxy'], { timeout: 2000 });
+      // 必须使用绝对路径，防止 GUI 应用或 Native Messaging 宿主最小化 PATH 中缺少 /usr/sbin 导致 ENOENT
+      const { stdout } = await execFileAsync('/usr/sbin/scutil', ['--proxy'], { timeout: 2000 });
       const parsed = parseMacOsScutilProxy(stdout);
       if (parsed) return parsed;
     } catch {
@@ -118,8 +119,11 @@ async function detectEndpoint(): Promise<DetectedSystemProxyEndpoint | undefined
     }
   } else if (process.platform === 'win32') {
     try {
+      const regBin = process.env.SystemRoot
+        ? `${process.env.SystemRoot}\\System32\\reg.exe`
+        : 'reg';
       const { stdout } = await execFileAsync(
-        'reg',
+        regBin,
         ['query', 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings'],
         { timeout: 2000 },
       );

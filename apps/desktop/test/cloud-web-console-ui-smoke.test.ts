@@ -11,7 +11,9 @@ import { _electron, type ElectronApplication } from 'patchright';
 const UI_SMOKE = process.env.SHADOWEDGE_CLOUD_CONSOLE_UI_SMOKE === '1';
 const electronBinary = createRequire(import.meta.url)('electron') as string;
 const appRoot = fileURLToPath(new URL('..', import.meta.url));
-const webDistDir = fileURLToPath(new URL('../../web/dist', import.meta.url));
+const webDistDir =
+  process.env.SHADOWEDGE_WEB_DIST ??
+  fileURLToPath(new URL('../../../../eco-code/lankun/apps/lankun/web/dist', import.meta.url));
 
 const NOW = '2026-12-23T06:00:00.000Z';
 const USER_ID = '11111111-1111-4111-8111-111111111111';
@@ -355,7 +357,7 @@ describe.skipIf(!UI_SMOKE)('极薄 Electron 壳 + 全云端 Web 控制台闭环�
       await page.getByText('双层多跳代理拓扑（L1 主链 / L2 备链）').waitFor();
       await page.getByText('设备综合体检报告').waitFor();
       if (artifactDir) await page.screenshot({ path: join(artifactDir, '04a-inspector-dual-route-dark.png') });
-      await page.getByRole('button', { name: '编辑双层链路' }).click();
+      await page.getByRole('button', { name: '编辑链路' }).click();
       await page.getByRole('button', { name: '保存链路' }).waitFor();
       if (artifactDir) await page.screenshot({ path: join(artifactDir, '04b-inline-route-editor-dark.png') });
       await page.getByRole('button', { name: '取消' }).click();
