@@ -221,7 +221,6 @@ if [[ "${1:-}" == "dev" ]]; then
 
   if (( LAUNCH_CLIENT )); then
     export SHADOWEDGE_CONSOLE_URL="$DEV_CONSOLE_URL"
-    rm -rf "$HOME/Library/Application Support/@shadowedge/desktop/console-browser/Default/Service Worker" 2>/dev/null || true
     cd "$ROOT_DIR"
     if (( CLIENT_BUILD )) || [[ ! -f "$ROOT_DIR/apps/daemon/dist/cli.js" ]]; then
       echo "[JueJie] 构建新版钧界守护进程与内核桥接…"
@@ -241,10 +240,9 @@ fi
 
 export SHADOWEDGE_CONSOLE_URL="${SHADOWEDGE_CONSOLE_URL:-https://b.lankun.xyz/}"
 
-# 关闭旧的 JueJie 主控浏览器与守护进程，并清理扩展 Service Worker 字节码缓存，确保加载最新 manifest.json / background.js
+# 关闭旧的 JueJie 主控浏览器与守护进程（注意：不可手工删 Default/Service Worker，否则会破坏 Chromium MV3 扩展事件注册）
 pkill -f "\.juejie-console-app/JueJie\.app/Contents/MacOS/Chromium" 2>/dev/null || true
 sleep 0.5
-rm -rf "$HOME/Library/Application Support/@shadowedge/desktop/console-browser/Default/Service Worker" 2>/dev/null || true
 
 cd "$ROOT_DIR"
 "${PNPM[@]}" --filter @shadowedge/daemon exec node dist/cli.js stop-daemon >/dev/null 2>&1 || true

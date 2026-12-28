@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "JueJie Local Engine Bridge",
   "short_name": "JueJie Bridge",
-  "version": "1.0.1",
+  "version": "1.0.5",
   "description": "钧界 JueJie 官方内置引擎桥接扩展，连接云端指挥台与本机隔离守护进程。",
   "icons": {
     "16": "icons/16.png",
@@ -12,7 +12,18 @@
   },
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAo5nBitbZAuPMMYdo6ihIfPZwanZba/ttSD0oPmWg2JKMRWR/pSnapHYmu8HGXs38kPfvIkRCt3dXDXctnMpO7lGuRddkPQ3a2XixJu/6lYKYGDX3AOx15pPVvpHfvVNQ435GOpOdT7mQqxVYxY3RWyvIZ5kH27jTEpUzZH+fEtGgLUCwazO8BaJDGDdtzQjJy7JTS+4lZ35y2d0wxIgWqJTj2rKqY4bPPzqaVPNiWRfK4X3Nroo0WaQGx/v8Hb/uqIuoXJ6lQFJVaVL9af7jXsHoojKo7eDFEdrPmjlXL4mfqEipopmGoN+6+c9TdZ2vIc2N/qHjthSERfPlEFd1vQIDAQAB",
   "permissions": [
-    "nativeMessaging"
+    "nativeMessaging",
+    "scripting",
+    "tabs"
+  ],
+  "host_permissions": [
+    "https://b.lankun.xyz/*",
+    "https://br.lankun.xyz/*",
+    "https://app.juejie.app/*",
+    "http://127.0.0.1/*",
+    "http://localhost/*",
+    "http://192.168.50.118/*",
+    "http://100.75.34.67/*"
   ],
   "background": {
     "service_worker": "background.js",

@@ -12,6 +12,68 @@ const ALLOWED_ORIGINS = new Set([
   'http://100.75.34.67:5178',
 ]);
 
+async function injectBridgeIntoTab(tabId, url) {
+  if (!chrome.scripting?.executeScript) return;
+  if (typeof tabId !== 'number' || typeof url !== 'string') return;
+  let tabOrigin = '';
+  try {
+    tabOrigin = new URL(url).origin;
+  } catch {
+    return;
+  }
+  if (!ALLOWED_ORIGINS.has(tabOrigin)) return;
+  // 若标签页在扩展加载完成前已完成导航（例如本地或快速首屏），补注桥接脚本并通知页面立即可用。
+  // content-bridge.js 与 page-bridge.js 均具备幂等保护，重复注入不会重复绑定。
+  await chrome.scripting
+    .executeScript({
+      target: { tabId, allFrames: true },
+      files: ['content-bridge.js'],
+      world: 'ISOLATED',
+    })
+    .catch(() => undefined);
+  await chrome.scripting
+    .executeScript({
+      target: { tabId, allFrames: true },
+      files: ['page-bridge.js'],
+      world: 'MAIN',
+    })
+    .catch(() => undefined);
+}
+
+async function injectBridgeIntoOpenTabs() {
+  if (!chrome.tabs?.query || !chrome.scripting?.executeScript) return;
+  try {
+    // Chrome tabs.query 的 url match pattern 不支持端口号，因此先查全部标签再按 ALLOWED_ORIGINS 精确过滤。
+    const tabs = await chrome.tabs.query({});
+    for (const tab of tabs) {
+      if (typeof tab.id !== 'number' || typeof tab.url !== 'string') continue;
+      await injectBridgeIntoTab(tab.id, tab.url);
+    }
+  } catch {
+    // ignore startup query errors
+  }
+}
+
+void injectBridgeIntoOpenTabs();
+setTimeout(() => {
+  void injectBridgeIntoOpenTabs();
+}, 800);
+chrome.runtime.onInstalled.addListener(() => {
+  void injectBridgeIntoOpenTabs();
+});
+chrome.runtime.onStartup.addListener(() => {
+  void injectBridgeIntoOpenTabs();
+});
+if (chrome.tabs?.onUpdated) {
+  chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
+    const targetUrl = changeInfo.url || tab?.url;
+    if (!targetUrl) return;
+    if (changeInfo.status === 'complete' || changeInfo.url) {
+      void injectBridgeIntoTab(tabId, targetUrl);
+    }
+  });
+}
+
 let tabCounter = 0;
 let nativePort = null;
 let keepaliveTimer = null;

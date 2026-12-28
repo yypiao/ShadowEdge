@@ -149,4 +149,5 @@
     configurable: false,
     enumerable: true,
   });
+  window.dispatchEvent(new CustomEvent('juejie:bridge-ready'));
 })();

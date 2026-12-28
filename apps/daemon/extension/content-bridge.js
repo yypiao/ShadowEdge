@@ -1,4 +1,6 @@
 (() => {
+  if (window.__juejieContentBridgeInstalled) return;
+  window.__juejieContentBridgeInstalled = true;
   const PROTOCOL = 'juejie.bridge.v1';
   let port = null;
   const inflightIds = new Set();
