@@ -179,6 +179,7 @@ export interface HandlerDeps {
   resolveExternalProxy?: (
     profileId: Uuid,
     proxyId: Uuid,
+    upstreamSelection?: Uuid | Uuid[],
   ) => ResolvedUpstreamProxy | undefined;
   /** 云端启动实例手动关窗或异常退出时通知 LocalBridge 释放租约。 */
   onExternalProfileExit?: (profileId: Uuid) => void;
@@ -354,7 +355,7 @@ export function createDesktopKernel(
       deps.emit('profile:status', { profileId, status: 'idle' });
     },
     resolveProxy: async (profileId, proxyId, upstreamId) => {
-      const external = deps.resolveExternalProxy?.(profileId, proxyId);
+      const external = deps.resolveExternalProxy?.(profileId, proxyId, upstreamId);
       if (external) return external;
       return resolveDesktopProxy(deps, proxyId, upstreamId);
     },

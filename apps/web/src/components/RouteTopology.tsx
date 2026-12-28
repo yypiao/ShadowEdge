@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import type { CloudProxy, ProfileHealthCheckReport, ProfileProxyStatus, Uuid } from '@shadowedge/core';
+import { LOCAL_BACKUP_PROXY_ID } from '@shadowedge/core/proxy';
 import { BrandTip } from './BrandTip.js';
 
 export interface DualLayerRouteProps {
@@ -16,8 +17,26 @@ export interface DualLayerRouteProps {
   compact?: boolean;
 }
 
+const BUILTIN_LOCAL_PROXY_NODE: CloudProxy = {
+  id: LOCAL_BACKUP_PROXY_ID,
+  ownerType: 'personal',
+  ownerId: 'builtin',
+  label: '本地代理（内置）',
+  protocol: 'http',
+  host: '127.0.0.1',
+  port: 0,
+  provider: 'manual',
+  tags: [],
+  source: 'byo',
+  hasSecret: false,
+  secretVisible: false,
+  createdAt: '',
+  updatedAt: '',
+};
+
 function resolveProxyNode(proxies: CloudProxy[], id?: Uuid): CloudProxy | undefined {
   if (!id) return undefined;
+  if (id === LOCAL_BACKUP_PROXY_ID) return BUILTIN_LOCAL_PROXY_NODE;
   return proxies.find((px) => px.id === id);
 }
 
@@ -269,7 +288,7 @@ function HopListEditor({ label, hops, proxies, excludeIds, onChange }: HopListEd
       {hops.length > 0 && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
           {hops.map((id, idx) => {
-            const px = proxies.find((item) => item.id === id);
+            const px = resolveProxyNode(proxies, id);
             return (
               <div
                 key={id}

@@ -107,4 +107,77 @@ describe('LocalBridgeRuntime 会话安全与切号保护', () => {
     const summary = await handlers['migration:inspectLocal'](undefined);
     expect(summary.hasLegacyData).toBe(false);
   });
+
+  it('resolveBundleProxy 支持多跳前置代理与 builtin:local-proxy 内置节点', async () => {
+    const { LOCAL_BACKUP_PROXY_ID } = await import('@shadowedge/core');
+    const { LocalBridgeRuntime } = await import(
+      '../src/main/services/local-bridge-runtime.js'
+    );
+    const runtime = new LocalBridgeRuntime({
+      appVersion: '0.1.0',
+      deviceId: '00000000-0000-4000-8000-000000000099',
+      dataDir: '/tmp/juejie-bridge-test',
+      logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn(), child: vi.fn() } as never,
+      fetchImpl: vi.fn(),
+      kernel: { isActive: () => false, getProxyStatus: () => undefined } as never,
+      kernelRuntime: {
+        getStatus: () => ({ available: true, source: 'installed' }),
+      } as never,
+      handlers: {} as never,
+      db: { db: { prepare: () => ({ get: () => undefined }) } } as never,
+      profileRepo: { list: () => [] } as never,
+      groupRepo: { list: () => [] } as never,
+      proxyRepo: { list: () => [] } as never,
+      accountRepo: { listAll: () => [] } as never,
+      storageStateRepo: { reveal: () => undefined } as never,
+      emitBridgeEvent: vi.fn(),
+    });
+
+    // SAFETY: 单测直接注入私有临时解密表以验证 resolveBundleProxy 多跳与内置本地代理逻辑。
+    const bundleProxies = (runtime as unknown as {
+      bundleProxies: Map<string, Record<string, {
+        id: string;
+        label: string;
+        protocol: 'http' | 'socks5';
+        host: string;
+        port: number;
+        username?: string;
+        password?: string;
+        provider: 'manual';
+        source: 'byo';
+      }>>;
+    }).bundleProxies;
+    bundleProxies.set('prof-1', {
+      'exit-1': {
+        id: 'exit-1',
+        label: '德国2店',
+        protocol: 'socks5',
+        host: '111.172.253.224',
+        port: 1007,
+        provider: 'manual',
+        source: 'byo',
+      },
+      'hop-1': {
+        id: 'hop-1',
+        label: '前置中转',
+        protocol: 'http',
+        host: '127.0.0.1',
+        port: 7890,
+        provider: 'manual',
+        source: 'byo',
+      },
+    });
+
+    const resolved = runtime.resolveBundleProxy('prof-1', 'exit-1', [
+      LOCAL_BACKUP_PROXY_ID,
+      'hop-1',
+    ]);
+    expect(resolved).toBeDefined();
+    expect(resolved?.host).toBe('111.172.253.224');
+    expect(resolved?.upstreams).toHaveLength(2);
+    expect(resolved?.upstreams?.[1]).toMatchObject({ host: '127.0.0.1', port: 7890 });
+
+    const localOnly = runtime.resolveBundleProxy('prof-1', LOCAL_BACKUP_PROXY_ID);
+    expect(localOnly?.label).toBe('本地代理');
+  });
 });

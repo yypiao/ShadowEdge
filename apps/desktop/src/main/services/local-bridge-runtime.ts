@@ -1,9 +1,11 @@
 import { join } from 'node:path';
 import { existsSync, mkdirSync } from 'node:fs';
 import {
+  LOCAL_BACKUP_PROXY_ID,
   LOCAL_BRIDGE_CHANNELS,
   STARTUP_IP_CHECK_URL,
   ShadowEdgeError,
+  normalizeUpstreamIds,
   toErrorPayload,
   toRuntimeBrowserProfile,
   type ActiveProfileRuntimeView,
@@ -28,7 +30,12 @@ import {
   type SyncAuthSessionInput,
   type Uuid,
 } from '@shadowedge/core';
-import { checkProxyHealth, type MihomoRouteManager } from '@shadowedge/proxy';
+import {
+  checkProxyHealth,
+  resolveLocalUpstream,
+  type MihomoRouteManager,
+  type UpstreamHop,
+} from '@shadowedge/proxy';
 import type { BrowserKernel, ResolvedUpstreamProxy } from '@shadowedge/kernel';
 import type { Handlers } from '../handlers.js';
 import type { ShadowEdgeDb } from './db.js';
@@ -119,18 +126,46 @@ export class LocalBridgeRuntime {
 
   constructor(private readonly deps: LocalBridgeRuntimeDeps) {}
 
-  /** 供主进程内核 resolveProxy 钩子查询云端启动包中的临时解密代理。 */
-  resolveBundleProxy(profileId: Uuid, proxyId: Uuid): ResolvedUpstreamProxy | undefined {
+  /** 供主进程内核 resolveProxy 钩子查询云端启动包中的临时解密代理（含多跳前置与内置本地代理）。 */
+  resolveBundleProxy(
+    profileId: Uuid,
+    proxyId: Uuid,
+    upstreamSelection?: Uuid | Uuid[],
+  ): ResolvedUpstreamProxy | undefined {
     const map = this.bundleProxies.get(profileId);
-    const px = map?.[proxyId];
-    if (!px) return undefined;
+    if (!map) return undefined;
+    const resolveNode = (id: Uuid): ResolvedUpstreamProxy | undefined => {
+      if (id === LOCAL_BACKUP_PROXY_ID) {
+        return { ...resolveLocalUpstream(), label: '本地代理' };
+      }
+      const px = map[id];
+      if (!px) return undefined;
+      return {
+        label: px.label,
+        protocol: px.protocol === 'socks5' ? 'socks5' : 'http',
+        host: px.host,
+        port: px.port,
+        username: px.username,
+        password: px.password,
+      };
+    };
+    const exit = resolveNode(proxyId);
+    if (!exit) return undefined;
+    const upstreamIds = typeof upstreamSelection === 'string'
+      ? normalizeUpstreamIds([upstreamSelection])
+      : normalizeUpstreamIds(upstreamSelection);
+    if (upstreamIds.length === 0) return exit;
+    const upstreams: NonNullable<ResolvedUpstreamProxy['upstreams']> = [];
+    for (const uid of upstreamIds) {
+      const hop = resolveNode(uid);
+      if (!hop) return undefined;
+      const { label: _label, release: _release, ...relayHop } = hop;
+      upstreams.push(relayHop);
+    }
     return {
-      label: px.label,
-      protocol: px.protocol === 'socks5' ? 'socks5' : 'http',
-      host: px.host,
-      port: px.port,
-      username: px.username,
-      password: px.password,
+      ...exit,
+      upstream: upstreams.at(-1),
+      upstreams,
     };
   }
 
@@ -649,10 +684,43 @@ export class LocalBridgeRuntime {
         { profile: runtimeProfile, ignoreProxyCheck: input.ignoreProxyCheck },
         {
           checkProxy: async (proxyId): Promise<ProxyHealth> => {
-            const px = resolvedMap[proxyId];
-            if (!px) {
-              throw new ShadowEdgeError('E_PROXY_NOT_FOUND', '启动包缺少引用的代理凭据');
-            }
+            const resolveGateNode = (id: Uuid): ResolvedLaunchProxy => {
+              if (id === LOCAL_BACKUP_PROXY_ID) {
+                const local = resolveLocalUpstream();
+                return {
+                  id: LOCAL_BACKUP_PROXY_ID,
+                  label: '本地代理',
+                  protocol: local.protocol,
+                  host: local.host,
+                  port: local.port,
+                  provider: 'manual',
+                  source: 'byo',
+                };
+              }
+              const found = resolvedMap[id];
+              if (!found) {
+                throw new ShadowEdgeError('E_PROXY_NOT_FOUND', '启动包缺少引用的代理凭据');
+              }
+              return found;
+            };
+
+            const px = resolveGateNode(proxyId);
+            const hopIds =
+              proxyId === runtimeProfile.proxyId
+                ? (runtimeProfile.proxyUpstreamIds ?? [])
+                : proxyId === runtimeProfile.backupProxyId
+                  ? (runtimeProfile.backupProxyUpstreamIds ?? [])
+                  : [];
+            const upstreams: UpstreamHop[] = hopIds.map((uid) => {
+              const upx = resolveGateNode(uid);
+              return {
+                protocol: upx.protocol === 'socks5' ? 'socks5' : 'http',
+                host: upx.host,
+                port: upx.port,
+                username: upx.username,
+                password: upx.password,
+              };
+            });
             const health = await checkProxyHealth(
               {
                 id: px.id,
@@ -665,6 +733,7 @@ export class LocalBridgeRuntime {
                 tags: [],
               },
               px.password,
+              upstreams.length > 0 ? { upstreams } : undefined,
             );
             if (proxyId === runtimeProfile.proxyId && health.reachable) {
               primaryExitIp = health.exitIp;

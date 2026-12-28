@@ -404,8 +404,8 @@ async function registerIpc(): Promise<void> {
     onProxyRecovery: (monitor) => {
       closeActiveProxyRecovery = () => monitor.close();
     },
-    resolveExternalProxy: (profileId, proxyId) =>
-      activeLocalBridge?.resolveBundleProxy(profileId, proxyId),
+    resolveExternalProxy: (profileId, proxyId, upstreamSelection) =>
+      activeLocalBridge?.resolveBundleProxy(profileId, proxyId, upstreamSelection),
     onExternalProfileExit: (profileId) => {
       activeLocalBridge?.handleKernelExit(profileId);
     },

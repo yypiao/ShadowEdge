@@ -431,7 +431,11 @@ func (s *Service) resolveDecryptedProxy(ctx context.Context, owner OwnerScope, p
 		&rp.ID, &rp.Label, &rp.Protocol, &rp.Host, &rp.Port, &username, &ct, &wk, &iv,
 		&keyVersion, &rp.Provider, &externalRef, &rp.Source, &expiresAt)
 	if errors.Is(err, sql.ErrNoRows) {
-		return ResolvedLaunchProxy{}, api.NewError("E_PROXY_NOT_FOUND", "引用的代理节点不存在")
+		return ResolvedLaunchProxy{}, &api.Error{
+			Code:    "E_PROXY_NOT_FOUND",
+			Message: "引用的代理节点不存在",
+			Details: map[string]any{"proxyId": proxyID},
+		}
 	}
 	if err != nil {
 		return ResolvedLaunchProxy{}, err
@@ -457,11 +461,19 @@ func (s *Service) resolveDecryptedProxy(ctx context.Context, owner OwnerScope, p
 	return rp, nil
 }
 
+func isBuiltinOrEmptyProxyID(id string) bool {
+	return id == "" ||
+		id == "__direct__" ||
+		id == "__local_backup__" ||
+		id == "builtin:direct" ||
+		id == "builtin:local-proxy"
+}
+
 func collectProfileProxyIDs(p Profile) []string {
 	seen := map[string]struct{}{}
 	out := []string{}
 	add := func(id string) {
-		if id == "" || id == "__direct__" || id == "__local_backup__" {
+		if isBuiltinOrEmptyProxyID(id) {
 			return
 		}
 		if _, ok := seen[id]; ok {
@@ -470,17 +482,17 @@ func collectProfileProxyIDs(p Profile) []string {
 		seen[id] = struct{}{}
 		out = append(out, id)
 	}
-	if p.ProxyID != nil {
+	if p.ProxyID != nil && *p.ProxyID != "" && *p.ProxyID != "__direct__" && *p.ProxyID != "builtin:direct" {
 		add(*p.ProxyID)
+		for _, id := range p.ProxyUpstreamIDs {
+			add(id)
+		}
 	}
-	for _, id := range p.ProxyUpstreamIDs {
-		add(id)
-	}
-	if p.BackupProxyID != nil {
+	if p.BackupProxyID != nil && *p.BackupProxyID != "" {
 		add(*p.BackupProxyID)
-	}
-	for _, id := range p.BackupProxyUpstreamIDs {
-		add(id)
+		for _, id := range p.BackupProxyUpstreamIDs {
+			add(id)
+		}
 	}
 	return out
 }
