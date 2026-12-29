@@ -1,4 +1,16 @@
 (() => {
+  const ALLOWED_ORIGINS = new Set([
+    'https://b.lankun.xyz',
+    'https://br.lankun.xyz',
+    'https://app.juejie.app',
+    'http://127.0.0.1:5180',
+    'http://localhost:5180',
+    'http://127.0.0.1:5178',
+    'http://localhost:5178',
+    'http://192.168.50.118:5178',
+    'http://100.75.34.67:5178',
+  ]);
+  if (!ALLOWED_ORIGINS.has(window.location.origin)) return;
   if (window.juejieBridge) return;
 
   const PROTOCOL = 'juejie.bridge.v1';

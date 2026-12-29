@@ -1,4 +1,5 @@
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import {
   constants,
   accessSync,
@@ -248,6 +249,32 @@ export function resolveConsoleChromiumExecutable(
  * 3. 独立 console-browser 用户目录，与各店铺隔离设备 userDataDir 完全隔离；
  * 4. 官方内置 MV3 扩展（--load-extension）通过 Native Messaging 对接 Local Daemon。
  */
+/**
+ * 当内置 MV3 扩展文件（manifest.json / background.js / bridge 脚本）发生变化时，
+ * 清理 console-browser 的 Service Worker ScriptCache，避免 Chromium 升级后仍继续运行旧版缓存的 background.js。
+ * 未变化时不动缓存，保持冷启动事件注册完整。
+ */
+function syncConsoleExtensionCache(consoleUserDataDir: string, extensionDir: string): void {
+  const trackedFiles = ['manifest.json', 'background.js', 'content-bridge.js', 'page-bridge.js'];
+  const hash = createHash('sha256');
+  for (const rel of trackedFiles) {
+    const filePath = join(extensionDir, rel);
+    if (existsSync(filePath)) {
+      hash.update(rel);
+      hash.update('\0');
+      hash.update(readFileSync(filePath));
+      hash.update('\0');
+    }
+  }
+  const digest = hash.digest('hex');
+  const stampPath = join(consoleUserDataDir, '.juejie-extension-hash');
+  const prev = existsSync(stampPath) ? readFileSync(stampPath, 'utf8').trim() : '';
+  if (prev === digest) return;
+
+  rmSync(join(consoleUserDataDir, 'Default', 'Service Worker'), { recursive: true, force: true });
+  writeFileSync(stampPath, `${digest}\n`, 'utf8');
+}
+
 export function launchConsoleChromium(
   options: ConsoleBrowserLaunchOptions,
 ): LaunchedConsoleBrowser {
@@ -264,6 +291,7 @@ export function launchConsoleChromium(
   }
 
   mkdirSync(paths.consoleUserDataDir, { recursive: true });
+  syncConsoleExtensionCache(paths.consoleUserDataDir, extensionDir);
   const executablePath = ensureBrandedConsoleApp(rawExecutable, paths.consoleUserDataDir);
   const authorization = createKernelLaunchAuthorization('juejie-console-shell');
 

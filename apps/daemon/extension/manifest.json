@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "JueJie Local Engine Bridge",
   "short_name": "JueJie Bridge",
-  "version": "1.0.5",
+  "version": "1.0.6",
   "description": "钧界 JueJie 官方内置引擎桥接扩展，连接云端指挥台与本机隔离守护进程。",
   "icons": {
     "16": "icons/16.png",
@@ -35,12 +35,10 @@
         "https://b.lankun.xyz/*",
         "https://br.lankun.xyz/*",
         "https://app.juejie.app/*",
-        "http://127.0.0.1:5180/*",
-        "http://localhost:5180/*",
-        "http://127.0.0.1:5178/*",
-        "http://localhost:5178/*",
-        "http://192.168.50.118:5178/*",
-        "http://100.75.34.67:5178/*"
+        "http://127.0.0.1/*",
+        "http://localhost/*",
+        "http://192.168.50.118/*",
+        "http://100.75.34.67/*"
       ],
       "js": [
         "content-bridge.js"
@@ -54,12 +52,10 @@
         "https://b.lankun.xyz/*",
         "https://br.lankun.xyz/*",
         "https://app.juejie.app/*",
-        "http://127.0.0.1:5180/*",
-        "http://localhost:5180/*",
-        "http://127.0.0.1:5178/*",
-        "http://localhost:5178/*",
-        "http://192.168.50.118:5178/*",
-        "http://100.75.34.67:5178/*"
+        "http://127.0.0.1/*",
+        "http://localhost/*",
+        "http://192.168.50.118/*",
+        "http://100.75.34.67/*"
       ],
       "js": [
         "page-bridge.js"
