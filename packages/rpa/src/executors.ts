@@ -401,8 +401,18 @@ const newTab: RpaNodeExecutor = async (execution) => {
 
 const switchTab: RpaNodeExecutor = async (execution) => {
   const index = execution.node.params.index;
-  if (typeof index !== 'number' || !Number.isInteger(index) || index < 0) {
-    throw nodeError(execution.node, 'index 必须是非负整数');
+  const rawUrlIncludes = execution.node.params.urlIncludes;
+  const urlPatterns =
+    typeof rawUrlIncludes === 'string' && rawUrlIncludes.trim().length > 0
+      ? [rawUrlIncludes.trim().toLowerCase()]
+      : Array.isArray(rawUrlIncludes)
+        ? rawUrlIncludes
+            .filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+            .map((item) => item.trim().toLowerCase())
+        : [];
+  const hasIndex = typeof index === 'number' && Number.isInteger(index) && index >= 0;
+  if (!hasIndex && urlPatterns.length === 0) {
+    throw nodeError(execution.node, 'index 必须是非负整数，或提供非空的 urlIncludes');
   }
   const timeout = optionalNumber(execution, 'timeout', 0);
   if (timeout > 30000) throw nodeError(execution.node, 'timeout 不能超过 30000');
@@ -411,14 +421,31 @@ const switchTab: RpaNodeExecutor = async (execution) => {
   while (true) {
     throwIfCancelled(execution.signal);
     const pages = execution.listPages();
-    const selected = pages[index];
+    let selected = hasIndex ? pages[index] : undefined;
+    if (!selected && urlPatterns.length > 0) {
+      for (const pattern of urlPatterns) {
+        for (let i = pages.length - 1; i >= 0; i -= 1) {
+          const candidate = pages[i];
+          if (candidate && candidate.url().toLowerCase().includes(pattern)) {
+            selected = candidate;
+            break;
+          }
+        }
+        if (selected) break;
+      }
+    }
     if (selected) {
       await selected.bringToFront();
       execution.page = selected;
       return;
     }
     if (Date.now() >= deadline || timeout === 0) {
-      throw nodeError(execution.node, `标签页索引 ${index} 不存在，当前共 ${pages.length} 页`);
+      throw nodeError(
+        execution.node,
+        hasIndex
+          ? `标签页索引 ${index} 不存在，当前共 ${pages.length} 页`
+          : `未找到匹配 URL(${urlPatterns.join(', ')}) 的标签页，当前共 ${pages.length} 页`,
+      );
     }
     await abortableDelay(Math.min(50, deadline - Date.now()), execution.signal);
   }

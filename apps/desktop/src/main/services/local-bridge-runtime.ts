@@ -9,12 +9,15 @@ import {
   normalizeUpstreamIds,
   toErrorPayload,
   toRuntimeBrowserProfile,
+  type AccountAutofillResult,
   type ActiveProfileRuntimeView,
   type BrowserStorageState,
   type CloudLaunchBundle,
+  type CloudProfile,
   type CloudProfileHealthCheckBundle,
   type CloudProfileStateMeta,
   type CloudProxy,
+  type LaunchTicketResult,
   type LeaseHeartbeatResult,
   type LocalBridgeApi,
   type LocalBridgeChannel,
@@ -25,6 +28,10 @@ import {
   type LocalMigrationSummary,
   type Logger,
   type Platform,
+  type ProfileClearSiteDataInput,
+  type ProfileClearSiteDataResult,
+  type ProfileOpenUrlInput,
+  type ProfileOpenUrlResult,
   type ProxyCredential,
   type ProxyHealth,
   type ResolvedLaunchProxy,
@@ -49,7 +56,14 @@ import type { StorageStateRepository } from './storage-state-repository.js';
 import type { KernelRuntimeService } from './kernel-runtime.js';
 import { runLaunchGate } from './launch-gate.js';
 import { runProfileHealthCheck } from './profile-health-check.js';
-import { generateTotp } from './totp.js';
+import {
+  autofillContextCredentials,
+  clearContextSiteData,
+  isOriginAllowedForCredential,
+  openProfileUrl,
+  pruneStorageStateForSite,
+  type AutofillSiteOptions,
+} from './site-session-helper.js';
 import {
   captureStorageState,
   countOpfsFiles,
@@ -120,11 +134,17 @@ function currentPlatform(): Platform {
 
 export class LocalBridgeRuntime {
   private authBinding: CloudAuthBinding | undefined;
+  private refreshAuthInFlight: Promise<boolean> | undefined;
   private readonly activeSessions = new Map<Uuid, ActiveCloudSession>();
   /** 仅保存当前活跃/启动中云端实例的临时代理解密缓存，实例关闭立即清除。 */
   private readonly bundleProxies = new Map<Uuid, Record<Uuid, ResolvedLaunchProxy>>();
   /** 活跃云端实例持有的 Mihomo 路由租约释放回调。 */
   private readonly bundleRouteReleases = new Map<Uuid, Array<() => Promise<void>>>();
+  /** 同一环境并发调用 ensureProfileLaunched 时复用同一次拉起，避免重复抢锁或提前返回。 */
+  private readonly pendingEnsureLaunch = new Map<
+    Uuid,
+    Promise<{ profileId: Uuid; alreadyRunning: boolean; source: 'cloud' | 'local' }>
+  >();
 
   constructor(private readonly deps: LocalBridgeRuntimeDeps) {}
 
@@ -194,6 +214,332 @@ export class LocalBridgeRuntime {
     });
   }
 
+  /**
+   * 汇总对 RPA Bridge 可见的实例列表（合并本地库与当前已登录云端工作区），
+   * 并以真实内核存活状态覆盖 status，避免云端新建设备不可见或状态过期。
+   */
+  async listRpaProfiles(): Promise<
+    Array<{
+      id: Uuid;
+      name: string;
+      status: string;
+      platformTag?: string;
+      platformSiteId?: string;
+      groupId?: Uuid;
+      tags: string[];
+      favorite: boolean;
+      kernel: string;
+      kernelVersion?: string;
+      updatedAt: string;
+    }>
+  > {
+    const localProfiles = await this.deps.handlers['profile:list'](undefined);
+    const byId = new Map<
+      Uuid,
+      {
+        id: Uuid;
+        name: string;
+        status: string;
+        platformTag?: string;
+        platformSiteId?: string;
+        groupId?: Uuid;
+        tags: string[];
+        favorite: boolean;
+        kernel: string;
+        kernelVersion?: string;
+        updatedAt: string;
+      }
+    >();
+    for (const p of localProfiles) {
+      const running = this.deps.kernel.isActive(p.id);
+      byId.set(p.id, {
+        id: p.id,
+        name: p.name,
+        status: running ? 'running' : p.status === 'running' ? 'idle' : p.status,
+        platformTag: p.platformTag,
+        platformSiteId: p.platformSiteId,
+        groupId: p.groupId,
+        tags: [...p.tags],
+        favorite: p.favorite ?? false,
+        kernel: p.kernel,
+        kernelVersion: p.kernelVersion,
+        updatedAt: p.updatedAt,
+      });
+    }
+    if (this.authBinding) {
+      try {
+        const cloudProfiles = await this.cloudRequest<CloudProfile[]>('GET', '/v1/profiles');
+        for (const cp of cloudProfiles) {
+          if (cp.deletedAt) continue;
+          const running = this.deps.kernel.isActive(cp.id);
+          byId.set(cp.id, {
+            id: cp.id,
+            name: cp.name,
+            status: running ? 'running' : 'idle',
+            platformTag: cp.platformTag,
+            platformSiteId: cp.platformSiteId,
+            groupId: cp.groupId,
+            tags: [...cp.tags],
+            favorite: cp.favorite ?? false,
+            kernel: cp.kernel,
+            kernelVersion: cp.kernelVersion,
+            updatedAt: cp.updatedAt,
+          });
+        }
+      } catch (error) {
+        this.deps.logger.warn('RPA Bridge 同步云端实例列表失败，回退本地列表', {
+          error: String(error),
+        });
+      }
+    }
+    return Array.from(byId.values());
+  }
+
+  /**
+   * 幂等确保指定实例已拉起并就绪：
+   * 1. 已在运行则直接复用；
+   * 2. 已绑定云端会话时优先走云端 launch-ticket + 原子租约锁与最新代理/登录态配置；
+   * 3. 未绑定云端或云端无该记录（仅本地老库）时回退本地 profile:launch。
+   */
+  async ensureProfileLaunched(
+    profileId: Uuid,
+    options: { ignoreProxyCheck?: boolean } = {},
+  ): Promise<{ profileId: Uuid; alreadyRunning: boolean; source: 'cloud' | 'local' }> {
+    const inflight = this.pendingEnsureLaunch.get(profileId);
+    if (inflight) return inflight;
+
+    if (this.deps.kernel.isActive(profileId)) {
+      return {
+        profileId,
+        alreadyRunning: true,
+        source: this.activeSessions.has(profileId) ? 'cloud' : 'local',
+      };
+    }
+
+    const task = (async (): Promise<{
+      profileId: Uuid;
+      alreadyRunning: boolean;
+      source: 'cloud' | 'local';
+    }> => {
+      if (this.authBinding) {
+        let ticket: LaunchTicketResult | undefined;
+        try {
+          ticket = await this.cloudRequest<LaunchTicketResult>(
+            'POST',
+            `/v1/profiles/${profileId}/launch-ticket`,
+            {},
+          );
+        } catch (error) {
+          // 仅在云端不存在该设备（本地老库独有）时回退本地；租约冲突等风控错误必须透传阻止双开。
+          if (!(error instanceof ShadowEdgeError && error.code === 'E_PROFILE_NOT_FOUND')) {
+            throw error;
+          }
+        }
+        if (ticket?.launchTicket) {
+          await this.launchCloudProfile({
+            profileId,
+            launchTicket: ticket.launchTicket,
+            ignoreProxyCheck: options.ignoreProxyCheck,
+          });
+          return { profileId, alreadyRunning: false, source: 'cloud' };
+        }
+      }
+
+      await this.deps.handlers['profile:launch']({
+        profileId,
+        ignoreProxyCheck: options.ignoreProxyCheck,
+      });
+      return { profileId, alreadyRunning: false, source: 'local' };
+    })();
+
+    this.pendingEnsureLaunch.set(profileId, task);
+    try {
+      return await task;
+    } finally {
+      if (this.pendingEnsureLaunch.get(profileId) === task) {
+        this.pendingEnsureLaunch.delete(profileId);
+      }
+    }
+  }
+
+  async focusProfile(profileId: Uuid): Promise<void> {
+    if (!this.deps.kernel.isActive(profileId)) {
+      throw new ShadowEdgeError('E_PROFILE_NOT_RUNNING', '该店铺设备当前未运行');
+    }
+    if (this.deps.focusProfileWindow) {
+      this.deps.focusProfileWindow(profileId);
+    } else {
+      await this.deps.kernel.focus(profileId);
+    }
+    if (this.deps.kernel.supportsAutomationContext(profileId)) {
+      const pages = this.deps.kernel.getAutomationContext(profileId).pages();
+      const target = pages[pages.length - 1];
+      if (target) {
+        await target.bringToFront().catch(() => undefined);
+      }
+    }
+  }
+
+  async clearProfileSiteData(
+    input: ProfileClearSiteDataInput,
+  ): Promise<ProfileClearSiteDataResult> {
+    if (
+      this.deps.kernel.isActive(input.profileId) &&
+      this.deps.kernel.supportsAutomationContext(input.profileId)
+    ) {
+      const context = this.deps.kernel.getAutomationContext(input.profileId);
+      const { result, normalizedDomains, normalizedOrigins, types } = await clearContextSiteData(
+        context,
+        input,
+      );
+      const existing = this.deps.storageStateRepo.reveal(input.profileId);
+      const pruned = pruneStorageStateForSite(existing, normalizedDomains, normalizedOrigins, types);
+      if (pruned) {
+        this.deps.storageStateRepo.save(input.profileId, pruned);
+        this.deps.storageStateRepo.checkpoint(input.profileId, pruned, 'manual');
+      }
+      return result;
+    }
+    return this.deps.handlers['profile:clearSiteData'](input);
+  }
+
+  async openProfileUrl(input: ProfileOpenUrlInput): Promise<ProfileOpenUrlResult> {
+    if (
+      !this.deps.kernel.isActive(input.profileId) ||
+      !this.deps.kernel.supportsAutomationContext(input.profileId)
+    ) {
+      throw new ShadowEdgeError('E_PROFILE_NOT_RUNNING', '该店铺设备当前未运行');
+    }
+    const context = this.deps.kernel.getAutomationContext(input.profileId);
+    const result = await openProfileUrl(context, input);
+    if (input.focus !== false) {
+      this.deps.focusProfileWindow?.(input.profileId);
+    }
+    return result;
+  }
+
+  /**
+   * 零明文自动代填：由本机守护进程内部查找该环境绑定的云端/本地账号并兑换一次性票据，
+   * 直接在运行中浏览器上下文填入表单，不向 RPA Bridge 调用方暴露密码明文。
+   */
+  async autofillBoundAccountForProfile(
+    input: {
+      profileId: Uuid;
+      accountId?: Uuid;
+    } & AutofillSiteOptions,
+  ): Promise<{ accountFound: boolean; result?: AccountAutofillResult }> {
+    if (
+      !this.deps.kernel.isActive(input.profileId) ||
+      !this.deps.kernel.supportsAutomationContext(input.profileId)
+    ) {
+      throw new ShadowEdgeError('E_PROFILE_NOT_RUNNING', '该店铺设备当前未运行');
+    }
+    const context = this.deps.kernel.getAutomationContext(input.profileId);
+    const activePageOrigin = (() => {
+      const pages = context.pages();
+      for (let i = pages.length - 1; i >= 0; i -= 1) {
+        try {
+          const url = new URL(pages[i]!.url());
+          if (url.protocol === 'http:' || url.protocol === 'https:') return url.origin;
+        } catch {
+          // ignore
+        }
+      }
+      return input.targetOrigin;
+    })();
+
+    // 1. 优先从已登录云端工作区查该店铺绑定的加密账号并走一次性票据兑换。
+    if (this.authBinding) {
+      try {
+        const raw = await this.cloudRequest<
+          | Array<{
+              id: Uuid;
+              profileId: Uuid;
+              siteOrigin: string;
+              username: string;
+              hasPassword?: boolean;
+            }>
+          | {
+              accounts?: Array<{
+                id: Uuid;
+                profileId: Uuid;
+                siteOrigin: string;
+                username: string;
+                hasPassword?: boolean;
+              }>;
+            }
+        >('GET', `/v1/accounts?profileId=${encodeURIComponent(input.profileId)}`);
+        const items = Array.isArray(raw) ? raw : (raw.accounts ?? []);
+        const candidates = items.filter((item) => item.profileId === input.profileId);
+        const picked =
+          (input.accountId ? candidates.find((item) => item.id === input.accountId) : undefined) ??
+          candidates.find(
+            (item) =>
+              item.hasPassword !== false &&
+              activePageOrigin &&
+              isOriginAllowedForCredential(activePageOrigin, item.siteOrigin, input),
+          ) ??
+          candidates.find((item) => item.hasPassword !== false) ??
+          candidates[0];
+        if (picked) {
+          const ticket = await this.cloudRequest<{ autofillTicket: string }>(
+            'POST',
+            `/v1/accounts/${encodeURIComponent(picked.id)}/autofill-ticket`,
+            {},
+          );
+          const payload = await this.cloudRequest<{
+            accountId: Uuid;
+            profileId: Uuid;
+            siteOrigin: string;
+            username: string;
+            password?: string;
+            totpSecret?: string;
+          }>('POST', '/v1/runtime/autofill-payload', {
+            autofillTicket: ticket.autofillTicket,
+          });
+          const result = await autofillContextCredentials(context, payload, input);
+          return { accountFound: true, result };
+        }
+      } catch (error) {
+        this.deps.logger.warn('云端账号查询或票据兑换失败，回退检查本地加密凭据', {
+          profileId: input.profileId,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
+
+    // 2. 回退到本地加密凭据仓储（离线或纯本地模式）。
+    const localItems = this.deps.accountRepo.list(input.profileId);
+    const localPicked =
+      (input.accountId ? localItems.find((item) => item.id === input.accountId) : undefined) ??
+      localItems.find(
+        (item) =>
+          activePageOrigin && isOriginAllowedForCredential(activePageOrigin, item.origin, input),
+      ) ??
+      localItems[0];
+    if (!localPicked) {
+      return { accountFound: false };
+    }
+    const revealed = this.deps.accountRepo.reveal(localPicked.id);
+    const result = await autofillContextCredentials(
+      context,
+      {
+        accountId: revealed.credential.id,
+        profileId: revealed.credential.profileId,
+        siteOrigin: revealed.credential.origin,
+        username: revealed.credential.username,
+        password: revealed.password,
+        totpSecret: revealed.totpSecret,
+        usernameSelector: revealed.credential.usernameSelector,
+        passwordSelector: revealed.credential.passwordSelector,
+        submitSelector: revealed.credential.submitSelector,
+        totp: revealed.credential.totp,
+      },
+      input,
+    );
+    return { accountFound: true, result };
+  }
+
   async shutdown(): Promise<void> {
     for (const session of this.activeSessions.values()) {
       if (session.heartbeatTimer) clearInterval(session.heartbeatTimer);
@@ -218,6 +564,7 @@ export class LocalBridgeRuntime {
           kernelReady: ks.available,
           features: [
             'profile.launch.v1',
+            'profile.siteData.v1',
             'proxy.chain.v1',
             'proxy.failover.v1',
             'proxy.clashVerge.v1',
@@ -314,16 +661,11 @@ export class LocalBridgeRuntime {
         return results;
       },
 
-      'profile:focus': async (profileId) => {
-        if (!this.deps.kernel.isActive(profileId)) {
-          throw new ShadowEdgeError('E_PROFILE_NOT_RUNNING', '该店铺设备当前未运行');
-        }
-        if (this.deps.focusProfileWindow) {
-          this.deps.focusProfileWindow(profileId);
-          return;
-        }
-        await this.deps.kernel.focus(profileId);
-      },
+      'profile:focus': async (profileId) => this.focusProfile(profileId),
+
+      'profile:clearSiteData': async (input) => this.clearProfileSiteData(input),
+
+      'profile:openUrl': async (input) => this.openProfileUrl(input),
 
       'profile:close': async (profileId) => this.closeCloudProfile(profileId),
 
@@ -435,48 +777,20 @@ export class LocalBridgeRuntime {
           totpSecret?: string;
         }>('POST', '/v1/runtime/autofill-payload', { autofillTicket: input.autofillTicket });
 
+        if (
+          !this.deps.kernel.isActive(payload.profileId) ||
+          !this.deps.kernel.supportsAutomationContext(payload.profileId)
+        ) {
+          throw new ShadowEdgeError('E_PROFILE_NOT_RUNNING', '该店铺设备当前未运行');
+        }
         const context = this.deps.kernel.getAutomationContext(payload.profileId);
-        const pages = context.pages();
-        const page = pages.find((p) => {
-          try {
-            return new URL(p.url()).origin === payload.siteOrigin;
-          } catch {
-            return false;
-          }
+        return autofillContextCredentials(context, payload, {
+          submit: input.submit,
+          targetOrigin: input.targetOrigin,
+          allowedDomains: input.allowedDomains,
+          preFillClickSelectors: input.preFillClickSelectors,
+          submitSelector: input.submitSelector,
         });
-        if (!page) {
-          throw new ShadowEdgeError(
-            'E_ACCOUNT_ORIGIN_MISMATCH',
-            `未在运行中的环境找到匹配站点 ${payload.siteOrigin} 的页面`,
-          );
-        }
-        const passwordLocator = page.locator('input[type="password"]').first();
-        if ((await passwordLocator.count()) === 0) {
-          throw new ShadowEdgeError('E_ACCOUNT_SELECTOR_UNSAFE', '当前页面未找到安全的密码输入框');
-        }
-        const userLocator = page.locator('input[type="email"], input[type="text"], input[name*="user"], input[name*="login"]').first();
-        if ((await userLocator.count()) > 0) {
-          await userLocator.fill(payload.username);
-        }
-        if (payload.password) {
-          await passwordLocator.fill(payload.password);
-        }
-        let secondFactorFilled = false;
-        if (payload.totpSecret) {
-          const code = generateTotp(payload.totpSecret, Date.now(), { digits: 6, period: 30 });
-          const otpLocator = page.locator('input[autocomplete="one-time-code"], input[name*="otp"], input[name*="totp"]').first();
-          if ((await otpLocator.count()) > 0) {
-            await otpLocator.fill(code);
-            secondFactorFilled = true;
-          }
-        }
-        return {
-          credentialId: payload.accountId,
-          profileId: payload.profileId,
-          origin: payload.siteOrigin,
-          submitted: false,
-          secondFactorFilled,
-        };
       },
 
       'passkey:register': ({ accountId }) => this.deps.handlers['passkey:register']({ accountId }),
@@ -1101,11 +1415,87 @@ export class LocalBridgeRuntime {
     return this.authBinding;
   }
 
+  private async tryRefreshAuthBinding(staleAccessToken: string): Promise<boolean> {
+    const auth = this.authBinding;
+    if (!auth || !auth.refreshToken) return false;
+    if (auth.accessToken !== staleAccessToken) return true;
+    if (this.refreshAuthInFlight) return this.refreshAuthInFlight;
+
+    const pending = (async (): Promise<boolean> => {
+      const current = this.authBinding;
+      if (!current || !current.refreshToken) return false;
+      const base = current.apiBaseUrl.replace(/\/+$/, '');
+      const candidates: Array<{ url: string; body: Record<string, string>; mode: 'eco' | 'native' }> = [];
+      if (/\/se-api$/i.test(base)) {
+        candidates.push({
+          url: `${base.replace(/\/se-api$/i, '')}/eco-api/v1/auth/refresh`,
+          body: { refresh_token: current.refreshToken },
+          mode: 'eco',
+        });
+      }
+      candidates.push({
+        url: `${base}/v1/auth/refresh`,
+        body: { refreshToken: current.refreshToken },
+        mode: 'native',
+      });
+
+      for (const candidate of candidates) {
+        try {
+          const resp = await this.deps.fetchImpl(candidate.url, {
+            method: 'POST',
+            headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+            body: JSON.stringify(candidate.body),
+          });
+          if (!resp.ok) continue;
+          const data = (await resp.json().catch(() => undefined)) as
+            | {
+                access_token?: string;
+                refresh_token?: string;
+                accessToken?: string;
+                refreshToken?: string;
+              }
+            | undefined;
+          const nextAccess =
+            candidate.mode === 'eco' ? data?.access_token : data?.accessToken ?? data?.access_token;
+          const nextRefresh =
+            candidate.mode === 'eco'
+              ? data?.refresh_token
+              : data?.refreshToken ?? data?.refresh_token;
+          if (!nextAccess) continue;
+          if (this.authBinding && this.authBinding.ownerId === current.ownerId) {
+            this.authBinding = {
+              ...this.authBinding,
+              accessToken: nextAccess,
+              refreshToken: nextRefresh || this.authBinding.refreshToken,
+            };
+            this.deps.logger.info('本地引擎云端访问令牌已自动续期', {
+              mode: candidate.mode,
+              ownerId: current.ownerId,
+            });
+            return true;
+          }
+          return false;
+        } catch {
+          // try next refresh endpoint
+        }
+      }
+      return false;
+    })();
+
+    this.refreshAuthInFlight = pending;
+    try {
+      return await pending;
+    } finally {
+      this.refreshAuthInFlight = undefined;
+    }
+  }
+
   private async cloudRequest<T = void>(
     method: string,
     path: string,
     body?: unknown,
     extraHeaders?: Record<string, string>,
+    retried = false,
   ): Promise<T> {
     const auth = this.requireAuth();
     const headers: Record<string, string> = {
@@ -1121,6 +1511,12 @@ export class LocalBridgeRuntime {
       headers,
       body: body !== undefined ? JSON.stringify(body) : undefined,
     });
+    if (response.status === 401 && !retried && auth.refreshToken) {
+      const refreshed = await this.tryRefreshAuthBinding(auth.accessToken);
+      if (refreshed) {
+        return this.cloudRequest<T>(method, path, body, extraHeaders, true);
+      }
+    }
     if (response.status === 204) return undefined as T;
     const text = await response.text();
     const parsed = text ? (JSON.parse(text) as Record<string, unknown>) : undefined;

@@ -1013,6 +1013,8 @@ export interface AccountAutofillResult {
   origin: string;
   submitted: boolean;
   secondFactorFilled: boolean;
+  usernameFilled?: boolean;
+  passwordFilled?: boolean;
 }
 
 /** Passkey 列表只暴露管理元数据；私钥和完整凭据不会进入 IPC。 */
@@ -1375,6 +1377,39 @@ export interface ProfileCookieExportResult {
 export interface ProfileClearCookiesResult {
   profileId: Uuid;
   clearedCookies: number;
+}
+
+export type ProfileSiteDataType = 'cookies' | 'storage' | 'serviceWorkers' | 'cache';
+
+export interface ProfileClearSiteDataInput {
+  profileId: Uuid;
+  /** 按域名（含子域）清理 Cookie，例如 ['tiktokshopglobalselling.com']。 */
+  cookieDomains?: string[];
+  /** 按 origin 清理 localStorage / sessionStorage / ServiceWorker / IndexedDB 等站点数据。 */
+  origins?: string[];
+  /** 默认 ['cookies', 'storage', 'serviceWorkers']。 */
+  types?: ProfileSiteDataType[];
+}
+
+export interface ProfileClearSiteDataResult {
+  profileId: Uuid;
+  clearedCookies: number;
+  clearedOrigins: string[];
+}
+
+export interface ProfileOpenUrlInput {
+  profileId: Uuid;
+  url: string;
+  /** 是否把窗口/标签页置顶聚焦，默认 true。 */
+  focus?: boolean;
+  /** 若已有同 origin 标签页是否优先复用，默认 false（新开或复用首个空白页）。 */
+  reuseOrigin?: boolean;
+}
+
+export interface ProfileOpenUrlResult {
+  profileId: Uuid;
+  url: string;
+  reusedTab: boolean;
 }
 
 export type ProfileClearCacheScope = 'all' | 'http' | 'site-data';

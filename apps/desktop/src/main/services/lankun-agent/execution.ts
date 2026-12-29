@@ -1,7 +1,18 @@
 import { existsSync, statSync } from 'node:fs';
 import { basename, join } from 'node:path';
-import { isShadowEdgeError, ShadowEdgeError, type Logger } from '@shadowedge/core';
+import {
+  isShadowEdgeError,
+  ShadowEdgeError,
+  type AccountAutofillResult,
+  type Logger,
+  type ProfileClearSiteDataInput,
+  type ProfileClearSiteDataResult,
+  type ProfileOpenUrlInput,
+  type ProfileOpenUrlResult,
+  type Uuid,
+} from '@shadowedge/core';
 import type { DeviceApiClient } from './api-client.js';
+import { isAuthExpiredLankunRun, recoverCrossBorderSession } from './auth-recovery.js';
 import { ExecutionFailure, type ExecutionOutcome } from './errors.js';
 import { FinalClickGuard } from './final-click-guard.js';
 import {
@@ -49,6 +60,15 @@ export interface LankunRuntime {
   }): Promise<LankunRunView>;
   getRun(runId: string): Promise<LankunRunView | undefined>;
   cancelRun?(runId: string): Promise<void>;
+  clearSiteData?(input: ProfileClearSiteDataInput): Promise<ProfileClearSiteDataResult>;
+  openUrl?(input: ProfileOpenUrlInput): Promise<ProfileOpenUrlResult>;
+  focusProfile?(profileId: Uuid): Promise<void>;
+  autofillProfile?(input: {
+    profileId: Uuid;
+    submit?: boolean;
+    targetOrigin?: string;
+    allowedDomains?: string[];
+  }): Promise<{ accountFound: boolean; result?: AccountAutofillResult }>;
 }
 
 export class ExecutionRunner {
@@ -155,6 +175,52 @@ export class ExecutionRunner {
           );
         }
         run = await this.waitForRun(activeRunId);
+        if (
+          !recovery &&
+          prepared &&
+          profileId &&
+          isAuthExpiredLankunRun(run) &&
+          this.runtime.clearSiteData &&
+          this.runtime.openUrl &&
+          this.runtime.autofillProfile
+        ) {
+          this.throwIfLeaseLost();
+          await this.emit(wal, 'auth_recovery_started', { step: 'auth_recovery_started' });
+          const recovered = await recoverCrossBorderSession(
+            {
+              startWorkflow: (input) => this.runtime.startWorkflow(input),
+              clearSiteData: (input) => this.runtime.clearSiteData!(input),
+              openUrl: (input) => this.runtime.openUrl!(input),
+              focusProfile: this.runtime.focusProfile
+                ? (id) => this.runtime.focusProfile!(id)
+                : undefined,
+              autofillProfile: (input) => this.runtime.autofillProfile!(input),
+            },
+            profileId as Uuid,
+            (watchId) => this.waitForRun(watchId),
+          );
+          await this.emit(wal, 'auth_recovered_retrying', {
+            step: 'auth_recovered_retrying',
+            ...recovered,
+          });
+          this.throwIfLeaseLost();
+          const restarted = await this.runtime.startWorkflow({
+            name: prepared.name,
+            graph: prepared.graph,
+            inputsSchema: prepared.inputsSchema,
+            profileId,
+            inputs: applyGuardInputs(prepared.inputs, guardConfig),
+          });
+          activeRunId = restarted.id;
+          this.activeRunId = restarted.id;
+          wal.update({ bridgeRunId: restarted.id, phase: 'running' });
+          await this.emit(wal, 'bridge_run_started', {
+            step: 'bridge_run_started',
+            status: 'running',
+            bridge_run_id: restarted.id,
+          }).catch(() => undefined);
+          run = await this.waitForRun(activeRunId);
+        }
         interpretation = interpretRun(run, command.executionPlan, activeRunId);
       } catch (error) {
         // 结果上报失败不能被当成执行失败，否则会用 retry/unknown 覆盖已保存的成功结果。

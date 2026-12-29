@@ -53,6 +53,10 @@ import type {
   ProfileClearCacheInput,
   ProfileClearCacheResult,
   ProfileClearCookiesResult,
+  ProfileClearSiteDataInput,
+  ProfileClearSiteDataResult,
+  ProfileOpenUrlInput,
+  ProfileOpenUrlResult,
   ProfileCloneInput,
   ProfileCloneResult,
   ProfileCookieExportResult,
@@ -376,6 +380,8 @@ export interface IpcApi {
   'profile:importCookies': (input: ProfileCookieImportInput) => ProfileCookieImportResult;
   'profile:exportCookies': (profileId: Uuid) => ProfileCookieExportResult;
   'profile:clearCookies': (profileId: Uuid) => ProfileClearCookiesResult;
+  'profile:clearSiteData': (input: ProfileClearSiteDataInput) => ProfileClearSiteDataResult;
+  'profile:openUrl': (input: ProfileOpenUrlInput) => ProfileOpenUrlResult;
   'profile:clearCache': (input: ProfileClearCacheInput) => ProfileClearCacheResult;
   'profile:clone': (input: ProfileCloneInput) => ProfileCloneResult;
   'profile:transfer': (input: ProfileTransferInput) => BrowserProfile;
@@ -577,6 +583,8 @@ export const IPC_CHANNELS: IpcChannel[] = [
   'profile:importCookies',
   'profile:exportCookies',
   'profile:clearCookies',
+  'profile:clearSiteData',
+  'profile:openUrl',
   'profile:clearCache',
   'profile:clone',
   'profile:transfer',

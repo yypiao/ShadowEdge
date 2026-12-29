@@ -2,6 +2,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve, sep } from 'node:path';
 import type {
+  AccountAutofillResult,
   BrowserProfile,
   BrowserStorageState,
   AccountCredential,
@@ -19,6 +20,10 @@ import type {
   OrganizationInvitation,
   OrganizationMemberView,
   PendingOrganizationInvitation,
+  ProfileClearSiteDataInput,
+  ProfileClearSiteDataResult,
+  ProfileOpenUrlInput,
+  ProfileOpenUrlResult,
   Result,
   ProxyCredential,
   ProxyCredentialInput,
@@ -85,6 +90,13 @@ import type { StorageStateRepository } from './services/storage-state-repository
 import { exportProfileBackup, importProfileBackup } from './services/profile-backup.js';
 import { buildProfileInventoryCsv } from './services/profile-inventory-export.js';
 import { autofillAccount } from './services/account-autofill.js';
+import {
+  clearContextSiteData,
+  normalizeCookieDomain,
+  normalizeHttpOrigin,
+  openProfileUrl,
+  pruneStorageStateForSite,
+} from './services/site-session-helper.js';
 import { PasskeyManager } from './services/passkey-manager.js';
 import { runLaunchGate } from './services/launch-gate.js';
 import type { GroupRepository } from './services/group-repository.js';
@@ -185,6 +197,16 @@ export interface HandlerDeps {
   onExternalProfileExit?: (profileId: Uuid) => void;
   /** 将内核代理路由变更同步转发给 LocalBridge。 */
   onExternalProxyStatus?: (status: ProfileProxyStatus) => void;
+  /** 供内置 Lankun Agent 复用 LocalBridge 的站点清理、打开登录页、聚焦与零明文代填能力。 */
+  clearExternalSiteData?: (input: ProfileClearSiteDataInput) => Promise<ProfileClearSiteDataResult>;
+  openExternalUrl?: (input: ProfileOpenUrlInput) => Promise<ProfileOpenUrlResult>;
+  focusExternalProfile?: (profileId: Uuid) => Promise<void>;
+  autofillExternalProfile?: (input: {
+    profileId: Uuid;
+    submit?: boolean;
+    targetOrigin?: string;
+    allowedDomains?: string[];
+  }) => Promise<{ accountFound: boolean; result?: AccountAutofillResult }>;
   /** 在 Finder/资源管理器中选中具体下载文件；路径由主进程从 History 读取。 */
   revealDownload?: (filePath: string) => Promise<void> | void;
   /** 打开下载目录；测试注入 spy，避免真的弹出系统文件管理器。 */
@@ -545,6 +567,27 @@ export function createHandlers(deps: HandlerDeps): Handlers {
       cancelRun: async (runId) => {
         await handlers['rpa:cancel'](runId);
       },
+      clearSiteData: (input) =>
+        deps.clearExternalSiteData
+          ? deps.clearExternalSiteData(input)
+          : handlers['profile:clearSiteData'](input),
+      openUrl: (input) =>
+        deps.openExternalUrl
+          ? deps.openExternalUrl(input)
+          : handlers['profile:openUrl'](input),
+      focusProfile: async (profileId) => {
+        if (deps.focusExternalProfile) {
+          await deps.focusExternalProfile(profileId);
+          return;
+        }
+        if (kernel.isActive(profileId) && kernel.supportsAutomationContext(profileId)) {
+          const pages = kernel.getAutomationContext(profileId).pages();
+          await pages[pages.length - 1]?.bringToFront().catch(() => undefined);
+        }
+      },
+      autofillProfile: deps.autofillExternalProfile
+        ? (input) => deps.autofillExternalProfile!(input)
+        : undefined,
     },
   });
   // 健康检查缓存：住宅/双跳代理探测可达 30s+，建环境与预览不应每次重探
@@ -2682,6 +2725,73 @@ export function createHandlers(deps: HandlerDeps): Handlers {
         clearedCookies,
       });
       return { profileId: profile.id, clearedCookies };
+    },
+    'profile:clearSiteData': async (input) => {
+      const profile = requireProfile(input.profileId);
+      const existing = deps.storageStateRepo.reveal(profile.id);
+      if (kernel.isActive(profile.id) && kernel.supportsAutomationContext(profile.id)) {
+        const context = kernel.getAutomationContext(profile.id);
+        const { result, normalizedDomains, normalizedOrigins, types } = await clearContextSiteData(
+          context,
+          input,
+        );
+        const pruned = pruneStorageStateForSite(existing, normalizedDomains, normalizedOrigins, types);
+        if (pruned) {
+          deps.storageStateRepo.save(profile.id, pruned);
+          deps.storageStateRepo.checkpoint(profile.id, pruned, 'manual');
+        }
+        deps.audit.record('profile:clear-site-data', 'profile', profile.id, {
+          clearedCookies: result.clearedCookies,
+          clearedOrigins: result.clearedOrigins,
+          cookieDomains: normalizedDomains,
+        });
+        return result;
+      }
+      const types = input.types && input.types.length > 0
+        ? [...new Set(input.types)]
+        : (['cookies', 'storage', 'serviceWorkers'] as const);
+      const normalizedOrigins = [...new Set((input.origins ?? []).map(normalizeHttpOrigin))];
+      const domainSet = new Set<string>((input.cookieDomains ?? []).map(normalizeCookieDomain));
+      if (domainSet.size === 0 && types.includes('cookies')) {
+        for (const origin of normalizedOrigins) {
+          domainSet.add(new URL(origin).hostname.toLowerCase());
+        }
+      }
+      const normalizedDomains = [...domainSet];
+      if (normalizedDomains.length === 0 && normalizedOrigins.length === 0) {
+        throw new ShadowEdgeError('E_INVALID_INPUT', '请至少指定一个要清理的站点域名或 Origin');
+      }
+      const beforeCookies = existing?.cookies.length ?? 0;
+      const pruned = pruneStorageStateForSite(existing, normalizedDomains, normalizedOrigins, types);
+      const clearedCookies = pruned ? Math.max(0, beforeCookies - pruned.cookies.length) : 0;
+      if (pruned) {
+        deps.storageStateRepo.save(profile.id, pruned);
+        deps.storageStateRepo.checkpoint(profile.id, pruned, 'manual');
+      }
+      deps.audit.record('profile:clear-site-data', 'profile', profile.id, {
+        clearedCookies,
+        clearedOrigins: normalizedOrigins,
+        cookieDomains: normalizedDomains,
+        offlineOnly: true,
+      });
+      return {
+        profileId: profile.id,
+        clearedCookies,
+        clearedOrigins: normalizedOrigins,
+      };
+    },
+    'profile:openUrl': async (input) => {
+      const profile = requireProfile(input.profileId);
+      if (!kernel.isActive(profile.id) || !kernel.supportsAutomationContext(profile.id)) {
+        throw new ShadowEdgeError('E_PROFILE_NOT_RUNNING', '该环境当前未运行，无法打开页面');
+      }
+      const context = kernel.getAutomationContext(profile.id);
+      const result = await openProfileUrl(context, input);
+      deps.audit.record('profile:open-url', 'profile', profile.id, {
+        origin: new URL(result.url).origin,
+        reusedTab: result.reusedTab,
+      });
+      return result;
     },
     'profile:clearCache': async (input) => {
       const profile = requireProfile(input.profileId);

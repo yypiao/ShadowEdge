@@ -408,6 +408,26 @@ func (s *Service) ListAccounts(ctx context.Context, actor ActorScope, profileID 
 	return out, rows.Err()
 }
 
+func mergeAccountSecretBlob(existing *accountSecretBlob, inputUsername string, inputPassword, inputTotp *string) (accountSecretBlob, error) {
+	blob := accountSecretBlob{}
+	if existing != nil {
+		blob = *existing
+	}
+	if u := strings.TrimSpace(inputUsername); u != "" {
+		blob.Username = u
+	}
+	if blob.Username == "" {
+		return accountSecretBlob{}, api.NewError("E_INVALID_INPUT", "凭据名称、所属环境、站点域名和用户名不能为空")
+	}
+	if inputPassword != nil && *inputPassword != "" {
+		blob.Password = *inputPassword
+	}
+	if inputTotp != nil && strings.TrimSpace(*inputTotp) != "" {
+		blob.TotpSecret = strings.TrimSpace(*inputTotp)
+	}
+	return blob, nil
+}
+
 func (s *Service) UpsertAccount(ctx context.Context, actor ActorScope, input AccountInput) (Account, error) {
 	if err := requireWriteRole(actor); err != nil {
 		return Account{}, err
@@ -415,33 +435,56 @@ func (s *Service) UpsertAccount(ctx context.Context, actor ActorScope, input Acc
 	label := strings.TrimSpace(input.Label)
 	origin := strings.TrimSpace(input.SiteOrigin)
 	username := strings.TrimSpace(input.Username)
-	if label == "" || origin == "" || username == "" || input.ProfileID == "" {
+	if label == "" || origin == "" || input.ProfileID == "" {
 		return Account{}, api.NewError("E_INVALID_INPUT", "凭据名称、所属环境、站点域名和用户名不能为空")
 	}
 	id := strings.TrimSpace(input.ID)
+	isUpdate := id != ""
 	if id == "" {
 		id = uuid.NewString()
 	} else if _, err := uuid.Parse(id); err != nil {
 		return Account{}, api.NewError("E_INVALID_INPUT", "凭据 ID 无效")
 	}
 
-	blob := accountSecretBlob{Username: username}
-	if input.Password != nil {
-		blob.Password = *input.Password
+	aad := resourceAAD(actor.Owner.OwnerID, "account", id, "account-secret")
+	var existingBlob *accountSecretBlob
+	if isUpdate {
+		var ct, wk, iv string
+		var keyVersion int
+		err := s.db.QueryRowContext(ctx,
+			`SELECT secret_ciphertext, secret_wrapped_key, secret_iv, key_version
+			 FROM cloud_accounts WHERE id=? AND owner_type=? AND owner_id=?`,
+			id, actor.Owner.OwnerType, actor.Owner.OwnerID).Scan(&ct, &wk, &iv, &keyVersion)
+		if err == nil {
+			plain, openErr := s.vault.Open(SecretEnvelope{
+				Ciphertext: ct, WrappedKey: wk, IV: iv, KeyVersion: keyVersion,
+			}, aad)
+			if openErr != nil {
+				return Account{}, api.NewError("E_CRYPTO_UNSEAL_FAILED", "已有账号凭据解封失败")
+			}
+			var decoded accountSecretBlob
+			if unmarshalErr := json.Unmarshal(plain, &decoded); unmarshalErr != nil {
+				return Account{}, api.NewError("E_CRYPTO_UNSEAL_FAILED", "已有账号凭据格式损坏")
+			}
+			existingBlob = &decoded
+		} else if !errors.Is(err, sql.ErrNoRows) {
+			return Account{}, err
+		}
 	}
-	if input.TotpSecret != nil {
-		blob.TotpSecret = strings.TrimSpace(*input.TotpSecret)
+
+	blob, err := mergeAccountSecretBlob(existingBlob, username, input.Password, input.TotpSecret)
+	if err != nil {
+		return Account{}, err
 	}
 	rawBlob, err := json.Marshal(blob)
 	if err != nil {
 		return Account{}, err
 	}
-	aad := resourceAAD(actor.Owner.OwnerID, "account", id, "account-secret")
 	env, err := s.vault.Seal(rawBlob, aad)
 	if err != nil {
 		return Account{}, err
 	}
-	masked := maskUsername(username)
+	masked := maskUsername(blob.Username)
 	now := time.Now().UTC()
 	_, err = s.db.ExecContext(ctx,
 		`INSERT INTO cloud_accounts

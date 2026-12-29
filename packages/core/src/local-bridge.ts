@@ -6,7 +6,11 @@ import type {
   LaunchResult,
   PasskeyCredentialInfo,
   Platform,
+  ProfileClearSiteDataInput,
+  ProfileClearSiteDataResult,
   ProfileDownloadItem,
+  ProfileOpenUrlInput,
+  ProfileOpenUrlResult,
   ProfileProxyChainStatus,
   ProfileProxyStatus,
   ProxyCheckMode,
@@ -33,6 +37,7 @@ export type LocalBridgeShellKind = 'electron-thin' | 'chromium-daemon';
 
 export type LocalBridgeFeature =
   | 'profile.launch.v1'
+  | 'profile.siteData.v1'
   | 'proxy.chain.v1'
   | 'proxy.failover.v1'
   | 'proxy.clashVerge.v1'
@@ -120,6 +125,8 @@ export interface LocalBridgeApi {
     concurrency?: number;
   }) => Array<Result<LaunchResult, ErrorPayload>>;
   'profile:focus': (profileId: Uuid) => void;
+  'profile:clearSiteData': (input: ProfileClearSiteDataInput) => ProfileClearSiteDataResult;
+  'profile:openUrl': (input: ProfileOpenUrlInput) => ProfileOpenUrlResult;
   'profile:close': (profileId: Uuid) => void;
   'profile:closeMany': (profileIds: Uuid[]) => Array<Result<{ profileId: Uuid }, ErrorPayload>>;
 
@@ -153,6 +160,10 @@ export interface LocalBridgeApi {
     accountId: Uuid;
     autofillTicket: string;
     submit?: boolean;
+    targetOrigin?: string;
+    allowedDomains?: string[];
+    preFillClickSelectors?: string[];
+    submitSelector?: string;
   }) => AccountAutofillResult;
   'passkey:register': (input: { profileId: Uuid; accountId: Uuid }) => PasskeyCredentialInfo;
   'passkey:cancelRegistration': (input: { accountId: Uuid }) => void;
@@ -229,6 +240,8 @@ export const LOCAL_BRIDGE_CHANNELS: LocalBridgeChannel[] = [
   'profile:launch',
   'profile:launchMany',
   'profile:focus',
+  'profile:clearSiteData',
+  'profile:openUrl',
   'profile:close',
   'profile:closeMany',
   'profile:getProxyStatus',

@@ -356,6 +356,21 @@ export async function createHeadlessEngine(
     onExternalProxyStatus: (status) => {
       emitBridgeEvent('runtime:proxyRouteChanged', status);
     },
+    clearExternalSiteData: (input) => {
+      if (!activeLocalBridge) throw new ShadowEdgeError('E_INTERNAL', 'LocalBridge 未就绪');
+      return activeLocalBridge.clearProfileSiteData(input);
+    },
+    openExternalUrl: (input) => {
+      if (!activeLocalBridge) throw new ShadowEdgeError('E_INTERNAL', 'LocalBridge 未就绪');
+      return activeLocalBridge.openProfileUrl(input);
+    },
+    focusExternalProfile: async (profileId) => {
+      await activeLocalBridge?.focusProfile(profileId);
+    },
+    autofillExternalProfile: (input) => {
+      if (!activeLocalBridge) throw new ShadowEdgeError('E_INTERNAL', 'LocalBridge 未就绪');
+      return activeLocalBridge.autofillBoundAccountForProfile(input);
+    },
   };
 
   activeKernel = createDesktopKernel(deps);
@@ -395,6 +410,15 @@ export async function createHeadlessEngine(
       discoveryPath: join(dataDir, 'rpa-bridge.json'),
       port: Number.isFinite(bridgePort) ? bridgePort : 0,
       token: env.JUNJIE_RPA_BRIDGE_TOKEN || undefined,
+      listProfiles: () => localBridge.listRpaProfiles(),
+      launchProfile: (input) =>
+        localBridge.ensureProfileLaunched(input.profileId, {
+          ignoreProxyCheck: input.ignoreProxyCheck,
+        }),
+      clearSiteData: (input) => localBridge.clearProfileSiteData(input),
+      openUrl: (input) => localBridge.openProfileUrl(input),
+      focusProfile: (profileId) => localBridge.focusProfile(profileId),
+      autofillProfile: (input) => localBridge.autofillBoundAccountForProfile(input),
     });
     const info = await rpaBridge.start();
     if (info) {

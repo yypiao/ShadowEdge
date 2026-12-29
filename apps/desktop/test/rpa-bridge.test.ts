@@ -244,6 +244,174 @@ describe('RpaBridgeServer', () => {
     expect(await invalid.json()).toMatchObject({ error: { code: 'E_RPA_INVALID_INPUT' } });
   });
 
+  it('暴露按域清退、打开网址、窗口聚焦与零明文自动填充端点', async () => {
+    const fake = fakeHandlers();
+    let focusedProfileId = '';
+    server = new RpaBridgeServer({
+      enabled: true,
+      handlers: fake.handlers,
+      logger: createConsoleLogger({ test: 'rpa-bridge-actions' }),
+      appVersion: '0.1.0-test',
+      discoveryPath,
+      token: 'test-token',
+      clearSiteData: async (input) => ({
+        profileId: input.profileId,
+        clearedCookies: 5,
+        clearedOrigins: input.origins ?? [],
+      }),
+      openUrl: async (input) => ({
+        profileId: input.profileId,
+        url: input.url,
+        reusedTab: false,
+      }),
+      focusProfile: async (profileId) => {
+        focusedProfileId = profileId;
+      },
+      autofillProfile: async (input) => ({
+        accountFound: true,
+        result: {
+          credentialId: 'cred-1',
+          profileId: input.profileId,
+          origin: input.targetOrigin ?? 'https://seller.tiktokshopglobalselling.com',
+          submitted: Boolean(input.submit),
+          secondFactorFilled: false,
+          usernameFilled: true,
+          passwordFilled: true,
+        },
+      }),
+    });
+    const info = await server.start();
+    const endpoint = info!.endpoint;
+    const headers = { authorization: 'Bearer test-token', 'content-type': 'application/json' };
+
+    const clearRes = await fetch(`${endpoint}/v1/rpa/profiles/profile-1/clear-site-data`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        cookieDomains: ['tiktokshopglobalselling.com'],
+        origins: ['https://seller.eu.tiktokshopglobalselling.com'],
+      }),
+    });
+    expect(clearRes.status).toBe(200);
+    expect(await clearRes.json()).toEqual({
+      profileId: 'profile-1',
+      clearedCookies: 5,
+      clearedOrigins: ['https://seller.eu.tiktokshopglobalselling.com'],
+    });
+
+    const openRes = await fetch(`${endpoint}/v1/rpa/profiles/profile-1/open-url`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        url: 'https://seller.tiktokshopglobalselling.com/account/login',
+        focus: true,
+      }),
+    });
+    expect(openRes.status).toBe(200);
+    expect(await openRes.json()).toMatchObject({
+      profileId: 'profile-1',
+      url: 'https://seller.tiktokshopglobalselling.com/account/login',
+    });
+
+    const focusRes = await fetch(`${endpoint}/v1/rpa/profiles/profile-1/focus`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({}),
+    });
+    expect(focusRes.status).toBe(200);
+    expect(focusedProfileId).toBe('profile-1');
+
+    const fillRes = await fetch(`${endpoint}/v1/rpa/profiles/profile-1/autofill`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        submit: true,
+        targetOrigin: 'https://seller.tiktokshopglobalselling.com',
+      }),
+    });
+    expect(fillRes.status).toBe(200);
+    expect(await fillRes.json()).toMatchObject({
+      accountFound: true,
+      result: {
+        credentialId: 'cred-1',
+        submitted: true,
+        usernameFilled: true,
+        passwordFilled: true,
+      },
+    });
+  });
+
+  it('支持独立的 /v1/rpa/profiles/:id/launch 幂等拉起端点与自定义列表合并', async () => {
+    const fake = fakeHandlers();
+    const launchedCalls: Array<{ profileId: string; ignoreProxyCheck?: boolean }> = [];
+    server = new RpaBridgeServer({
+      enabled: true,
+      handlers: fake.handlers,
+      logger: createConsoleLogger({ test: 'rpa-bridge-launch' }),
+      appVersion: '0.1.0-test',
+      discoveryPath,
+      token: 'test-token',
+      listProfiles: async () => [
+        {
+          id: 'cloud-profile-1',
+          name: '云端欧洲2',
+          status: 'idle',
+          tags: ['tiktok'],
+          favorite: false,
+          kernel: 'chromium-patched',
+          updatedAt: '2026-12-29T00:00:00.000Z',
+        },
+      ],
+      launchProfile: async (input) => {
+        launchedCalls.push(input);
+        return {
+          profileId: input.profileId,
+          alreadyRunning: launchedCalls.length > 1,
+          source: 'cloud',
+        };
+      },
+    });
+    const info = await server.start();
+    const endpoint = info!.endpoint;
+    const headers = { authorization: 'Bearer test-token', 'content-type': 'application/json' };
+
+    const listRes = await fetch(`${endpoint}/v1/rpa/profiles`, { headers });
+    expect(listRes.status).toBe(200);
+    expect(await listRes.json()).toMatchObject({
+      profiles: [{ id: 'cloud-profile-1', name: '云端欧洲2', status: 'idle' }],
+    });
+
+    const first = await fetch(`${endpoint}/v1/rpa/profiles/cloud-profile-1/launch`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({}),
+    });
+    expect(first.status).toBe(200);
+    expect(await first.json()).toEqual({
+      ok: true,
+      profileId: 'cloud-profile-1',
+      alreadyRunning: false,
+      source: 'cloud',
+    });
+
+    const second = await fetch(`${endpoint}/v1/rpa/profiles/cloud-profile-1/launch`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ ignoreProxyCheck: true }),
+    });
+    expect(second.status).toBe(200);
+    expect(await second.json()).toEqual({
+      ok: true,
+      profileId: 'cloud-profile-1',
+      alreadyRunning: true,
+      source: 'cloud',
+    });
+    expect(launchedCalls).toEqual([
+      { profileId: 'cloud-profile-1', ignoreProxyCheck: undefined },
+      { profileId: 'cloud-profile-1', ignoreProxyCheck: true },
+    ]);
+  });
+
   it('disabled 时不启动服务', async () => {
     const fake = fakeHandlers();
     server = new RpaBridgeServer({

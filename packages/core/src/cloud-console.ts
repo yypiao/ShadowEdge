@@ -205,7 +205,7 @@ export interface CloudAccountInput {
   profileId: Uuid;
   label: string;
   siteOrigin: string;
-  username: string;
+  username?: string;
   password?: string;
   totpSecret?: string;
 }

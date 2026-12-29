@@ -165,6 +165,8 @@ export const IPC_ACCESS_RULES: Readonly<Record<IpcChannel, IpcAccessRule>> = {
   'profile:importCookies': resource('credential:write'),
   'profile:exportCookies': resource('credential:write'),
   'profile:clearCookies': resource('credential:write'),
+  'profile:clearSiteData': resource('credential:write'),
+  'profile:openUrl': resource('profile:launch'),
   'profile:clearCache': resource('profile:write'),
   'profile:clone': resource('profile:write'),
   'profile:transfer': resource('profile:write'),

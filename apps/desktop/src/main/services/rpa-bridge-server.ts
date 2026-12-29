@@ -3,7 +3,19 @@ import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { chmodSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { isShadowEdgeError, ShadowEdgeError } from '@shadowedge/core';
-import type { BrowserProfile, Logger, RpaRun, RpaWorkflowInput } from '@shadowedge/core';
+import type {
+  AccountAutofillResult,
+  BrowserProfile,
+  Logger,
+  ProfileClearSiteDataInput,
+  ProfileClearSiteDataResult,
+  ProfileOpenUrlInput,
+  ProfileOpenUrlResult,
+  ProfileSiteDataType,
+  RpaRun,
+  RpaWorkflowInput,
+  Uuid,
+} from '@shadowedge/core';
 import type { Handlers } from '../handlers.js';
 
 const BRIDGE_VERSION = '1.0.0';
@@ -42,6 +54,36 @@ type BridgeHandlers = Pick<
   | 'rpa:cancel'
 >;
 
+export interface RpaBridgeAutofillInput {
+  profileId: Uuid;
+  accountId?: Uuid;
+  submit?: boolean;
+  targetOrigin?: string;
+  allowedDomains?: string[];
+  preFillClickSelectors?: string[];
+  submitSelector?: string;
+}
+
+export interface RpaBridgeSafeProfile {
+  id: Uuid;
+  name: string;
+  status: string;
+  platformTag?: string;
+  platformSiteId?: string;
+  groupId?: Uuid;
+  tags: string[];
+  favorite: boolean;
+  kernel: string;
+  kernelVersion?: string;
+  updatedAt: string;
+}
+
+export interface RpaBridgeLaunchResult {
+  profileId: Uuid;
+  alreadyRunning: boolean;
+  source: 'cloud' | 'local';
+}
+
 export interface RpaBridgeServerOptions {
   enabled: boolean;
   handlers: BridgeHandlers;
@@ -50,6 +92,17 @@ export interface RpaBridgeServerOptions {
   discoveryPath: string;
   port?: number;
   token?: string;
+  listProfiles?: () => Promise<RpaBridgeSafeProfile[]>;
+  launchProfile?: (input: {
+    profileId: Uuid;
+    ignoreProxyCheck?: boolean;
+  }) => Promise<RpaBridgeLaunchResult>;
+  clearSiteData?: (input: ProfileClearSiteDataInput) => Promise<ProfileClearSiteDataResult>;
+  openUrl?: (input: ProfileOpenUrlInput) => Promise<ProfileOpenUrlResult>;
+  focusProfile?: (profileId: Uuid) => Promise<void>;
+  autofillProfile?: (
+    input: RpaBridgeAutofillInput,
+  ) => Promise<{ accountFound: boolean; result?: AccountAutofillResult }>;
 }
 
 export interface RpaBridgeInfo {
@@ -115,7 +168,20 @@ function safeProfile(profile: BrowserProfile) {
 function statusForError(error: unknown): number {
   if (!isShadowEdgeError(error)) return 500;
   if (error.code.endsWith('_NOT_FOUND')) return 404;
-  if (error.code === 'E_PROFILE_BUSY' || error.code === 'E_PROFILE_LOCKED') return 409;
+  if (
+    error.code === 'E_PROFILE_BUSY' ||
+    error.code === 'E_PROFILE_LOCKED' ||
+    error.code === 'E_LEASE_CONFLICT'
+  ) {
+    return 409;
+  }
+  if (
+    error.code === 'E_PROXY_GEO_MISMATCH' ||
+    error.code === 'E_FINGERPRINT_INCONSISTENT'
+  ) {
+    return 422;
+  }
+  if (error.code === 'E_PROXY_UNREACHABLE') return 502;
   if (error.code.startsWith('E_INVALID') || error.code.startsWith('E_RPA_INVALID')) return 400;
   if (error.code === 'E_PERMISSION_DENIED' || error.code === 'E_AUTH_REQUIRED') return 403;
   return 500;
@@ -129,6 +195,12 @@ export class RpaBridgeServer {
   private readonly discoveryPath: string;
   private readonly port: number;
   private readonly token: string;
+  private readonly listProfilesHandler?: RpaBridgeServerOptions['listProfiles'];
+  private readonly launchProfileHandler?: RpaBridgeServerOptions['launchProfile'];
+  private readonly clearSiteDataHandler?: RpaBridgeServerOptions['clearSiteData'];
+  private readonly openUrlHandler?: RpaBridgeServerOptions['openUrl'];
+  private readonly focusProfileHandler?: RpaBridgeServerOptions['focusProfile'];
+  private readonly autofillProfileHandler?: RpaBridgeServerOptions['autofillProfile'];
   private server?: Server;
   private info?: RpaBridgeInfo;
 
@@ -140,6 +212,12 @@ export class RpaBridgeServer {
     this.discoveryPath = options.discoveryPath;
     this.port = options.port ?? 0;
     this.token = options.token ?? randomBytes(32).toString('hex');
+    this.listProfilesHandler = options.listProfiles;
+    this.launchProfileHandler = options.launchProfile;
+    this.clearSiteDataHandler = options.clearSiteData;
+    this.openUrlHandler = options.openUrl;
+    this.focusProfileHandler = options.focusProfile;
+    this.autofillProfileHandler = options.autofillProfile;
   }
 
   async start(): Promise<RpaBridgeInfo | undefined> {
@@ -260,9 +338,110 @@ export class RpaBridgeServer {
 
   private async route(request: IncomingMessage, response: ServerResponse, url: URL): Promise<void> {
     if (request.method === 'GET' && url.pathname === '/v1/rpa/profiles') {
-      const profiles = await this.handlers['profile:list'](undefined);
-      this.sendJson(response, 200, { profiles: profiles.map(safeProfile) });
+      const profiles = this.listProfilesHandler
+        ? await this.listProfilesHandler()
+        : (await this.handlers['profile:list'](undefined)).map(safeProfile);
+      this.sendJson(response, 200, { profiles });
       return;
+    }
+
+    const profileActionMatch = url.pathname.match(
+      /^\/v1\/rpa\/profiles\/([^/]+)\/(launch|clear-site-data|open-url|focus|autofill)$/,
+    );
+    if (profileActionMatch) {
+      if (request.method !== 'POST') {
+        throw new ShadowEdgeError('E_INVALID_INPUT', '方法不允许');
+      }
+      const profileId = decodeURIComponent(profileActionMatch[1]!) as Uuid;
+      const action = profileActionMatch[2]!;
+      const body = await this.readJsonBody(request);
+      if (!isRecord(body)) {
+        throw new ShadowEdgeError('E_RPA_INVALID_INPUT', '请求体必须是 JSON 对象');
+      }
+      if (action === 'launch') {
+        const ignoreProxyCheck =
+          typeof body.ignoreProxyCheck === 'boolean' ? body.ignoreProxyCheck : undefined;
+        const result = await this.ensureProfileRunning(profileId, { ignoreProxyCheck });
+        this.sendJson(response, 200, { ok: true, ...result });
+        return;
+      }
+      if (action === 'clear-site-data') {
+        if (!this.clearSiteDataHandler) {
+          throw new ShadowEdgeError('E_INTERNAL', '当前 Bridge 未启用站点清理能力');
+        }
+        const cookieDomains = Array.isArray(body.cookieDomains)
+          ? body.cookieDomains.map((v) => String(v))
+          : undefined;
+        const origins = Array.isArray(body.origins)
+          ? body.origins.map((v) => String(v))
+          : undefined;
+        const allowedTypes = new Set<ProfileSiteDataType>([
+          'cookies',
+          'storage',
+          'serviceWorkers',
+          'cache',
+        ]);
+        const types = Array.isArray(body.types)
+          ? body.types
+              .map((v) => String(v))
+              .filter((v): v is ProfileSiteDataType => allowedTypes.has(v as ProfileSiteDataType))
+          : undefined;
+        const result = await this.clearSiteDataHandler({
+          profileId,
+          cookieDomains,
+          origins,
+          types,
+        });
+        this.sendJson(response, 200, result);
+        return;
+      }
+      if (action === 'open-url') {
+        if (!this.openUrlHandler) {
+          throw new ShadowEdgeError('E_INTERNAL', '当前 Bridge 未启用打开网址能力');
+        }
+        const targetUrl = typeof body.url === 'string' ? body.url.trim() : '';
+        if (!targetUrl) {
+          throw new ShadowEdgeError('E_RPA_INVALID_INPUT', '缺少 url');
+        }
+        const result = await this.openUrlHandler({
+          profileId,
+          url: targetUrl,
+          focus: typeof body.focus === 'boolean' ? body.focus : true,
+          reuseOrigin: typeof body.reuseOrigin === 'boolean' ? body.reuseOrigin : false,
+        });
+        this.sendJson(response, 200, result);
+        return;
+      }
+      if (action === 'focus') {
+        if (!this.focusProfileHandler) {
+          throw new ShadowEdgeError('E_INTERNAL', '当前 Bridge 未启用窗口聚焦能力');
+        }
+        await this.focusProfileHandler(profileId);
+        this.sendJson(response, 200, { ok: true, profileId });
+        return;
+      }
+      if (action === 'autofill') {
+        if (!this.autofillProfileHandler) {
+          throw new ShadowEdgeError('E_INTERNAL', '当前 Bridge 未启用自动填充能力');
+        }
+        const allowedDomains = Array.isArray(body.allowedDomains)
+          ? body.allowedDomains.map((v) => String(v))
+          : undefined;
+        const preFillClickSelectors = Array.isArray(body.preFillClickSelectors)
+          ? body.preFillClickSelectors.map((v) => String(v))
+          : undefined;
+        const outcome = await this.autofillProfileHandler({
+          profileId,
+          accountId: typeof body.accountId === 'string' ? (body.accountId as Uuid) : undefined,
+          submit: typeof body.submit === 'boolean' ? body.submit : false,
+          targetOrigin: typeof body.targetOrigin === 'string' ? body.targetOrigin : undefined,
+          allowedDomains,
+          preFillClickSelectors,
+          submitSelector: typeof body.submitSelector === 'string' ? body.submitSelector : undefined,
+        });
+        this.sendJson(response, 200, outcome);
+        return;
+      }
     }
 
     if (request.method === 'POST' && url.pathname === '/v1/rpa/runs') {
@@ -271,10 +450,7 @@ export class RpaBridgeServer {
       this.assertWorkflowAllowed(input.workflow);
       for (const profileId of input.profileIds) {
         if (input.launchIfIdle) {
-          const profile = await this.handlers['profile:get'](profileId);
-          if (profile.status === 'idle' || profile.status === 'error') {
-            await this.handlers['profile:launch']({ profileId });
-          }
+          await this.ensureProfileRunning(profileId as Uuid);
         }
       }
       const workflow = await this.handlers['rpa:save']({
@@ -319,6 +495,27 @@ export class RpaBridgeServer {
     }
 
     this.sendJson(response, 404, { error: { code: 'E_INTERNAL', message: '接口不存在' } });
+  }
+
+  private async ensureProfileRunning(
+    profileId: Uuid,
+    options: { ignoreProxyCheck?: boolean } = {},
+  ): Promise<RpaBridgeLaunchResult> {
+    if (this.launchProfileHandler) {
+      return this.launchProfileHandler({
+        profileId,
+        ignoreProxyCheck: options.ignoreProxyCheck,
+      });
+    }
+    const profile = await this.handlers['profile:get'](profileId);
+    if (profile.status === 'idle' || profile.status === 'error') {
+      await this.handlers['profile:launch']({
+        profileId,
+        ignoreProxyCheck: options.ignoreProxyCheck,
+      });
+      return { profileId, alreadyRunning: false, source: 'local' };
+    }
+    return { profileId, alreadyRunning: true, source: 'local' };
   }
 
   private parseCreateRunBody(body: unknown): CreateRunBody {
