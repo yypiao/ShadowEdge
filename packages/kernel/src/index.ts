@@ -37,7 +37,7 @@ export type {
   ResolvedUpstreamProxy,
   RunningInstance,
 } from './driver.js';
-export { PatchrightDriver, buildLaunchConfig } from './drivers/patchright.js';
+export { PatchrightDriver, buildLaunchConfig, clearCrashExitMarker } from './drivers/patchright.js';
 export { applyMacDockProfileAppearance, applyMacDockProfileName } from './mac-dock-tile.js';
 export {
   ChromiumCdpDriver,

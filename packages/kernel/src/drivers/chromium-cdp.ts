@@ -1,10 +1,13 @@
+import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync } from 'node:fs';
+import { join } from 'node:path';
 import { chromium, type BrowserContext, type CDPSession, type Page } from 'patchright';
 import { createConsoleLogger, encodeShadowEdgeNetworkPolicy, getProfileDisplayName, isTabProxyModeAllowed, networkPolicyForProxyRequired, ShadowEdgeError } from '@shadowedge/core';
 import type { BrowserProfile, ProfileProxyStatus, TabNetworkRouting, TabProxyMode } from '@shadowedge/core';
 import {
   buildLaunchConfig,
   applyDefaultSitePermissions,
+  clearCrashExitMarker,
   ensureNotificationPermissionDefault,
   findFreePort,
   PatchrightDriver,
@@ -31,6 +34,34 @@ export interface ChromiumCdpDriverOptions {
 }
 
 const log = createConsoleLogger({ driver: 'chromium-cdp' });
+
+/**
+ * 历史环境若曾被 Google Chrome for Testing（Patchright 回退内核）打开过，
+ * 其 Default/Web Data 的 meta 表会被写入 `Is Prepopulated Engines Migration Enabled = 1`。
+ * 切回自研 Chromium 156 时会触发 template_url_prepopulate_data_resolver.cc NOTREACHED 崩溃。
+ * 启动前将脏标记安全复位为 0（不影响 Cookie 与登录态）。
+ */
+function sanitizeWebDataForPatchedKernel(userDataDir: string): void {
+  const webDataPath = join(userDataDir, 'Default', 'Web Data');
+  if (!existsSync(webDataPath)) return;
+  const sqliteBin = process.platform === 'darwin' && existsSync('/usr/bin/sqlite3')
+    ? '/usr/bin/sqlite3'
+    : 'sqlite3';
+  try {
+    spawnSync(
+      sqliteBin,
+      [
+        '-cmd',
+        '.timeout 2000',
+        webDataPath,
+        "UPDATE meta SET value='0' WHERE key='Is Prepopulated Engines Migration Enabled' AND value!='0';",
+      ],
+      { stdio: 'ignore', timeout: 3000 },
+    );
+  } catch {
+    // 缺少 sqlite3 CLI 或库未初始化时静默跳过，不阻断正常启动。
+  }
+}
 
 type NativeProxyRoute = 'primary' | 'backup' | 'partial-backup' | 'failed';
 
@@ -345,6 +376,8 @@ export class ChromiumCdpDriver implements KernelDriver {
     const environment = browserChildEnvironment(process.env);
     mkdirSync(userDataDir, { recursive: true });
     ensureNotificationPermissionDefault(userDataDir);
+    clearCrashExitMarker(userDataDir);
+    sanitizeWebDataForPatchedKernel(userDataDir);
 
     let context: BrowserContext;
     try {

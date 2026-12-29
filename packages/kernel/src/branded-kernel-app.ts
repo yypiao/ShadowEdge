@@ -13,6 +13,7 @@ import type { BrowserProfile } from '@shadowedge/core';
 const log = createConsoleLogger({ component: 'kernel-brand' });
 const LSREGISTER = '/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister';
 const CODESIGN = '/usr/bin/codesign';
+const XATTR = '/usr/bin/xattr';
 
 function replacePlistString(plist: string, key: string, value: string): string {
   const pattern = new RegExp(`(<key>${key}</key>\\s*<string>)[^<]*(</string>)`);
@@ -117,6 +118,12 @@ export function ensureProfileBrandedKernelApp(
     ], { stdio: 'ignore' });
     if (sign.error) throw sign.error;
     if (sign.status !== 0) throw new Error('codesign failed');
+    // 当守护进程由带 LSFileQuarantineEnabled 的主控浏览器经 Native Messaging 拉起时，
+    // macOS 会把 com.apple.quarantine 继承打到新克隆/重签的 .app 上，导致 Gatekeeper
+    // 对 ad-hoc 签名的外壳报“已损坏，无法打开”。必须在登记/启动前递归清除隔离属性。
+    if (existsSync(XATTR)) {
+      spawnSync(XATTR, ['-dr', 'com.apple.quarantine', appPath], { stdio: 'ignore' });
+    }
     mkdirSync(profile.storage.userDataDir, { recursive: true });
     ensureJueJieBrowserProfileName(profile.storage.userDataDir);
 

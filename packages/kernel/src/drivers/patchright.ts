@@ -97,6 +97,37 @@ export function ensureNotificationPermissionDefault(userDataDir: string): void {
 }
 
 /**
+ * 实例异常退出（崩溃、强杀等）会在 Default/Preferences 留下 `exit_type: "Crashed"` 或
+ * `exited_cleanly: false`，导致下次启动弹出 Chromium 原生“Restore pages?”气泡。
+ * 标签页恢复已由 JueJie 自行编排，启动前复位崩溃标记以避免多余弹窗干扰。
+ */
+export function clearCrashExitMarker(userDataDir: string): void {
+  const preferencesPath = join(userDataDir, 'Default', 'Preferences');
+  if (!existsSync(preferencesPath)) return;
+  try {
+    const parsed: unknown = JSON.parse(readFileSync(preferencesPath, 'utf8'));
+    if (!isJsonRecord(parsed) || !isJsonRecord(parsed.profile)) return;
+
+    const profile = parsed.profile;
+    let changed = false;
+    if (profile.exit_type === 'Crashed') {
+      profile.exit_type = 'Normal';
+      changed = true;
+    }
+    if (profile.exited_cleanly === false) {
+      profile.exited_cleanly = true;
+      changed = true;
+    }
+    if (!changed) return;
+
+    writeFileSync(preferencesPath, JSON.stringify(parsed, null, 2), { mode: 0o600 });
+  } catch (error) {
+    // 偏好文件损坏或不可写时不阻断启动；仍由 --hide-crash-restore-bubble 兜底抑制弹窗。
+    permissionLog.warn('崩溃退出标记复位失败', { error: String(error) });
+  }
+}
+
+/**
  * Browser.grantPermissions 的语义是“授予列出的权限并拒绝其他全部权限”，
  * 不能用于常规启动，否则通知会被剪贴板授权连带拒绝。这里改为逐项设置。
  */
@@ -164,6 +195,8 @@ export function buildLaunchConfig(
     WEBRTC_POLICY_FLAG,
     // QUIC 不走 HTTP/SOCKS5 代理的 TCP 通道，禁用防止流量绕过代理出口。
     '--disable-quic',
+    // 实例恢复由 JueJie 统一编排，关闭 Chromium 原生异常退出“Restore pages?”提示气泡。
+    '--hide-crash-restore-bubble',
     `--window-size=${fp.screen.width},${fp.screen.height}`,
     // 使用 Chromium 原生窗口命名，在窗口控制区固定显示环境名，网页标题不能覆盖。
     `--window-name=${getProfileDisplayName(spec.profile)}`,
@@ -247,6 +280,7 @@ export class PatchrightDriver implements KernelDriver {
     const artifactsDir = downloadArtifactsDir(userDataDir);
     mkdirSync(userDataDir, { recursive: true });
     ensureNotificationPermissionDefault(userDataDir);
+    clearCrashExitMarker(userDataDir);
 
     let context: BrowserContext;
     try {

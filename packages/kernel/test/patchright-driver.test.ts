@@ -4,7 +4,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { BrowserProfile } from '@shadowedge/core';
 import { generateFingerprint } from '@shadowedge/fingerprint';
-import { buildLaunchConfig, ensureNotificationPermissionDefault } from '../src/drivers/patchright.js';
+import {
+  buildLaunchConfig,
+  clearCrashExitMarker,
+  ensureNotificationPermissionDefault,
+} from '../src/drivers/patchright.js';
 import type { KernelLaunchSpec } from '../src/driver.js';
 
 const temporaryDirs: string[] = [];
@@ -108,7 +112,73 @@ describe('网站通知权限默认值', () => {
   });
 });
 
+describe('崩溃恢复气泡抑制与退出标记复位', () => {
+  it('将 Crashed 和 exited_cleanly=false 复位为正常退出并保留其余字段', () => {
+    const userDataDir = makeUserDataDir();
+    writePreferences(userDataDir, {
+      otherSetting: 'keep',
+      profile: {
+        name: 'Profile 1',
+        exit_type: 'Crashed',
+        exited_cleanly: false,
+      },
+    });
+
+    clearCrashExitMarker(userDataDir);
+
+    expect(readPreferences(userDataDir)).toEqual({
+      otherSetting: 'keep',
+      profile: {
+        name: 'Profile 1',
+        exit_type: 'Normal',
+        exited_cleanly: true,
+      },
+    });
+  });
+
+  it('仅含 exit_type=Crashed 时复位为 Normal 且不凭空新增字段', () => {
+    const userDataDir = makeUserDataDir();
+    writePreferences(userDataDir, {
+      profile: {
+        name: 'Profile 1',
+        exit_type: 'Crashed',
+      },
+    });
+
+    clearCrashExitMarker(userDataDir);
+
+    expect(readPreferences(userDataDir)).toEqual({
+      profile: {
+        name: 'Profile 1',
+        exit_type: 'Normal',
+      },
+    });
+  });
+
+  it('正常退出或文件缺失/损坏时安全跳过', () => {
+    const freshDir = makeUserDataDir();
+    expect(() => clearCrashExitMarker(freshDir)).not.toThrow();
+
+    const normalDir = makeUserDataDir();
+    const raw = '{"profile":{"exit_type":"SessionEnded","name":"Keep"}}';
+    mkdirSync(join(normalDir, 'Default'), { recursive: true });
+    writeFileSync(join(normalDir, 'Default', 'Preferences'), raw, 'utf8');
+    clearCrashExitMarker(normalDir);
+    expect(readFileSync(join(normalDir, 'Default', 'Preferences'), 'utf8')).toBe(raw);
+
+    const brokenDir = makeUserDataDir();
+    mkdirSync(join(brokenDir, 'Default'), { recursive: true });
+    writeFileSync(join(brokenDir, 'Default', 'Preferences'), '{broken', 'utf8');
+    expect(() => clearCrashExitMarker(brokenDir)).not.toThrow();
+  });
+});
+
 describe('Patchright 驱动启动配置', () => {
+  it('启动参数关闭 Chromium 原生崩溃恢复气泡', () => {
+    const { args } = buildLaunchConfig(makeSpec());
+    expect(args).toContain('--hide-crash-restore-bubble');
+  });
+
   it('WebRTC 非代理 UDP 强制禁用（T0 泄漏修复）', () => {
     const { args } = buildLaunchConfig(makeSpec());
     expect(args).toContain('--force-webrtc-ip-handling-policy=disable_non_proxied_udp');

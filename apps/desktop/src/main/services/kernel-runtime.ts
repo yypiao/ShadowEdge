@@ -119,7 +119,8 @@ export class KernelRuntimeService {
       return { executablePath: executablePath || undefined, fallbackPolicy };
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
-        return { fallbackPolicy: this.bundledKernel ? 'require-chromium-cdp' : 'allow-patchright' };
+        // 指纹浏览器默认严格要求自研内核，禁止在自研内核失败时静默降级为未打补丁的 Google Chrome for Testing。
+        return { fallbackPolicy: 'require-chromium-cdp' };
       }
       throw new ShadowEdgeError('E_INTERNAL', '内核配置文件损坏，请修复后重试', { cause: error });
     }

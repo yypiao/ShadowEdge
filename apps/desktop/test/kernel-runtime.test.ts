@@ -13,9 +13,9 @@ describe('桌面内核运行配置', () => {
 
   afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
-  it('缺省无配置时明确报告不可用', () => {
+  it('缺省无配置时明确报告不可用且默认禁止回退 Patchright', () => {
     const status = new KernelRuntimeService(dir, {}).getStatus();
-    expect(status).toMatchObject({ available: false, source: 'none', fallbackPolicy: 'allow-patchright' });
+    expect(status).toMatchObject({ available: false, source: 'none', fallbackPolicy: 'require-chromium-cdp' });
   });
 
   it('环境变量路径可解析且不与用户配置混淆', () => {
@@ -57,6 +57,8 @@ describe('桌面内核运行配置', () => {
     const runtime = new KernelRuntimeService(dir, {});
     const options = runtime.driverOptions();
     const fallback = options.fallbackToPatchright;
+    expect(typeof fallback === 'function' ? fallback() : fallback).toBe(false);
+    runtime.configure({ executablePath: '/bin/sh', fallbackPolicy: 'allow-patchright' });
     expect(typeof fallback === 'function' ? fallback() : fallback).toBe(true);
     runtime.configure({ executablePath: '/bin/sh', fallbackPolicy: 'require-chromium-cdp' });
     expect(typeof fallback === 'function' ? fallback() : fallback).toBe(false);

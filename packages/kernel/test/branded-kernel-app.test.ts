@@ -31,6 +31,8 @@ describe.skipIf(process.platform !== 'darwin')('macOS 环境品牌外壳', () =>
 <key>CFBundleIdentifier</key><string>org.chromium.Chromium</string>
 <key>CFBundleExecutable</key><string>Chromium</string>
 </dict></plist>`);
+      // 模拟 Native Messaging 子进程继承主控浏览器 LSFileQuarantineEnabled 给外壳打上隔离属性
+      spawnSync('/usr/bin/xattr', ['-w', 'com.apple.quarantine', '0081;6b33ca52;JueJie;', sourceExecutable]);
       const now = new Date().toISOString();
       const profile: BrowserProfile = {
         id: 'profile/1',
@@ -56,6 +58,8 @@ describe.skipIf(process.platform !== 'darwin')('macOS 环境品牌外壳', () =>
       expect(plist).toContain('<string>com.juejie.environment.profile-1</string>');
       const signature = spawnSync('/usr/bin/codesign', ['--verify', '--strict', appPath]);
       expect(signature.status, signature.stderr.toString()).toBe(0);
+      const quarantineCheck = spawnSync('/usr/bin/xattr', ['-pr', 'com.apple.quarantine', appPath]);
+      expect(quarantineCheck.status).not.toBe(0);
       const localState = JSON.parse(readFileSync(join(userDataDir, 'Local State'), 'utf8'));
       expect(localState.profile.info_cache.Default.name).toBe('JueJie');
     } finally {

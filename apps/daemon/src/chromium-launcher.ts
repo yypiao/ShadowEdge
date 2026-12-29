@@ -14,13 +14,18 @@ import {
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DEFAULT_BRAND, ShadowEdgeError } from '@shadowedge/core';
-import { createKernelLaunchAuthorization, KERNEL_LAUNCH_KEK_ENV } from '@shadowedge/kernel';
+import {
+  clearCrashExitMarker,
+  createKernelLaunchAuthorization,
+  KERNEL_LAUNCH_KEK_ENV,
+} from '@shadowedge/kernel';
 import { rebrandAppLocalePaks } from './pak-rebrand.js';
 import { resolveDaemonPaths, type DaemonPaths } from './paths.js';
 
 const LSREGISTER =
   '/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister';
 const CODESIGN = '/usr/bin/codesign';
+const XATTR = '/usr/bin/xattr';
 
 export interface ConsoleBrowserLaunchOptions {
   consoleUrl: string;
@@ -140,6 +145,10 @@ function ensureBrandedConsoleApp(executablePath: string, consoleUserDataDir: str
       stdio: 'ignore',
     });
     if (sign.error || sign.status !== 0) return executablePath;
+
+    if (existsSync(XATTR)) {
+      spawnSync(XATTR, ['-dr', 'com.apple.quarantine', appPath], { stdio: 'ignore' });
+    }
 
     if (existsSync(LSREGISTER)) {
       spawnSync(LSREGISTER, ['-f', appPath], { stdio: 'ignore' });
@@ -291,6 +300,7 @@ export function launchConsoleChromium(
   }
 
   mkdirSync(paths.consoleUserDataDir, { recursive: true });
+  clearCrashExitMarker(paths.consoleUserDataDir);
   syncConsoleExtensionCache(paths.consoleUserDataDir, extensionDir);
   const executablePath = ensureBrandedConsoleApp(rawExecutable, paths.consoleUserDataDir);
   const authorization = createKernelLaunchAuthorization('juejie-console-shell');
@@ -300,6 +310,7 @@ export function launchConsoleChromium(
     '--use-mock-keychain',
     '--no-first-run',
     '--no-default-browser-check',
+    '--hide-crash-restore-bubble',
     '--disable-features=DisableLoadExtensionCommandLineSwitch',
     `--load-extension=${extensionDir}`,
     `--shadowedge-launch-token=${authorization.token}`,
