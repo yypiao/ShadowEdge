@@ -1,3 +1,4 @@
+import { execFile } from 'node:child_process';
 import type { BrowserProcessExit, BrowserProfile, LaunchOptions, LaunchResult, ProfileProxyStatus, ProxyHealth, ProxyResourceRoute, ProxyTunnelTarget, TabNetworkRouting, TabProxyMode, Uuid } from '@shadowedge/core';
 import type { BrowserContext, Page } from 'patchright';
 import {
@@ -570,6 +571,49 @@ export class BrowserKernel {
       throw new ShadowEdgeError('E_INTERNAL', `环境 ${profileId} 的驱动不支持自动化上下文`);
     }
     return instance.getContext();
+  }
+
+  async focus(profileId: Uuid): Promise<void> {
+    const instance = this.running.get(profileId);
+    if (!instance) {
+      throw new ShadowEdgeError('E_PROFILE_NOT_RUNNING', `环境 ${profileId} 未在运行`);
+    }
+    const pages = instance.getContext?.().pages() ?? [];
+    const targetPage = pages.find((p) => !p.isClosed()) ?? pages[0];
+    if (targetPage) {
+      await targetPage.bringToFront().catch(() => undefined);
+    }
+    const pid = instance.pid;
+    if (typeof pid !== 'number' || !Number.isInteger(pid) || pid <= 0) return;
+
+    // 仅靠 CDP Page.bringToFront 在 macOS/Windows 上无法跨应用将独立隔离内核窗口提到前台，需由系统级窗口激活补齐。
+    if (process.platform === 'darwin') {
+      await new Promise<void>((resolveDone) => {
+        execFile(
+          '/usr/bin/osascript',
+          [
+            '-e',
+            `tell application "System Events" to set frontmost of first process whose unix id is ${pid} to true`,
+          ],
+          { timeout: 3_000 },
+          () => resolveDone(),
+        );
+      });
+    } else if (process.platform === 'win32') {
+      await new Promise<void>((resolveDone) => {
+        execFile(
+          'powershell.exe',
+          [
+            '-NoProfile',
+            '-NonInteractive',
+            '-Command',
+            `(New-Object -ComObject WScript.Shell).AppActivate(${pid}) | Out-Null`,
+          ],
+          { timeout: 3_000 },
+          () => resolveDone(),
+        );
+      });
+    }
   }
 
   async openDownloadsPage(profileId: Uuid): Promise<void> {

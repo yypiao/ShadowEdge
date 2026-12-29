@@ -314,11 +314,15 @@ export class LocalBridgeRuntime {
         return results;
       },
 
-      'profile:focus': (profileId) => {
+      'profile:focus': async (profileId) => {
         if (!this.deps.kernel.isActive(profileId)) {
           throw new ShadowEdgeError('E_PROFILE_NOT_RUNNING', '该店铺设备当前未运行');
         }
-        this.deps.focusProfileWindow?.(profileId);
+        if (this.deps.focusProfileWindow) {
+          this.deps.focusProfileWindow(profileId);
+          return;
+        }
+        await this.deps.kernel.focus(profileId);
       },
 
       'profile:close': async (profileId) => this.closeCloudProfile(profileId),
