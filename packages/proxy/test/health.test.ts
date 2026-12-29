@@ -50,17 +50,18 @@ describe('代理健康检查', () => {
   });
 
   it('首选端点失败时回退备用端点，缺少分类数据不会冒充低风险', async () => {
-    let calls = 0;
+    const hosts: string[] = [];
     const health = await checkProxyHealth(cred, undefined, {
       riskInspector,
       fetchJson: async (_c, _p, ep) => {
-        calls += 1;
+        hosts.push(ep.host);
         if (ep.host === 'ip-api.com' || ep.host === 'ipwho.is') throw new Error('超时');
         return { status: 200, body: JSON.stringify({ origin: '9.9.9.9' }) };
       },
     });
     expect(health.exitIp).toBe('9.9.9.9');
-    expect(calls).toBe(5);
+    expect(hosts.slice(0, 2)).toEqual(['ip-api.com', 'ipwho.is']);
+    expect(hosts).toContain('httpbin.org');
     expect(health.risk).toMatchObject({ status: 'unknown', blacklistStatus: 'clear' });
     expect(health.risk?.score).toBeUndefined();
     expect(health.risk?.isDatacenter).toBeUndefined();
@@ -163,5 +164,91 @@ describe('代理健康检查', () => {
     expect(health.exitIp).toBeUndefined();
     expect(health.geo).toBeUndefined();
     expect(health.risk).toBeUndefined();
+  });
+
+  it('latencyMs 只统计成功请求的往返耗时，不包含前置失败端点和 DNSBL 查询耗时', async () => {
+    const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+    const health = await checkProxyHealth(cred, undefined, {
+      hedgeDelayMs: 500,
+      riskInspector: async () => {
+        await sleep(120);
+        return clearSources;
+      },
+      fetchJson: async (_c, _p, ep) => {
+        if (ep.host === 'ip-api.com') {
+          await sleep(100);
+          throw new Error('rate limited');
+        }
+        await sleep(20);
+        return {
+          status: 200,
+          body: JSON.stringify({
+            success: true,
+            ip: '111.172.253.224',
+            country: 'China',
+            country_code: 'CN',
+            city: 'Shizishan',
+            timezone: { id: 'Asia/Shanghai' },
+          }),
+        };
+      },
+    });
+
+    expect(health.reachable).toBe(true);
+    expect(health.exitIp).toBe('111.172.253.224');
+    // 前置失败 100ms + DNSBL 120ms = 220ms，不应被算进实际 20ms 的成功请求延迟里
+    expect(health.latencyMs).toBeLessThan(90);
+  });
+
+  it('首选地理端点卡顿时按 hedgeDelayMs 并发竞速备用地理端点，并取消慢请求', async () => {
+    const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+    let primaryAborted = false;
+    const health = await checkProxyHealth(cred, undefined, {
+      hedgeDelayMs: 30,
+      riskInspector,
+      fetchJson: async (_c, _p, ep, signal) => {
+        if (ep.host === 'ip-api.com') {
+          await new Promise<void>((resolve, reject) => {
+            const timer = setTimeout(resolve, 400);
+            signal?.addEventListener('abort', () => {
+              primaryAborted = true;
+              clearTimeout(timer);
+              reject(new Error('aborted'));
+            }, { once: true });
+          });
+          return { status: 200, body: '{}' };
+        }
+        await sleep(15);
+        return {
+          status: 200,
+          body: JSON.stringify({
+            success: true,
+            ip: '115.238.144.149',
+            country: 'China',
+            country_code: 'CN',
+            city: 'Ningbo',
+            timezone: { id: 'Asia/Shanghai' },
+          }),
+        };
+      },
+    });
+
+    expect(health.exitIp).toBe('115.238.144.149');
+    expect(primaryAborted).toBe(true);
+    expect(health.latencyMs).toBeLessThan(80);
+  });
+
+  it('代理本身鉴权或建连致命失败时立即中止，不重复探测其余端点', async () => {
+    let calls = 0;
+    await expect(
+      checkProxyHealth(cred, undefined, {
+        riskInspector,
+        fetchJson: async () => {
+          calls += 1;
+          throw new Error('SOCKS5 认证失败：用户名或密码错误');
+        },
+      }),
+    ).rejects.toMatchObject({ code: 'E_PROXY_UNREACHABLE', retryable: true });
+    expect(calls).toBe(1);
   });
 });

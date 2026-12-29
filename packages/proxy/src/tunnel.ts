@@ -365,49 +365,63 @@ export async function httpGetOverSocket(
   path: string,
   headers: Record<string, string> = {},
   timeoutMs = 12000,
+  signal?: AbortSignal,
 ): Promise<{ status: number; body: string }> {
   let stream: Socket | TLSSocket = socket;
-  if (target.tls) {
-    stream = await withTimeout(
-      new Promise<TLSSocket>((resolve, reject) => {
-        const t = tlsConnect({ socket, servername: target.host }, () => resolve(t));
-        t.once('error', reject);
+  const onAbort = () => {
+    stream.destroy(new Error('探测已取消'));
+  };
+  if (signal?.aborted) {
+    socket.destroy();
+    throw new Error('探测已取消');
+  }
+  signal?.addEventListener('abort', onAbort, { once: true });
+
+  try {
+    if (target.tls) {
+      stream = await withTimeout(
+        new Promise<TLSSocket>((resolve, reject) => {
+          const t = tlsConnect({ socket, servername: target.host }, () => resolve(t));
+          t.once('error', reject);
+        }),
+        timeoutMs,
+        'TLS 握手',
+      );
+    }
+
+    const headerLines = Object.entries({ Host: target.host, 'User-Agent': 'shadowedge-health/0.1', Connection: 'close', ...headers })
+      .map(([k, v]) => `${k}: ${v}\r\n`)
+      .join('');
+    stream.write(`GET ${path} HTTP/1.1\r\n${headerLines}\r\n`);
+
+    const raw = await withTimeout(
+      new Promise<Buffer>((resolve, reject) => {
+        const chunks: Buffer[] = [];
+        stream.on('data', (c: Buffer) => chunks.push(c));
+        stream.once('end', () => resolve(Buffer.concat(chunks)));
+        stream.once('close', () => resolve(Buffer.concat(chunks)));
+        stream.once('error', reject);
+        stream.resume();
       }),
       timeoutMs,
-      'TLS 握手',
+      'HTTP 响应',
     );
+
+    const text = raw.toString('latin1');
+    const sep = text.indexOf('\r\n\r\n');
+    if (sep === -1) throw new ShadowEdgeError('E_PROXY_UNREACHABLE', '代理隧道响应格式异常', { retryable: true });
+    const head = text.slice(0, sep);
+    let body = text.slice(sep + 4);
+    const status = Number(head.split(' ')[1] ?? 0);
+
+    if (/transfer-encoding:\s*chunked/i.test(head)) {
+      body = decodeChunked(body);
+    }
+    return { status, body };
+  } finally {
+    signal?.removeEventListener('abort', onAbort);
+    stream.destroy();
   }
-
-  const headerLines = Object.entries({ Host: target.host, 'User-Agent': 'shadowedge-health/0.1', Connection: 'close', ...headers })
-    .map(([k, v]) => `${k}: ${v}\r\n`)
-    .join('');
-  stream.write(`GET ${path} HTTP/1.1\r\n${headerLines}\r\n`);
-
-  const raw = await withTimeout(
-    new Promise<Buffer>((resolve, reject) => {
-      const chunks: Buffer[] = [];
-      stream.on('data', (c: Buffer) => chunks.push(c));
-      stream.once('end', () => resolve(Buffer.concat(chunks)));
-      stream.once('close', () => resolve(Buffer.concat(chunks)));
-      stream.once('error', reject);
-      stream.resume();
-    }),
-    timeoutMs,
-    'HTTP 响应',
-  );
-
-  const text = raw.toString('latin1');
-  const sep = text.indexOf('\r\n\r\n');
-  if (sep === -1) throw new ShadowEdgeError('E_PROXY_UNREACHABLE', '代理隧道响应格式异常', { retryable: true });
-  const head = text.slice(0, sep);
-  let body = text.slice(sep + 4);
-  const status = Number(head.split(' ')[1] ?? 0);
-
-  if (/transfer-encoding:\s*chunked/i.test(head)) {
-    body = decodeChunked(body);
-  }
-  stream.destroy();
-  return { status, body };
 }
 
 function decodeChunked(input: string): string {
