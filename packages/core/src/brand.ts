@@ -34,19 +34,19 @@ export interface BrandConfig {
 }
 
 export const DEFAULT_BRAND: BrandConfig = {
-  nameZh: '钧界',
-  nameEn: 'JueJie',
-  displayName: '钧界 JueJie',
-  wordmark: 'JUEJIE',
-  shortMark: 'JJ',
+  nameZh: '铜葫芦',
+  nameEn: 'Tonghulu',
+  displayName: '铜葫芦 Tonghulu',
+  wordmark: 'TONGHULU',
+  shortMark: 'THL',
   consoleSubtitle: '云端隔离设备指挥台',
   taglineEn: 'STEALTH CORE · ZERO-EXPOSURE CLOUD DECK',
-  kernelNameZh: '钧界安全内核',
-  kernelNameEn: 'JueJie Core',
-  engineNameZh: '钧界本地引擎',
-  browserNameZh: '钧界安全浏览器',
-  browserNameEn: 'JueJie Browser',
-  helperNameZh: '钧界安全助手',
+  kernelNameZh: '铜葫芦安全内核',
+  kernelNameEn: 'Tonghulu Core',
+  engineNameZh: '铜葫芦本地引擎',
+  browserNameZh: '铜葫芦安全浏览器',
+  browserNameEn: 'Tonghulu Browser',
+  helperNameZh: '铜葫芦安全助手',
 };
 
 export function createBrandConfig(overrides?: Partial<BrandConfig>): BrandConfig {

@@ -120,7 +120,7 @@ export function buildOfflineFallbackHtml(targetUrl: string, activeCount: number)
 </style></head>
 <body><div class="card">
   <div class="brand">
-    <svg width="32" height="32" viewBox="0 0 64 64" fill="none"><circle cx="32" cy="32" r="30.5" fill="#0d1e36"/><path d="M32 8.5L51.5 15.2V31.5C51.5 43.2 43.1 51.9 32 56C20.9 51.9 12.5 43.2 12.5 31.5V15.2L32 8.5Z" fill="#0f3564" stroke="#38bdf8" stroke-width="2.2"/><circle cx="32" cy="19.2" r="6" fill="#38bdf8"/><circle cx="19.4" cy="32" r="6" fill="#2dd4bf"/><circle cx="44.6" cy="32" r="6" fill="#fb923c"/><circle cx="32" cy="44.8" r="6" fill="#c084fc"/><circle cx="32" cy="32" r="4.2" stroke="#facc15" stroke-width="1.4"/></svg>
+    <svg width="34" height="34" viewBox="0 0 64 64" fill="none"><path d="M32 6c2 4 6 3 7 1-1 4-4 6-6 7v3c5 1 11 6 11 13 0 5-3 8-5 10 4 3 8 7 8 13 0 8-7 11-15 11s-15-3-15-11c0-6 4-10 8-13-2-2-5-5-5-10 0-7 6-12 11-13v-3c-2-1-5-3-6-7 1 2 5 3 7-1z" fill="#174c60" stroke="#cd855d" stroke-width="2.8" stroke-linejoin="round"/><circle cx="32" cy="27" r="4.5" stroke="#a6e2e4" stroke-width="1.6"/><rect x="27" y="42" width="10" height="9" rx="2.5" stroke="#cd855d" stroke-width="1.8"/></svg>
     <div><div class="brand-name">${DEFAULT_BRAND.displayName}</div><div class="brand-tag">${DEFAULT_BRAND.consoleSubtitle}</div></div>
   </div>
   <h1>暂时无法连接云端控制台</h1>

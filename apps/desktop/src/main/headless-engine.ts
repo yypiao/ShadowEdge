@@ -105,7 +105,7 @@ export function resolveDefaultDownloadsDir(env: NodeJS.ProcessEnv = process.env)
   if (env.SHADOWEDGE_DOWNLOADS_DIR?.trim()) {
     return resolve(env.SHADOWEDGE_DOWNLOADS_DIR.trim());
   }
-  return join(homedir(), 'Downloads', 'JueJie');
+  return join(homedir(), 'Downloads', 'Tonghulu');
 }
 
 function openNativePath(targetPath: string, revealFile = false): Promise<void> {

@@ -1,4 +1,5 @@
 import {
+  copyFileSync,
   existsSync,
   mkdirSync,
   readFileSync,
@@ -7,13 +8,27 @@ import {
 } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { createConsoleLogger, getProfileDisplayName } from '@shadowedge/core';
+import { fileURLToPath } from 'node:url';
+import { createConsoleLogger, DEFAULT_BRAND, getProfileDisplayName } from '@shadowedge/core';
 import type { BrowserProfile } from '@shadowedge/core';
 
 const log = createConsoleLogger({ component: 'kernel-brand' });
 const LSREGISTER = '/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister';
 const CODESIGN = '/usr/bin/codesign';
 const XATTR = '/usr/bin/xattr';
+const MODULE_DIR = dirname(fileURLToPath(import.meta.url));
+
+function resolveProfileBrandIconPath(): string | undefined {
+  const candidates = [
+    process.env.SHADOWEDGE_BRAND_ICON_PATH?.trim(),
+    resolve(MODULE_DIR, '../../../apps/daemon/assets/brand/icon.icns'),
+    resolve(MODULE_DIR, '../../../apps/desktop/assets/brand/icon.icns'),
+  ];
+  for (const item of candidates) {
+    if (item && existsSync(item)) return item;
+  }
+  return undefined;
+}
 
 function replacePlistString(plist: string, key: string, value: string): string {
   const pattern = new RegExp(`(<key>${key}</key>\\s*<string>)[^<]*(</string>)`);
@@ -53,7 +68,7 @@ function ensureJueJieBrowserProfileName(userDataDir: string): void {
     ...(typeof infoCache.Default === 'object' && infoCache.Default !== null
       ? infoCache.Default as Record<string, unknown>
       : {}),
-    name: 'JueJie',
+    name: DEFAULT_BRAND.nameZh,
   };
   profile.info_cache = infoCache;
   localState.profile = profile;
@@ -83,10 +98,10 @@ export function ensureProfileBrandedKernelApp(
   try {
     const instanceName = getProfileDisplayName(profile).trim() || profile.name;
     const bundleRoot = join(profile.storage.userDataDir, '.juejie-app');
-    const appPath = join(bundleRoot, `JueJie-${safeBundleToken(profile.id)}.app`);
+    const appPath = join(bundleRoot, `${DEFAULT_BRAND.nameEn}-${safeBundleToken(profile.id)}.app`);
     const appContents = join(appPath, 'Contents');
     const appMacOs = join(appContents, 'MacOS');
-    rmSync(appPath, { recursive: true, force: true });
+    rmSync(bundleRoot, { recursive: true, force: true });
     mkdirSync(bundleRoot, { recursive: true });
 
     const sourceExecutable = join(contentsDir, 'MacOS', 'Chromium');
@@ -101,13 +116,22 @@ export function ensureProfileBrandedKernelApp(
 
     const plist = readFileSync(join(contentsDir, 'Info.plist'), 'utf8');
     const brandedPlist = [
-      ['CFBundleName', `JueJie · ${instanceName}`],
-      ['CFBundleDisplayName', `JueJie · ${instanceName}`],
-      ['CFBundleIdentifier', `com.juejie.environment.${safeBundleToken(profile.id)}`],
+      ['CFBundleName', `${DEFAULT_BRAND.nameZh} · ${instanceName}`],
+      ['CFBundleDisplayName', `${DEFAULT_BRAND.nameZh} · ${instanceName}`],
+      ['CFBundleIdentifier', `com.tonghulu.environment.${safeBundleToken(profile.id)}`],
     ].reduce((current, [key, value]) => replacePlistString(current, key, escapePlistValue(value)), plist);
     const targetPlist = join(appContents, 'Info.plist');
     rmSync(targetPlist, { force: true });
     writeFileSync(targetPlist, brandedPlist, 'utf8');
+    const resourcesDir = join(appContents, 'Resources');
+    const brandIcon = resolveProfileBrandIconPath();
+    if (brandIcon && existsSync(resourcesDir)) {
+      const targetIcns = join(resourcesDir, 'app.icns');
+      rmSync(targetIcns, { force: true });
+      copyFileSync(brandIcon, targetIcns);
+      // 移除 Chromium 原生 Assets.car 资产目录，避免 macOS 优先回退默认图标。
+      rmSync(join(resourcesDir, 'Assets.car'), { force: true });
+    }
     // 改写 Info.plist 会使原内核的代码签名失效。失效签名会让 LaunchServices
     // 拒绝浏览器发起的 Finder 定位/打开请求，必须在登记前重新密封应用束。
     const sign = spawnSync(CODESIGN, [

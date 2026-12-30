@@ -48,7 +48,7 @@ async function ensureDaemonRunning(dataDir: string): Promise<{ pid?: number; reu
     }
     await delay(150);
   }
-  throw new Error(`等待 JueJie Local Daemon 启动超时，请查看日志: ${paths.logPath}`);
+  throw new Error(`等待铜葫芦本地守护进程启动超时，请查看日志: ${paths.logPath}`);
 }
 
 async function stopDaemon(dataDir: string): Promise<boolean> {
@@ -147,6 +147,6 @@ async function main(): Promise<void> {
 }
 
 void main().catch((error) => {
-  console.error(`[juejie-cli] ${error instanceof Error ? error.message : String(error)}`);
+  console.error(`[tonghulu-cli] ${error instanceof Error ? error.message : String(error)}`);
   process.exit(1);
 });

@@ -250,7 +250,7 @@ describe.skipIf(!ENABLED)('Real Patched Chromium + MV3 Extension + Local Daemon 
         expect(val?.hasBridge).toBe(true);
         expect(val?.cap?.shellKind).toBe('chromium-daemon');
         expect(val?.cap?.kernelReady).toBe(true);
-        expect(val?.bodyText).toContain('钧界本地引擎');
+        expect(val?.bodyText).toContain('铜葫芦本地引擎');
         expect(val?.bodyText).not.toMatch(/chromium/i);
 
         const screenshotDir = process.env.SHADOWEDGE_E2E_SCREENSHOT_DIR;

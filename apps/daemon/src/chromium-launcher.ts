@@ -103,7 +103,7 @@ function ensureBrandedConsoleApp(executablePath: string, consoleUserDataDir: str
     const appMacOs = join(appContents, 'MacOS');
     const targetExecutable = join(appMacOs, 'Chromium');
 
-    rmSync(appPath, { recursive: true, force: true });
+    rmSync(bundleRoot, { recursive: true, force: true });
     mkdirSync(bundleRoot, { recursive: true });
 
     let clone = spawnSync('/bin/cp', ['-cR', sourceApp, appPath], { stdio: 'ignore' });
@@ -129,7 +129,7 @@ function ensureBrandedConsoleApp(executablePath: string, consoleUserDataDir: str
     const brandedPlist = [
       ['CFBundleName', DEFAULT_BRAND.displayName],
       ['CFBundleDisplayName', DEFAULT_BRAND.displayName],
-      ['CFBundleIdentifier', 'com.juejie.console.browser'],
+      ['CFBundleIdentifier', 'com.tonghulu.console.browser'],
     ].reduce(
       (current, [key, value]) => replacePlistString(current, key, escapePlistValue(value)),
       plist,

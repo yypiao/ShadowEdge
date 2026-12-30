@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# 钧界 JueJie (ShadowEdge) 统一启动脚本
+# 铜葫芦 Tonghulu (ShadowEdge) 统一启动脚本
 #
 # 用法:
-#   ./start.sh                                启动新版钧界浏览器（守护进程 + 品牌化 Chromium，直连 https://b.lankun.xyz/）
-#   ./start.sh --no-build                     跳过构建，快速启动新版钧界浏览器
+#   ./start.sh                                启动新版铜葫芦浏览器（守护进程 + 品牌化 Chromium，直连 https://b.lankun.xyz/）
+#   ./start.sh --no-build                     跳过构建，快速启动新版铜葫芦浏览器
 #   ./start.sh dev                            一键本地全栈开发：启动 Go 后端 (:18787) + 蓝鲲统一前端 (:5180) + 自动弹出客户端窗口（跳过重复构建）
 #   ./start.sh dev --build                    本地全栈开发并在拉起客户端前重新构建守护进程
 #   ./start.sh dev --no-client                仅后台启动本地前后端，不弹客户端窗口
@@ -38,7 +38,7 @@ if command -v pnpm >/dev/null 2>&1; then
 elif command -v corepack >/dev/null 2>&1; then
   PNPM=(corepack pnpm)
 else
-  echo "[JueJie] 错误：未找到 pnpm 或 corepack" >&2
+  echo "[铜葫芦] 错误：未找到 pnpm 或 corepack" >&2
   exit 1
 fi
 
@@ -52,13 +52,13 @@ stop_all() {
     fi
   done
   lsof -ti :"$SERVER_PORT" -sTCP:LISTEN 2>/dev/null | xargs -r kill 2>/dev/null || true
-  pkill -f "\.juejie-console-app/JueJie\.app/Contents/MacOS/Chromium" 2>/dev/null || true
+  pkill -f "\.juejie-console-app/[^/]+\.app/Contents/MacOS/Chromium" 2>/dev/null || true
   (cd "$ROOT_DIR" && "${PNPM[@]}" --filter @shadowedge/daemon exec node dist/cli.js stop-daemon >/dev/null 2>&1) || true
 }
 
 if [[ "${1:-}" == "stop" ]]; then
   stop_all
-  echo "[JueJie] 所有本地服务已停止。"
+  echo "[铜葫芦] 所有本地服务已停止。"
   exit 0
 fi
 
@@ -100,7 +100,7 @@ if [[ "${1:-}" == "dev" ]]; then
         shift
         ;;
       *)
-        echo "[JueJie] 未知 dev 参数：$1" >&2
+        echo "[铜葫芦] 未知 dev 参数：$1" >&2
         exit 1
         ;;
     esac
@@ -120,15 +120,15 @@ if [[ "${1:-}" == "dev" ]]; then
     # shellcheck disable=SC1090
     source "$ENV_FILE"
     set +a
-    echo "[JueJie] 已加载环境配置: $(basename "$ENV_FILE")"
+    echo "[铜葫芦] 已加载环境配置: $(basename "$ENV_FILE")"
   fi
 
   SERVER_PID=""
   if (( ! WEB_ONLY )); then
     # 生产库防误连保护：macmini2 (100.71.28.88) 为生产数据库，dev 模式默认拦截
     if [[ "${ALLOW_PROD_DB:-0}" != "1" ]] && [[ "${DATABASE_URL:-}" == *"@macmini2"* || "${DATABASE_URL:-}" == *"@100.71.28.88"* ]]; then
-      echo "[JueJie] 已拦截：DATABASE_URL 指向生产库 macmini2 (100.71.28.88)！" >&2
-      echo "[JueJie] 请在 .env.dev 中指向共享开发库（例如 macmini3:3306/shadowedge_dev），或显式设置 ALLOW_PROD_DB=1。" >&2
+      echo "[铜葫芦] 已拦截：DATABASE_URL 指向生产库 macmini2 (100.71.28.88)！" >&2
+      echo "[铜葫芦] 请在 .env.dev 中指向共享开发库（例如 macmini3:3306/shadowedge_dev），或显式设置 ALLOW_PROD_DB=1。" >&2
       exit 1
     fi
 
@@ -137,7 +137,7 @@ if [[ "${1:-}" == "dev" ]]; then
     DEV_MYSQL_DIR="$ROOT_DIR/data/mysql-dev"
     if [[ -x "$DEV_MYSQL_BIN" && -d "$DEV_MYSQL_DIR/mysql" ]] && [[ "${DATABASE_URL:-}" == *":13306/"* ]]; then
       if ! lsof -nP -iTCP:13306 -sTCP:LISTEN >/dev/null 2>&1; then
-        echo "[JueJie] 自动启动本机共享开发库 mysql-dev (:13306)…"
+        echo "[铜葫芦] 自动启动本机共享开发库 mysql-dev (:13306)…"
         nohup "$DEV_MYSQL_BIN" \
           --no-defaults \
           --datadir="$DEV_MYSQL_DIR" \
@@ -158,14 +158,14 @@ if [[ "${1:-}" == "dev" ]]; then
     fi
 
     export CORS_ORIGIN="${CORS_ORIGIN:-http://127.0.0.1:${LANKUN_WEB_PORT},http://localhost:${LANKUN_WEB_PORT}}"
-    echo "[JueJie] 启动 Go 云控后端 (:$SERVER_PORT)…"
+    echo "[铜葫芦] 启动 Go 云控后端 (:$SERVER_PORT)…"
     (cd "$ROOT_DIR/apps/server" && PORT="$SERVER_PORT" nohup go run ./cmd/shadowedge-server >"$LOG_DIR/server-dev.log" 2>&1 & echo $! >"$PID_DIR/server.pid")
     SERVER_PID="$(cat "$PID_DIR/server.pid" 2>/dev/null || true)"
   fi
 
   if ! lsof -nP -iTCP:"$LANKUN_WEB_PORT" -sTCP:LISTEN >/dev/null 2>&1; then
     if [[ -d "$LANKUN_WEB_DIR" ]]; then
-      echo "[JueJie] 启动蓝鲲统一工作台前端 (:$LANKUN_WEB_PORT)…"
+      echo "[铜葫芦] 启动蓝鲲统一工作台前端 (:$LANKUN_WEB_PORT)…"
       (cd "$LANKUN_WEB_DIR" && nohup npm run dev -- --host 127.0.0.1 --port "$LANKUN_WEB_PORT" >"$LOG_DIR/web-dev.log" 2>&1 & echo $! >"$PID_DIR/web.pid")
       WEB_READY=0
       for _ in $(seq 1 30); do
@@ -176,12 +176,12 @@ if [[ "${1:-}" == "dev" ]]; then
         sleep 0.5
       done
       if (( ! WEB_READY )); then
-        echo "[JueJie] 错误：蓝鲲统一工作台前端 (:$LANKUN_WEB_PORT) 启动失败，最近日志：" >&2
+        echo "[铜葫芦] 错误：蓝鲲统一工作台前端 (:$LANKUN_WEB_PORT) 启动失败，最近日志：" >&2
         tail -n 20 "$LOG_DIR/web-dev.log" >&2 || true
         exit 1
       fi
     else
-      echo "[JueJie] 错误：未找到蓝鲲统一工作台目录 ($LANKUN_WEB_DIR)，请设置 LANKUN_WEB_DIR 或先启动 :$LANKUN_WEB_PORT。" >&2
+      echo "[铜葫芦] 错误：未找到蓝鲲统一工作台目录 ($LANKUN_WEB_DIR)，请设置 LANKUN_WEB_DIR 或先启动 :$LANKUN_WEB_PORT。" >&2
       exit 1
     fi
   fi
@@ -200,9 +200,9 @@ if [[ "${1:-}" == "dev" ]]; then
     done
 
     if (( ! SERVER_READY )); then
-      echo "[JueJie] 警告：蓝鲲统一前端已就绪 (http://127.0.0.1:$LANKUN_WEB_PORT/)，但 Go 后端 (:$SERVER_PORT) 启动失败：" >&2
+      echo "[铜葫芦] 警告：蓝鲲统一前端已就绪 (http://127.0.0.1:$LANKUN_WEB_PORT/)，但 Go 后端 (:$SERVER_PORT) 启动失败：" >&2
       tail -n 20 "$LOG_DIR/server-dev.log" >&2 || true
-      echo "[JueJie] 排查提示：请确认 .env.dev / .env 中 DATABASE_URL 指向的共享开发库（如 macmini3:3306/shadowedge_dev）可用；若只需看前端，可运行 ./start.sh dev --web-only" >&2
+      echo "[铜葫芦] 排查提示：请确认 .env.dev / .env 中 DATABASE_URL 指向的共享开发库（如 macmini3:3306/shadowedge_dev）可用；若只需看前端，可运行 ./start.sh dev --web-only" >&2
       exit 1
     fi
   fi
@@ -210,9 +210,9 @@ if [[ "${1:-}" == "dev" ]]; then
   DEV_CONSOLE_URL="http://127.0.0.1:$LANKUN_WEB_PORT/"
 
   if (( WEB_ONLY )); then
-    echo "[JueJie] 蓝鲲统一工作台前端已就绪（未启动本地后端）："
+    echo "[铜葫芦] 蓝鲲统一工作台前端已就绪（未启动本地后端）："
   else
-    echo "[JueJie] 本地前后端已启动："
+    echo "[铜葫芦] 本地前后端已启动："
     echo "  Go API     : http://127.0.0.1:$SERVER_PORT"
   fi
   echo "  蓝鲲工作台 : $DEV_CONSOLE_URL"
@@ -223,10 +223,10 @@ if [[ "${1:-}" == "dev" ]]; then
     export SHADOWEDGE_CONSOLE_URL="$DEV_CONSOLE_URL"
     cd "$ROOT_DIR"
     if (( CLIENT_BUILD )) || [[ ! -f "$ROOT_DIR/apps/daemon/dist/cli.js" ]]; then
-      echo "[JueJie] 构建新版钧界守护进程与内核桥接…"
+      echo "[铜葫芦] 构建新版铜葫芦守护进程与内核桥接…"
       "${PNPM[@]}" build:daemon
     fi
-    echo "[JueJie] 启动桌面客户端指向本地前端 ($SHADOWEDGE_CONSOLE_URL)…"
+    echo "[铜葫芦] 启动桌面客户端指向本地前端 ($SHADOWEDGE_CONSOLE_URL)…"
     exec "${PNPM[@]}" --filter @shadowedge/daemon console
   fi
   exit 0
@@ -240,17 +240,17 @@ fi
 
 export SHADOWEDGE_CONSOLE_URL="${SHADOWEDGE_CONSOLE_URL:-https://b.lankun.xyz/}"
 
-# 关闭旧的 JueJie 主控浏览器与守护进程（注意：不可手工删 Default/Service Worker，否则会破坏 Chromium MV3 扩展事件注册）
-pkill -f "\.juejie-console-app/JueJie\.app/Contents/MacOS/Chromium" 2>/dev/null || true
+# 关闭旧的主控浏览器与守护进程（注意：不可手工删 Default/Service Worker，否则会破坏 Chromium MV3 扩展事件注册）
+pkill -f "\.juejie-console-app/[^/]+\.app/Contents/MacOS/Chromium" 2>/dev/null || true
 sleep 0.5
 
 cd "$ROOT_DIR"
 "${PNPM[@]}" --filter @shadowedge/daemon exec node dist/cli.js stop-daemon >/dev/null 2>&1 || true
 
 if (( BUILD_FIRST )); then
-  echo "[JueJie] 构建新版钧界守护进程与内核桥接…"
+  echo "[铜葫芦] 构建新版铜葫芦守护进程与内核桥接…"
   "${PNPM[@]}" build:daemon
 fi
 
-echo "[JueJie] 启动新版钧界浏览器 (${SHADOWEDGE_CONSOLE_URL})…"
+echo "[铜葫芦] 启动新版铜葫芦浏览器 (${SHADOWEDGE_CONSOLE_URL})…"
 exec "${PNPM[@]}" --filter @shadowedge/daemon console "$@"

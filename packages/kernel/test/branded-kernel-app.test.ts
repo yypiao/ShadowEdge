@@ -50,18 +50,18 @@ describe.skipIf(process.platform !== 'darwin')('macOS 环境品牌外壳', () =>
       };
 
       const target = ensureProfileBrandedKernelApp(sourceExecutable, profile);
-      const appPath = join(userDataDir, '.juejie-app', 'JueJie-profile-1.app');
+      const appPath = join(userDataDir, '.juejie-app', 'Tonghulu-profile-1.app');
       expect(target).toBe(join(appPath, 'Contents', 'MacOS', 'Chromium'));
       expect(statSync(sourceExecutable).ino).not.toBe(statSync(target).ino);
       const plist = readFileSync(join(appPath, 'Contents', 'Info.plist'), 'utf8');
-      expect(plist).toContain('<string>JueJie · 英国 EN3</string>');
-      expect(plist).toContain('<string>com.juejie.environment.profile-1</string>');
+      expect(plist).toContain('<string>铜葫芦 · 英国 EN3</string>');
+      expect(plist).toContain('<string>com.tonghulu.environment.profile-1</string>');
       const signature = spawnSync('/usr/bin/codesign', ['--verify', '--strict', appPath]);
       expect(signature.status, signature.stderr.toString()).toBe(0);
       const quarantineCheck = spawnSync('/usr/bin/xattr', ['-pr', 'com.apple.quarantine', appPath]);
       expect(quarantineCheck.status).not.toBe(0);
       const localState = JSON.parse(readFileSync(join(userDataDir, 'Local State'), 'utf8'));
-      expect(localState.profile.info_cache.Default.name).toBe('JueJie');
+      expect(localState.profile.info_cache.Default.name).toBe('铜葫芦');
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

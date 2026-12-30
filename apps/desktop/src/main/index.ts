@@ -60,7 +60,7 @@ const logger = createConsoleLogger({ component: 'main' });
 // 默认跟随系统代理设置，账号登录与云同步因此可以复用用户本机代理链路。
 const systemProxyFetch: AuthFetch = (input, init) => net.fetch(input, init);
 
-app.setName('JueJie');
+app.setName('铜葫芦');
 
 // 品牌升级不改变本地数据位置；显式 --user-data-dir 仍优先，保证测试与便携实例相互隔离。
 if (!app.commandLine.hasSwitch('user-data-dir')) {
@@ -75,9 +75,9 @@ if (!app.commandLine.hasSwitch('user-data-dir')) {
   app.setPath('userData', dataDir);
 }
 app.setAboutPanelOptions({
-  applicationName: 'JueJie',
+  applicationName: '铜葫芦 Tonghulu',
   applicationVersion: app.getVersion(),
-  copyright: 'Copyright © 2026 JueJie',
+  copyright: 'Copyright © 2026 Tonghulu',
 });
 
 let mainWindow: BrowserWindow | null = null;
@@ -126,7 +126,7 @@ function createWindow(): void {
     minWidth: 1080,
     minHeight: 680,
     show: false,
-    title: 'JueJie',
+    title: '铜葫芦 Tonghulu',
     titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'default',
     webPreferences: {
       preload: join(__dirname, '../preload/index.js'),

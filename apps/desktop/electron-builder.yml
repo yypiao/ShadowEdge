@@ -1,6 +1,6 @@
 appId: com.shadowedge.desktop
-productName: JueJie
-copyright: Copyright © 2026 JueJie
+productName: Tonghulu
+copyright: Copyright © 2026 Tonghulu
 asar: true
 npmRebuild: false
 afterPack: scripts/after-pack.cjs
@@ -27,12 +27,12 @@ mac:
   gatekeeperAssess: false
   extendInfo:
     LSMinimumSystemVersion: '12.0'
-    CFBundleDisplayName: 钧界
-    # Electron 按此名称查找 JueJie Helper.app；显示名由 CFBundleDisplayName 和 app.setName 提供。
-    CFBundleName: JueJie
+    CFBundleDisplayName: 铜葫芦
+    # Electron 按此名称查找 Tonghulu Helper.app；显示名由 CFBundleDisplayName 和 app.setName 提供。
+    CFBundleName: Tonghulu
 dmg:
-  title: 钧界 JueJie ${version}
-  artifactName: JueJie-${version}-macOS-${arch}.${ext}
+  title: 铜葫芦 Tonghulu ${version}
+  artifactName: Tonghulu-${version}-macOS-${arch}.${ext}
   window:
     width: 600
     height: 400
@@ -46,7 +46,7 @@ dmg:
     - x: 170
       y: 300
       type: file
-      path: build/dmg/安装 JueJie.command
+      path: build/dmg/安装 Tonghulu.command
     - x: 430
       y: 300
       type: file

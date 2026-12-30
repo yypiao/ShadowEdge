@@ -321,18 +321,18 @@ describe.skipIf(!UI_SMOKE)('极薄 Electron 壳 + 全云端 Web 控制台闭环�
       await page.setViewportSize({ width: 1440, height: 900 });
 
       // 1. 验证密钥舱门登录页与真实 LocalBridge 握手
-      await page.getByRole('heading', { name: '登录 钧界 JueJie' }).waitFor({ timeout: 20000 });
-      await page.getByText('钧界本地引擎 · 桌面端 v1.0.0').waitFor({ timeout: 10000 });
+      await page.getByRole('heading', { name: '登录 铜葫芦 Tonghulu' }).waitFor({ timeout: 20000 });
+      await page.getByText('铜葫芦本地引擎 · 桌面端 v1.0.0').waitFor({ timeout: 10000 });
       await page.getByPlaceholder('ops@company.com').fill('ops@juejie.cloud');
       await page.getByPlaceholder('请输入登录密码').fill('wrong-password');
-      await page.getByRole('button', { name: '验证身份并进入钧界指挥台' }).click();
+      await page.getByRole('button', { name: '验证身份并进入铜葫芦指挥台' }).click();
       await page.getByRole('alert').getByText('演示：首次密码错误提示校验').waitFor();
       if (artifactDir) await page.screenshot({ path: join(artifactDir, '01-airlock-login-error-dark.png') });
 
       // 2. 重试登录成功，验证空态与购买设备向导
-      await page.getByRole('button', { name: '验证身份并进入钧界指挥台' }).click();
+      await page.getByRole('button', { name: '验证身份并进入铜葫芦指挥台' }).click();
       await page.getByRole('heading', { name: '设备管理' }).waitFor({ timeout: 15000 });
-      await page.getByText('尚未匹配到钧界隔离设备').waitFor();
+      await page.getByText('尚未匹配到铜葫芦隔离设备').waitFor();
       if (artifactDir) await page.screenshot({ path: join(artifactDir, '02-command-deck-empty-dark.png') });
 
       await page.getByRole('button', { name: '＋ 购买设备' }).click();
